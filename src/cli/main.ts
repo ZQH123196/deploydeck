@@ -254,7 +254,6 @@ function registerPowerCommand(program: Command, deps: CliDependencies): void {
         readonly on?: boolean
         readonly off?: boolean
         readonly gpu?: boolean
-        readonly noGpu?: boolean
         readonly profile?: string
       },
       command: Command,
@@ -279,7 +278,7 @@ function registerSwitchCommand(program: Command, deps: CliDependencies): void {
   ).action(
     async (
       instanceId: string,
-      commandOptions: { readonly gpu?: boolean; readonly noGpu?: boolean },
+      commandOptions: { readonly gpu?: boolean },
       command: Command,
     ) => {
       const targetMode = readTargetMode(commandOptions)
@@ -420,7 +419,6 @@ function readPowerOptions(
     readonly on?: boolean
     readonly off?: boolean
     readonly gpu?: boolean
-    readonly noGpu?: boolean
     readonly profile?: string
   },
 ): {
@@ -443,27 +441,33 @@ function readPowerOptions(
   }
 }
 
-/** 读出可选的形态覆盖。两个都给了是参数错误，不是后一个覆盖前一个。 */
-function readOptionalTargetMode(options: {
-  readonly gpu?: boolean
-  readonly noGpu?: boolean
-}): PowerOnMode | null {
-  const hasGpu = options.gpu === true
-  const hasNoGpu = options.noGpu === true
-  if (hasGpu && hasNoGpu) {
-    throw new ConfigError('--gpu 与 --no-gpu 只能给一个。')
-  }
-  if (hasGpu) {
+/**
+ * 读出形态开关。
+ *
+ * commander 把任何 `--no-` 前缀的开关解析成「某个布尔取反」，`--no-gpu` 得到的是
+ * `gpu: false`，`opts()` 里**没有** `noGpu` 键。所以这三个字段只能这样读：
+ *
+ * | 命令行 | `gpu` | 含义 |
+ * |---|---|---|
+ * | 都不给 | `undefined` | 没覆盖 |
+ * | `--gpu` | `true` | 有卡 |
+ * | `--no-gpu` | `false` | 无卡 |
+ *
+ * 判据：`false` 与 `undefined` 必须分开判。把 `false` 当「没给」会让 `--no-gpu`
+ * 静默失效；把两者合并会让「都不给」被当成无卡。
+ *
+ * 这条约束顺带说明「两个都给」是不存在的状态：`--gpu --no-gpu` 里后者覆盖前者，
+ * `opts()` 只剩一个 `gpu`。要拒绝这种写法只能在解析后自己扫原始 argv。
+ */
+function readOptionalTargetMode(options: { readonly gpu?: boolean }): PowerOnMode | null {
+  if (options.gpu === true) {
     return 'gpu'
   }
-  return hasNoGpu ? 'no-gpu' : null
+  return options.gpu === false ? 'no-gpu' : null
 }
 
 /** `switch` 的目标形态必选。不给即参数错误：切换必须有目标，不能猜。 */
-function readTargetMode(options: {
-  readonly gpu?: boolean
-  readonly noGpu?: boolean
-}): PowerOnMode {
+function readTargetMode(options: { readonly gpu?: boolean }): PowerOnMode {
   const targetMode = readOptionalTargetMode(options)
   if (targetMode === null) {
     throw new ConfigError('必须给出 --gpu 或 --no-gpu 其中之一：切换需要明确的目标形态。')

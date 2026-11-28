@@ -593,6 +593,83 @@ describe('CLI：power / switch / creds / tunnel 的参数面', () => {
     expect(code).not.toBe(0)
     expect(fixture.provider.calls).toEqual([])
   })
+
+  /**
+   * `--no-gpu` 不是 `--gpu` 的否定形式。
+   *
+   * commander 默认把 `--no-xxx` 解析成布尔取反，`opts()` 里出现的是 `gpu: false`，
+   * 根本没有 `noGpu` 键。命令面读的是 `options.noGpu`，于是拿到 `undefined`。
+   * 症状是 `switch <ID> --no-gpu` 报「必须给出 --gpu 或 --no-gpu 其中之一」。
+   *
+   * 判据必须落在「形态真的传到了 provider」上，不能只断言退出码：
+   * 只看退出码的话，参数被吞掉与参数被读对都能通过。
+   */
+  it('switch --no-gpu 真的把无卡形态传到 switchInstanceForm，不被当成 --gpu 的取反吞掉', async () => {
+    // Arrange：实例在运行且有卡，切换要真的执行「关机 → 无卡开机」。
+    const fixture = await createFixture({
+      providerFactory: (clock) =>
+        new FakeProvider(clock, [makeInstance({ status: 'running', statusRaw: '运行中' })]),
+    })
+
+    // Act
+    const code = await fixture.run(['switch', INSTANCE_ID, '--no-gpu', '--json'])
+
+    // Assert
+    expect(code).toBe(0)
+    expect(parseSingleJson(fixture)['targetMode']).toBe('no-gpu')
+    // switch 的顺序固定：读实例 → 关机 → 回读（确认 ID 没变）→ 开机 → 复验 → 取结果快照。
+    expect(fixture.provider.calls).toEqual([
+      'listInstances',
+      'powerOff',
+      'listInstances',
+      'powerOn',
+      'listInstances',
+      'listInstances',
+    ])
+    // 形态落在实例上：无卡开机会把实例标记成 noGpuMode。
+    expect(fixture.provider.snapshots[0]?.noGpuMode).toBe(true)
+  })
+
+  it('switch --gpu 把有卡形态传到 switchInstanceForm', async () => {
+    // Arrange：实例在无卡运行，切到有卡。
+    const fixture = await createFixture({
+      providerFactory: (clock) =>
+        new FakeProvider(clock, [
+          makeInstance({ status: 'running', statusRaw: '运行中', noGpuMode: true }),
+        ]),
+    })
+
+    // Act
+    const code = await fixture.run(['switch', INSTANCE_ID, '--gpu', '--json'])
+
+    // Assert
+    expect(code).toBe(0)
+    expect(parseSingleJson(fixture)['targetMode']).toBe('gpu')
+    expect(fixture.provider.snapshots[0]?.noGpuMode).toBe(false)
+  })
+
+  it('power --on --no-gpu 把无卡形态传到 powerOn', async () => {
+    // Arrange：实例已关机。
+    const fixture = await createFixture()
+
+    // Act
+    const code = await fixture.run(['power', INSTANCE_ID, '--on', '--no-gpu', '--json'])
+
+    // Assert
+    expect(code).toBe(0)
+    expect(fixture.provider.calls).toContain('powerOn')
+    expect(fixture.provider.snapshots[0]?.noGpuMode).toBe(true)
+  })
+
+  it('switch 两个形态都不给时报 ConfigError，不碰任何实例', async () => {
+    const fixture = await createFixture()
+
+    const code = await fixture.run(['switch', INSTANCE_ID])
+
+    expect(code).not.toBe(0)
+    expect(fixture.stderrText()).toContain('CONFIG_INVALID')
+    expect(fixture.provider.calls).toEqual([])
+  })
 })
 
 describe('CLI：probe', () => {
