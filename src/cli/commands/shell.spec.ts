@@ -1,3 +1,4 @@
+import { execSync } from 'node:child_process'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -343,7 +344,7 @@ describe('shell：非交互形态走 exec', () => {
     expect(fake.closed.count).toBe(1)
   })
 
-  it('命令包进登录 shell 执行，不是裸交给 exec', async () => {
+  it('命令包进交互 shell 执行，不是裸交给 exec', async () => {
     // Arrange
     const fake = createFakeDeps({ stateDir: await createTemporaryStateDir() })
     const { streams } = createStreams({ stdinIsTty: false })
@@ -355,16 +356,42 @@ describe('shell：非交互形态走 exec', () => {
       streams,
     )
 
-    // Assert：exec 不分配 PTY、不读 ~/.bashrc；不包登录 shell 就拿不到交互终端的环境。
-    expect(fake.execs[0]?.command).toBe(`bash -lc 'echo $PATH'`)
+    // Assert：exec 不分配 PTY；不包交互 shell 就读不到 ~/.bashrc 里 nvm 配的 node/pm2。
+    expect(fake.execs[0]?.command).toBe(`bash -ic 'echo $PATH' 2>/dev/null`)
   })
 
-  it('纯函数：命令原文包成登录 shell，单引号按 shell 规则转义', () => {
+  it('纯函数：命令原文包成交互 shell，单引号按 shell 规则转义', () => {
     // 判据：转义后远端重新解析出来的仍是原文，不丢字符、不多解析一层。
-    expect(loginShellCommand('echo $NVM_DIR')).toBe(`bash -lc 'echo $NVM_DIR'`)
+    expect(loginShellCommand('echo $NVM_DIR')).toBe(`bash -ic 'echo $NVM_DIR' 2>/dev/null`)
     // 内层单引号先切开再按 `'\''` 拼接，远端重新解析得到的仍是 `echo 'a b'`。
-    expect(loginShellCommand(`echo 'a b'`)).toBe("bash -lc 'echo '\\''a b'\\'''")
+    expect(loginShellCommand(`echo 'a b'`)).toBe("bash -ic 'echo '\\''a b'\\''' 2>/dev/null")
     expect(shellQuote('a b')).toBe(`'a b'`)
+  })
+
+  /**
+   * 真 bash 复核转义：拼出来的命令串交给本机 bash 跑，看它还原出的原文。
+   *
+   * 判据：三重引号嵌套只靠字符串比对验不出来 —— 拼错了也能和错误的期望值对上。
+   * 这条用例真跑一次 bash，断言「远端看到的原文」而不是「拼出来的字面量」。
+   */
+  it('真 bash 复核：包好的命令串还原出的原文与输入逐字一致', () => {
+    const cases = [
+      `echo 'a b'`,
+      `echo "双引号"`,
+      `printf '%s' 'x'`,
+      `echo $PATH`,
+      `echo 'a'"'"'b'`,
+    ]
+    for (const raw of cases) {
+      // Arrange：把原文塞进去，外层命令回显 bash 解析后的 argv，而不是原文字面量。
+      const wrapped = loginShellCommand(`printf '%s\\n' ${shellQuote(raw)}`)
+
+      // Act
+      const restored = execSync(wrapped, { encoding: 'utf8', shell: '/bin/bash' }).trimEnd()
+
+      // Assert：bash 还原出的就是原文本身，不多一层解析、不丢单引号。
+      expect(restored).toBe(raw)
+    }
   })
 
   it('先判实例运行中，再跑命令', async () => {

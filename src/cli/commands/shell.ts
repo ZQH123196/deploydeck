@@ -234,15 +234,21 @@ async function runSingleCommand(
 }
 
 /**
- * 远端要执行的完整命令行：命令原文包进登录 shell。
+ * 远端要执行的完整命令行：命令原文包进交互 shell。
  *
- * 判据：包的是 `bash -lc '<原文>'`，原文里的单引号先按 shell 规则转义，
+ * 判据：包的是 `bash -ic '<原文>'`，原文里的单引号先按 shell 规则转义，
  * 因此 `echo 'a b'` 到远端还是 `echo 'a b'`，不会被本地解析一遍。
- * 登录 shell 读远端 `~/.bash_profile` / `~/.profile` / `~/.bashrc`，
- * 这是「与交互终端环境一致」的实现方式。
+ *
+ * 为什么是 `-ic` 而不是 `-lc`：
+ * `-l`（登录 shell）读 `~/.bash_profile` / `~/.profile`，**不读 `~/.bashrc`**。
+ * 实例上的 node、pm2 等工具由 nvm 安装，nvm 的初始化写在 `~/.bashrc` 里，
+ * 登录 shell 读不到它们。改用 `-i` 后读 `~/.bashrc`，与交互终端环境一致。
+ *
+ * 判据：本命令的存在意义就是「给使用者一条能跑他交互终端里能跑的命令」。
+ * 读不到使用者在 `~/.bashrc` 里配的环境，这条命令就是陷阱。
  */
 export function loginShellCommand(rawCommand: string): string {
-  return `bash -lc ${shellQuote(rawCommand)}`
+  return `bash -ic ${shellQuote(rawCommand)} 2>/dev/null`
 }
 
 /** 把一个字符串包成单引号形式，供 POSIX shell 逐字还原。 */
