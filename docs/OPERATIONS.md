@@ -206,7 +206,7 @@ deploydeck shell <instanceId> -- 'cd /root/my-project && npm ci'
 
 判据：
 
-1. 命令用登录 shell 执行（远端收到的是 `bash -lc '<原文>'`），环境与交互终端里一致。
+1. 命令用交互 shell 执行（远端收到的是 `bash -ic '<原文>' 2>/dev/null`），环境与交互终端里一致。
 2. 一条命令的超时是 600 秒。超过它会以 `SHELL_FAILED` 失败，退出码 2。
 3. 装环境与下载模型这类长任务的耗时由数据量与网络决定。用交互终端跑，自己判断卡住要不要中断。
 4. 使用者自己保证脚本幂等：同一台实例可能被重复获取，也可能被人中途接管。
@@ -490,14 +490,15 @@ deploydeck shell <instanceId> -- '<命令>'
 判据：
 
 1. `--` 之后的全部参数用空格拼成一条命令。命令里的引号、空格原样保留。
-2. 引擎把这条命令包成 `bash -lc '<原文>'` 在远端执行，所以**命令用登录 shell 执行**。
-   登录 shell 读远端的 `~/.bash_profile`、`~/.profile`、`~/.bashrc`，
-   因此这里的环境与交互终端里一致。
+2. 引擎把这条命令包成 `bash -ic '<原文>' 2>/dev/null` 在远端执行，所以**命令用交互 shell 执行**。
+   交互 shell 读远端的 `~/.bashrc`，nvm 装的 node 与 pm2 只有这里有。
+   登录 shell（`bash -lc`）不读 `~/.bashrc`，环境与交互终端不一致。
 3. 包装发生在本地：原文里的单引号先按 shell 规则转义，`echo 'a b'` 到远端还是 `echo 'a b'`。
 4. 超时 600 秒。超时即报 `SHELL_FAILED`，退出码 2，远端命令是否已生效未知。
 5. 远端退出码为 0 才算成功。非 0 时报 `SHELL_FAILED`，退出码 2。
 6. 没拿到远端退出码时报 `SHELL_FAILED`，退出码 2。必须人工核对，不当成 0。
-7. 这一步不进执行记录、不写账本。它的完整输出落在 `shell/<instanceId>/command.log`。
+7. 这一步不进 Run 记录、不写账本。起止时刻与耗时追加一行到 `<状态目录>/actions.jsonl`；
+   完整输出落在 `shell/<instanceId>/command.log`。
 8. `--json` 模式只输出尾部摘要，全文在 `command.log`；`command` 字段是命令原文，不是包装后的字符串。
 
 装环境、下载模型这类可能超过 600 秒又不确定耗时的动作，用 §6.1 的交互终端执行。
@@ -544,8 +545,8 @@ deploydeck shell <instanceId> -- '<命令>'
 | `plan extend` | 未实现，退出码 2 | — |
 | `ledger` | 未实现，退出码 2 | — |
 
-`shell -- <cmd>` 的 `--` 之后的全部参数按空格拼成一条命令，引擎把它包成 `bash -lc '<原文>'`：
-命令用登录 shell 执行，环境与交互终端一致。超时 600 秒，完整输出落
+`shell -- <cmd>` 的 `--` 之后的全部参数按空格拼成一条命令，引擎把它包成
+`bash -ic '<原文>' 2>/dev/null`：命令用交互 shell 执行，环境与交互终端一致。超时 600 秒，完整输出落
 `<状态目录>/shell/<instanceId>/command.log`。
 
 `creds` 的判据：

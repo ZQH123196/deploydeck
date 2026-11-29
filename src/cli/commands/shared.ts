@@ -1,4 +1,5 @@
-import type { Profile } from '../../domain/profile.js'
+import type { ActionKind, ActionOutcome } from '../../domain/action.js'
+import type { PowerOnMode, Profile } from '../../domain/profile.js'
 import { ConfigError } from '../../errors.js'
 import { createLedgerStore, type LedgerStore } from '../../state/ledger-store.js'
 import type { StateStore } from '../../state/ports.js'
@@ -6,6 +7,8 @@ import { createPlanService, type PlanService } from '../../plan/plan-service.js'
 import { createPlanStore, type PlanStore } from '../../plan/plan-store.js'
 import type { RunStore } from '../../engine/run-store.js'
 import { createRunStore } from '../../engine/run-store.js'
+import { createActionStore, type ActionStore } from '../../state/action-store.js'
+import { beijingIso } from '../../util/time.js'
 import type { CliDependencies } from '../dependencies.js'
 import { writeJson, writeLine } from '../output.js'
 
@@ -23,6 +26,7 @@ export interface CommandStores {
   readonly planService: PlanService
   readonly runs: RunStore
   readonly ledger: LedgerStore
+  readonly actions: ActionStore
 }
 
 export function createCommandStores(context: CommandContext): CommandStores {
@@ -34,7 +38,45 @@ export function createCommandStores(context: CommandContext): CommandStores {
     planService: createPlanService({ plans: planStore, clock: context.deps.clock }),
     runs: createRunStore(stateStore),
     ledger: createLedgerStore(stateStore),
+    actions: createActionStore(stateStore),
   }
+}
+
+/** 动作记录的入参。命令只给起点与结果，结束时刻与耗时可读钟算出。 */
+export interface ActionRecordInput {
+  readonly kind: ActionKind
+  readonly instanceId: string
+  /** 动作开始的毫秒时刻，取自 `deps.clock.now()`。 */
+  readonly startedAtMs: number
+  readonly outcome: ActionOutcome
+  /** 开关机与切换才有：目标形态。 */
+  readonly powerOnMode?: PowerOnMode
+  /** 只有 `shell --` 才有：远端退出码。没拿到时为 null。 */
+  readonly exitCode?: number | null
+}
+
+/**
+ * 写一行动作记录。
+ *
+ * 判据：起止时刻取同一个钟（`deps.clock`），耗时由两者相减得到。
+ * 不单独再取一次钟：两次取钟会得到三个互不一致的数字。
+ */
+export async function recordAction(
+  context: CommandContext,
+  input: ActionRecordInput,
+): Promise<void> {
+  const stores = createCommandStores(context)
+  const finishedAtMs = context.deps.clock.now()
+  await stores.actions.append({
+    kind: input.kind,
+    instanceId: input.instanceId,
+    startedAt: beijingIso(new Date(input.startedAtMs)),
+    finishedAt: beijingIso(new Date(finishedAtMs)),
+    durationMs: Math.max(0, finishedAtMs - input.startedAtMs),
+    outcome: input.outcome,
+    ...(input.powerOnMode === undefined ? {} : { powerOnMode: input.powerOnMode }),
+    ...(input.exitCode === undefined ? {} : { exitCode: input.exitCode }),
+  })
 }
 
 /** 开机形态的人读写法。人读输出只做展示，取值本身不进这个函数。 */

@@ -33,6 +33,7 @@
 │   └── <instanceId>/
 │       └── command.log        `shell -- <命令>` 的完整输出
 ├── ledger.jsonl               账本，一行一个实例生命周期，只追加
+├── actions.jsonl              动作记录，一行一个 power / switch / shell --，只追加
 ├── ssh-known-hosts.txt        SSH 主机密钥指纹，一行一个端点，可手工删行
 ├── chrome-profile/            非 WSL 时的专用 Chrome user-data-dir（WSL 下改落 Windows 本地磁盘）
 └── locks/                     锁文件，短生命周期，正常释放后消失
@@ -49,6 +50,7 @@
 | `shell/<instanceId>/command.log` | `shell -- <命令>` 的完整输出，只覆盖这一形态 | `shell` 命令的非交互形态 |
 | `probe/<instanceId>/` | 探测的证据目录。探测命令 `true` 没有输出，目录里没有产物 | `probe` 命令 |
 | `ledger.jsonl` | 账本 | 账本存储（工单 11） |
+| `actions.jsonl` | 动作记录：`power`、`switch`、`shell --` 的起止时刻、耗时、形态与退出码 | `power` / `switch` / `shell` 命令 |
 | `ssh-known-hosts.txt` | SSH 主机密钥指纹 | SSH 通道（工单 07） |
 | `chrome-profile/` | 专用 Chrome 的 user-data-dir：控制台登录态与浏览器缓存。仅非 WSL 时使用 | 专用 Chrome 进程 |
 | `locks/<name>.lock` | 锁 | 状态存储（工单 11） |

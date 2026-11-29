@@ -6,10 +6,10 @@ import {
   InteractiveTerminalRequiredError,
   ShellFailedError,
 } from '../../errors.js'
-import type { SshCommandPort, SshShellPort, TerminalSize } from '../../ssh/ports.js'
+import type { SshCommandPort, SshExecResult, SshShellPort, TerminalSize } from '../../ssh/ports.js'
 import { formatShellBanner, readTerminalSize } from '../../ssh/shell-channel.js'
 import { writeJson, writeLine } from '../output.js'
-import type { CommandContext } from './shared.js'
+import { recordAction, type CommandContext } from './shared.js'
 
 /**
  * `shell`：连到运行中实例的交互式终端。
@@ -173,6 +173,8 @@ async function runInteractiveShell(
  * - 人读模式把**完整输出**写到终端（读回 `logPath`），不写尾部摘要。摘要只给 `--json`。
  * - 人读模式下输出不是 0 字节时，末尾补一行完整输出的位置：屏幕可能被滚掉。
  * - 退出码只取远端退出码。`null`（超时被杀或对端没发退出码）按失败处理，不当成 0。
+ * - 非交互形态写一行动作记录到 `<stateDir>/actions.jsonl`：起止时刻与远端退出码。
+ *   交互形态不写：会话起止由人决定，引擎不判断人什么时候开始干活（ADR-0047）。
  * - `--json` 与「非 0 即抛 `ShellFailedError`」互斥：JSON 要能读到非 0 退出码本身，
  *   抛错则 stdout 只剩一个对象、退出码仍由 `ShellFailedError` 裁决。
  */
@@ -188,50 +190,86 @@ async function runSingleCommand(
     options.instanceId,
     SHELL_COMMAND_OUTPUT_FILE,
   )
+  const startedAtMs = context.deps.clock.now()
   const ssh = await openCommandPort(context, options)
+  // 退出码先落变量：失败路径也要把它带进动作记录，两种结局共用一个值。
+  let exitCode: number | null = null
   try {
     requireRunningInstance(await ssh.readStatus(options.instanceId))
     const result = await ssh.exec(options.instanceId, loginShellCommand(remoteCommand), {
       timeoutSeconds: SHELL_COMMAND_TIMEOUT_SECONDS,
       logPath,
     })
+    exitCode = result.exitCode
+    await emitCommandResult(context, options, remoteCommand, result, logPath, streams)
+  } catch (error) {
+    await recordAction(context, {
+      kind: 'shell',
+      instanceId: options.instanceId,
+      startedAtMs,
+      outcome: 'failed',
+      exitCode,
+    })
+    throw error
+  } finally {
+    await ssh.close()
+  }
+  await recordAction(context, {
+    kind: 'shell',
+    instanceId: options.instanceId,
+    startedAtMs,
+    outcome: exitCode === 0 ? 'succeeded' : 'failed',
+    exitCode,
+  })
+}
 
-    if (result.exitCode === null) {
-      throw new ShellFailedError(
-        result.timedOut
-          ? `远端命令执行超过 ${String(SHELL_COMMAND_TIMEOUT_SECONDS)} 秒被终止，没有拿到退出码。` +
-              `完整输出：${logPath}。远端命令是否已生效未知，请人工核对实例状态。`
-          : `远端命令没有给出退出码，会话已断开。完整输出：${logPath}。` +
-              '远端命令是否执行完成未知，请人工核对实例状态。',
-      )
-    }
+/**
+ * 把一次 `exec` 的结果写到终端。
+ *
+ * 判据：判死在写完之后而不是之前 —— 人读模式要先看到完整输出，再看到「退出码非 0」。
+ * 输出读不回来即报错，不拿摘要顶上。
+ */
+async function emitCommandResult(
+  context: CommandContext,
+  options: ShellCommandOptions,
+  remoteCommand: string,
+  result: SshExecResult,
+  logPath: string,
+  streams: TerminalStreams,
+): Promise<void> {
+  if (result.exitCode === null) {
+    throw new ShellFailedError(
+      result.timedOut
+        ? `远端命令执行超过 ${String(SHELL_COMMAND_TIMEOUT_SECONDS)} 秒被终止，没有拿到退出码。` +
+            `完整输出：${logPath}。远端命令是否已生效未知，请人工核对实例状态。`
+        : `远端命令没有给出退出码，会话已断开。完整输出：${logPath}。` +
+            '远端命令是否执行完成未知，请人工核对实例状态。',
+    )
+  }
 
-    if (context.json) {
-      writeJson(context.deps.stdout, {
-        instanceId: options.instanceId,
-        command: remoteCommand,
-        exitCode: result.exitCode,
-        transportFailure: null,
-      })
-      if (result.stderrTail.trim().length > 0) {
-        writeLine(context.deps.stderr, result.stderrTail)
-      }
-      if (result.exitCode !== 0) {
-        throw new ShellFailedError(`远端命令退出码 ${String(result.exitCode)}。完整输出：${logPath}。`)
-      }
-      return
-    }
-
-    const completeOutput = await readCompleteOutput(logPath)
-    if (completeOutput.byteLength > 0) {
-      streams.stdout.write(completeOutput)
-      writeLine(streams.stdout, `完整输出：${logPath}`)
+  if (context.json) {
+    writeJson(context.deps.stdout, {
+      instanceId: options.instanceId,
+      command: remoteCommand,
+      exitCode: result.exitCode,
+      transportFailure: null,
+    })
+    if (result.stderrTail.trim().length > 0) {
+      writeLine(context.deps.stderr, result.stderrTail)
     }
     if (result.exitCode !== 0) {
       throw new ShellFailedError(`远端命令退出码 ${String(result.exitCode)}。完整输出：${logPath}。`)
     }
-  } finally {
-    await ssh.close()
+    return
+  }
+
+  const completeOutput = await readCompleteOutput(logPath)
+  if (completeOutput.byteLength > 0) {
+    streams.stdout.write(completeOutput)
+    writeLine(streams.stdout, `完整输出：${logPath}`)
+  }
+  if (result.exitCode !== 0) {
+    throw new ShellFailedError(`远端命令退出码 ${String(result.exitCode)}。完整输出：${logPath}。`)
   }
 }
 

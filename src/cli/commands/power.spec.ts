@@ -262,6 +262,17 @@ describe('power：off 只关机', () => {
     // 计划文件一字未改；状态目录里没有账本文件。
     expect(await readFile(planPath, 'utf8')).toBe(planBefore)
     expect(await readdir(harness.stateDir)).not.toContain('ledger.jsonl')
+    // 动作记录恰好一行：判据是「不带 run 的命令也要留时刻与耗时」。
+    const actionLines = (await readFile(join(harness.stateDir, 'actions.jsonl'), 'utf8'))
+      .trim()
+      .split('\n')
+    expect(actionLines).toHaveLength(1)
+    expect(JSON.parse(actionLines[0] ?? '{}') as Record<string, unknown>).toMatchObject({
+      kind: 'power',
+      instanceId: INSTANCE_ID,
+      outcome: 'succeeded',
+      powerOnMode: 'no-gpu',
+    })
     const payload = JSON.parse(harness.stdout.text()) as Record<string, unknown>
     expect(payload).toEqual({
       instanceId: INSTANCE_ID,

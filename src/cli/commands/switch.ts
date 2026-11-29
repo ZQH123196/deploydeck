@@ -8,7 +8,7 @@ import {
 import type { PowerOnMode, PowerPort } from '../../console/ports.js'
 import type { Provider } from '../../providers/provider.js'
 import { writeJson, writeLine } from '../output.js'
-import { formatPowerOnMode, type CommandContext } from './shared.js'
+import { formatPowerOnMode, recordAction, type CommandContext } from './shared.js'
 import { matchesTargetPowerOnMode } from './power.js'
 
 /**
@@ -24,7 +24,8 @@ import { matchesTargetPowerOnMode } from './power.js'
  *    形态换了单价自然不同，把这次差价判成「单价漂移」就会误删实例。
  * 3. 任一步失败时停下并保留实例，不销毁。失败后不重试、不回滚形态，
  *    实例停在那一刻的状态，由人决定下一步。
- * 4. 失败码按失败环节给，不按命令名给：关机后状态不对是 `POWER_OFF_FAILED`，
+ * 4. 写盘只有证据目录与 `<stateDir>/actions.jsonl` 的一行动作记录：不写计划、不写账本。
+ * 5. 失败码按失败环节给，不按命令名给：关机后状态不对是 `POWER_OFF_FAILED`，
  *    不是 `CONFIG_INVALID`。配置错是「让人去改配置文件」，这条是运行期事实不符。
  *
  * 复验判据：`noGpuMode` 为 true 是无卡，false 是有卡。目标与复验不一致即报错，
@@ -137,32 +138,51 @@ export async function runSwitchCommand(
   // 会话生命周期交给 `withProvider`：开、调、关各一次，命令不自己管。
   // 判据：关机、开机、复验三次调用都在这个回调里。不把 provider 存到外部变量 ——
   // 那样回调返回后 provider 已被关掉，外层再用它就是用一个死端口。
-  const result = await context.deps.withProvider(logDir, async (provider) => {
-    const ports: SwitchPowerPorts = {
-      powerOn: provider.powerOn.bind(provider),
-      powerOff: provider.powerOff.bind(provider),
-      listInstances: provider.listInstances.bind(provider),
-    }
-    await switchInstanceForm(ports, options)
-    // 复验形态的那一次读数必须带 `refresh: true`：`noGpuMode` 从 DOM 的形态标记文字解析，
-    // 不刷新读到的是上一次渲染的旧值，还可能读成 null，而复验把 null 判成不匹配。
-    const after = await requireInstance(ports, options.instanceId)
-    return {
-      instanceId: after.instanceId,
-      targetMode: options.targetMode,
-      observedNoGpuMode: after.noGpuMode,
-      status: after.status,
-      statusRaw: after.statusRaw,
-    } satisfies SwitchCommandResult
-  })
+  const startedAtMs = context.deps.clock.now()
+  try {
+    const result = await context.deps.withProvider(logDir, async (provider) => {
+      const ports: SwitchPowerPorts = {
+        powerOn: provider.powerOn.bind(provider),
+        powerOff: provider.powerOff.bind(provider),
+        listInstances: provider.listInstances.bind(provider),
+      }
+      await switchInstanceForm(ports, options)
+      // 复验形态的那一次读数必须带 `refresh: true`：`noGpuMode` 从 DOM 的形态标记文字解析，
+      // 不刷新读到的是上一次渲染的旧值，还可能读成 null，而复验把 null 判成不匹配。
+      const after = await requireInstance(ports, options.instanceId)
+      return {
+        instanceId: after.instanceId,
+        targetMode: options.targetMode,
+        observedNoGpuMode: after.noGpuMode,
+        status: after.status,
+        statusRaw: after.statusRaw,
+      } satisfies SwitchCommandResult
+    })
 
-  context.deps.logger.info('switch.done', {
-    instanceId: result.instanceId,
-    targetMode: result.targetMode,
-    observedNoGpuMode: result.observedNoGpuMode,
-    status: result.status,
-  })
-  emitSwitchResult(context, result)
+    await recordAction(context, {
+      kind: 'switch',
+      instanceId: options.instanceId,
+      startedAtMs,
+      outcome: 'succeeded',
+      powerOnMode: result.targetMode,
+    })
+    context.deps.logger.info('switch.done', {
+      instanceId: result.instanceId,
+      targetMode: result.targetMode,
+      observedNoGpuMode: result.observedNoGpuMode,
+      status: result.status,
+    })
+    emitSwitchResult(context, result)
+  } catch (error) {
+    await recordAction(context, {
+      kind: 'switch',
+      instanceId: options.instanceId,
+      startedAtMs,
+      outcome: 'failed',
+      powerOnMode: options.targetMode,
+    })
+    throw error
+  }
 }
 
 /** 读实例快照。不在列表里即抛 `ConfigError`：没有快照就不动作。 */

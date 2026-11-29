@@ -1,5 +1,5 @@
 import { execSync } from 'node:child_process'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
@@ -28,6 +28,8 @@ import {
   type TerminalStreams,
 } from './shell.js'
 import type { OutputStream } from '../output.js'
+import { createStateStore } from '../../state/store.js'
+import { systemClock } from '../../util/clock.js'
 
 /**
  * `shell` 命令的行为用例。
@@ -215,6 +217,15 @@ function createFakeDeps(input: {
 
   const deps = {
     stateDir: input.stateDir,
+    configDir: join(dirname(input.stateDir), 'config'),
+    clock: systemClock,
+    createStateStore: () =>
+      createStateStore({
+        stateDir: input.stateDir,
+        configDir: join(dirname(input.stateDir), 'config'),
+        lockTimeoutMs: 1_000,
+        lockRetryIntervalMs: 10,
+      }),
     openShell: async (options: { logDir: string; term: string }) => {
       opens.push(options)
       return shellSession
@@ -598,6 +609,41 @@ describe('shell：非交互形态走 exec', () => {
         streams,
       ),
     ).rejects.toBeInstanceOf(ShellFailedError)
+  })
+})
+
+describe('shell：动作记录', () => {
+  it('非交互形态落一行：起止时刻、耗时与远端退出码', async () => {
+    // Arrange
+    const stateDir = await createTemporaryStateDir()
+    const fake = createFakeDeps({
+      stateDir,
+      exec: { exitCode: 0, stdoutTail: 'ok\n' },
+    })
+    const { streams } = createStreams({ stdinIsTty: false })
+
+    // Act
+    await runShellCommand(
+      { deps: fake.deps, json: false },
+      { instanceId: INSTANCE_ID, command: 'echo ok', term: 'xterm' },
+      streams,
+    )
+
+    // Assert
+    const lines = (await readFile(join(stateDir, 'actions.jsonl'), 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatchObject({
+      kind: 'shell',
+      instanceId: INSTANCE_ID,
+      outcome: 'succeeded',
+      exitCode: 0,
+    })
+    expect(lines[0]?.['durationMs']).toBeGreaterThanOrEqual(0)
+    expect(typeof lines[0]?.['startedAt']).toBe('string')
+    expect(typeof lines[0]?.['finishedAt']).toBe('string')
   })
 })
 

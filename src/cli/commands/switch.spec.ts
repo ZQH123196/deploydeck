@@ -306,7 +306,7 @@ describe('switch：判据 1（实例仍在，instanceId 不变）', () => {
 })
 
 describe('switch：判据 2（单价变化不触发漂移判定）', () => {
-  it('命令不读单价、不写状态文件：切换后状态目录里只有证据目录', async () => {
+  it('命令不读单价、不写计划与账本：状态目录里只有证据目录与动作记录', async () => {
     // Arrange
     const harness = await createHarness({
       snapshots: [
@@ -320,11 +320,11 @@ describe('switch：判据 2（单价变化不触发漂移判定）', () => {
     // Act
     await runSwitchCommand({ deps: harness.deps, json: false }, options({ targetMode: 'no-gpu' }))
 
-    // Assert：单价端口一次都没被调用；状态目录里只有 switch 证据目录，
+    // Assert：单价端口一次都没被调用；状态目录里只有 switch 证据目录与动作记录，
     // 没有新增计划、账本、单价缓存这类与钱相关的文件。
     expect(harness.calls).not.toContain('readPriceQuote')
     const after = await listStateEntries(harness.stateDir)
-    expect(after).toEqual(['switch'])
+    expect(after).toEqual(['actions.jsonl', 'switch'])
     expect(before).toEqual([])
   })
 })

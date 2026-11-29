@@ -6,6 +6,7 @@ import { writeJson, writeLine } from '../output.js'
 import {
   createCommandStores,
   formatPowerOnMode,
+  recordAction,
   requireProfile,
   type CommandContext,
 } from './shared.js'
@@ -25,7 +26,8 @@ import {
  *   不静默降级到无卡模式。
  * - 关机失败（返回后状态不是已关机）抛 `PowerOffFailedError`，不是 `PowerOnFailedError`：
  *   `--off` 路径上报「开机失败」会让读日志的人找错方向。
- * - 写入磁盘的只有证据目录：控制台截图落 `<stateDir>/power/<instanceId>`。不写状态文件。
+ * - 写入磁盘的有两处：控制台截图落 `<stateDir>/power/<instanceId>`；
+ *   动作起止与耗时追加一行到 `<stateDir>/actions.jsonl`。不写计划与账本。
  *
  * 证据目录只有一段固定名、不含时间戳：`power` 不是流水线动作，不需要独立现场目录。
  * 同一实例反复开关机会覆盖同名截图，这是有意的：最关心的是最近一次发生了什么。
@@ -123,35 +125,55 @@ export async function runPowerCommand(
 
   // 会话生命周期交给 `withProvider`：开、调、关各一次，命令不自己管。
   // 判据：所有用到 provider 的代码都在这个回调里，不把 provider 或它的中间结果提到外面。
-  const result = await context.deps.withProvider(logDir, async (provider) => {
-    // 控制台列表不自动刷新，读之前先让它取一次新数据。
-    const before = await readInstance(provider.listInstances.bind(provider), options.instanceId)
-    if (options.action === 'off') {
-      await provider.powerOff(options.instanceId)
-    } else {
-      const outcome = await provider.powerOn(options.instanceId, targetMode)
-      if (!outcome.ok) {
-        throw new PowerOnFailedError(options.instanceId, targetMode, outcome.reason, outcome.detail, before.statusRaw)
+  const startedAtMs = context.deps.clock.now()
+  try {
+    const result = await context.deps.withProvider(logDir, async (provider) => {
+      // 控制台列表不自动刷新，读之前先让它取一次新数据。
+      const before = await readInstance(provider.listInstances.bind(provider), options.instanceId)
+      if (options.action === 'off') {
+        await provider.powerOff(options.instanceId)
+      } else {
+        const outcome = await provider.powerOn(options.instanceId, targetMode)
+        if (!outcome.ok) {
+          throw new PowerOnFailedError(options.instanceId, targetMode, outcome.reason, outcome.detail, before.statusRaw)
+        }
       }
-    }
-    const after = await readInstance(provider.listInstances.bind(provider), options.instanceId)
-    return {
-      instanceId: options.instanceId,
-      action: options.action,
-      powerOnMode: targetMode,
-      status: after.status,
-      statusRaw: after.statusRaw,
-    } satisfies PowerCommandResult
-  })
+      const after = await readInstance(provider.listInstances.bind(provider), options.instanceId)
+      return {
+        instanceId: options.instanceId,
+        action: options.action,
+        powerOnMode: targetMode,
+        status: after.status,
+        statusRaw: after.statusRaw,
+      } satisfies PowerCommandResult
+    })
 
-  assertFinalStatus(result)
-  context.deps.logger.info('power.done', {
-    instanceId: result.instanceId,
-    action: result.action,
-    powerOnMode: result.powerOnMode,
-    status: result.status,
-  })
-  emitPowerResult(context, result)
+    assertFinalStatus(result)
+    await recordAction(context, {
+      kind: 'power',
+      instanceId: options.instanceId,
+      startedAtMs,
+      outcome: 'succeeded',
+      powerOnMode: result.powerOnMode,
+    })
+    context.deps.logger.info('power.done', {
+      instanceId: result.instanceId,
+      action: result.action,
+      powerOnMode: result.powerOnMode,
+      status: result.status,
+    })
+    emitPowerResult(context, result)
+  } catch (error) {
+    // 失败也记一行：耗时的分布里失败动作同样占时间，缺了它统计会偏。
+    await recordAction(context, {
+      kind: 'power',
+      instanceId: options.instanceId,
+      startedAtMs,
+      outcome: 'failed',
+      powerOnMode: targetMode,
+    })
+    throw error
+  }
 }
 
 /**
