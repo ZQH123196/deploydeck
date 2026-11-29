@@ -485,6 +485,9 @@ deploydeck power <instanceId> (--on | --off) [--gpu | --no-gpu] [--profile <id>]
 2. 只开关机。不建计划、不读单价、不设定时关机、不写账本、不改计划状态。
 3. 终态以列表事实为准：`--on` 后必须是运行中，`--off` 后必须是已关机。不符即报错，不静默当成功。
 4. 开机失败报 `POWER_ON_FAILED`（退出码 1），不降级形态。关机失败报 `POWER_OFF_FAILED`（退出码 1）。
+   有卡开机失败时，错误消息末尾附下一步：销毁该实例后重新执行 `run`，
+   `run` 按 `cloneSourceInstanceName` 克隆一台新的有卡实例。控制台只给自由文本提示，
+   所以不按文案判定，所有有卡开机失败都附同一句。
 5. 控制台截图落 `<状态目录>/power/<instanceId>/`。同一实例反复开关会覆盖同名截图。
 
 `--json` 输出形状：
@@ -518,6 +521,9 @@ deploydeck switch <instanceId> (--gpu | --no-gpu) [--json]
 5. 关机后状态不是已关机即 `POWER_OFF_FAILED`（退出码 1），切换中止。
 6. 复验形态不一致即 `INSTANCE_FORM_MISMATCH`（退出码 2）。实例已保留，未销毁。
 7. 实例不在控制台列表里即 `CONFIG_INVALID`（退出码 2），在第一步之前就失败。
+8. 有卡开机失败报 `POWER_ON_FAILED`（退出码 1），实例保留、不销毁。
+   错误消息末尾给下一步：销毁该实例后重新执行 `run`，按 `cloneSourceInstanceName`
+   克隆一台新的有卡实例。原地重试 `switch --gpu` 或等待都拿不到卡。
 
 `--json` 输出形状：
 

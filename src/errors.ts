@@ -476,12 +476,31 @@ export class ShellFailedError extends DeploydeckError {
 }
 
 /**
+ * 有卡开机失败时附在错误消息末尾的下一步（缺口 3.6）。
+ *
+ * 判据：AutoDL 只把失败原因作为自由文本提示放在页面上（例：「该主机空闲GPU不足
+ * 实例GPU需求数量：1 卡 主机GPU空闲数量：0 卡」），没有状态码、字段或枚举可判。
+ * deploydeck 只把这段原文透传进 `detail`。所以这里不解析文案：
+ * 所有有卡开机失败都附同一句下一步，判据只看 `mode === 'gpu'`。
+ *
+ * 判据：按量计费实例关机后 GPU 已释放给其他主机，原地重试 `switch --gpu`
+ * 或等待都拿不到卡。可行路径只有销毁这台实例，再让 `run` 走克隆。
+ */
+const GPU_POWER_ON_FAILED_NEXT_STEP =
+  '下一步：先销毁这台实例（deploydeck teardown，或在控制台释放实例），' +
+  '再重新执行 deploydeck run。run 会按部署配置的 cloneSourceInstanceName ' +
+  '克隆一台新的有卡实例。关机后 GPU 已释放给其他主机，原地重试或等待都拿不到卡。'
+
+/**
  * 开机失败：控制台报无可用 GPU，或等到超时仍未进入运行中。
  *
  * 判据（docs/plan-and-budget.md 第 3.1 节）：开机形态由部署配置或命令行显式给出，
  * 引擎不自行降级到无卡模式。所以开机失败必须报错，不能静默换一种形态开。
  *
  * 退出码 1：换一个时刻重试或改目标形态就能继续，不是需要人排查配置的错误。
+ *
+ * 有卡开机失败时消息末尾附上「销毁后重新 run」这条下一步：控制台给不出结构化信号，
+ * 只能给所有有卡开机失败统一附一句静态说明，见 `GPU_POWER_ON_FAILED_NEXT_STEP`。
  */
 export class PowerOnFailedError extends DeploydeckError {
   constructor(
@@ -495,7 +514,8 @@ export class PowerOnFailedError extends DeploydeckError {
       'POWER_ON_FAILED',
       `实例 ${instanceId} 按${mode === 'no-gpu' ? '无卡' : '有卡'}模式开机失败` +
         `（原因：${reason}，最后状态：${lastStatusRaw}）：${detail}` +
-        '未做任何降级：目标形态是显式给出的，换形态请重新执行命令并指定。',
+        '未做任何降级：目标形态是显式给出的，换形态请重新执行命令并指定。' +
+        (mode === 'gpu' ? GPU_POWER_ON_FAILED_NEXT_STEP : ''),
       EXIT_BUSINESS_FAILURE,
     )
     this.name = 'PowerOnFailedError'

@@ -364,6 +364,51 @@ describe('switch：判据 3（失败即停，保留实例，不销毁）', () =>
     expect(harness.calls.filter((call) => call.startsWith('powerOn'))).toEqual(['powerOn:gpu'])
     expect(harness.calls).not.toContain('destroy')
   })
+
+  it('有卡开机失败时给出下一步：销毁实例后重新 run 克隆', async () => {
+    // Arrange：有卡开机被控制台拒绝（主机空闲 GPU 不足）。
+    const harness = await createHarness({
+      snapshots: [
+        [createSnapshot({ status: 'stopped', statusRaw: '已关机', noGpuMode: null })],
+        [createSnapshot({ status: 'stopped', statusRaw: '已关机', noGpuMode: null })],
+      ],
+      powerOnOutcome: { ok: false, reason: 'no-gpu', detail: '当前无空闲 GPU' },
+    })
+
+    // Act
+    const error = await runSwitchCommand(
+      { deps: harness.deps, json: false },
+      options({ targetMode: 'gpu' }),
+    ).catch((caught: unknown) => caught)
+
+    // Assert：读者直接看到下一步，不用自己去猜「再 switch 一次还是等」。
+    expect(error).toBeInstanceOf(PowerOnFailedError)
+    const message = (error as Error).message
+    expect(message).toContain('销毁')
+    expect(message).toContain('deploydeck run')
+    expect(message).toContain('cloneSourceInstanceName')
+  })
+
+  it('无卡开机失败不附克隆提示：无卡不依赖 GPU，销毁克隆不是它的下一步', async () => {
+    // Arrange：无卡开机等到超时。
+    const harness = await createHarness({
+      snapshots: [
+        [createSnapshot({ status: 'stopped', statusRaw: '已关机', noGpuMode: null })],
+        [createSnapshot({ status: 'stopped', statusRaw: '已关机', noGpuMode: null })],
+      ],
+      powerOnOutcome: { ok: false, reason: 'timeout', detail: '5 分钟内未进入运行中' },
+    })
+
+    // Act
+    const error = await runSwitchCommand(
+      { deps: harness.deps, json: false },
+      options({ targetMode: 'no-gpu' }),
+    ).catch((caught: unknown) => caught)
+
+    // Assert
+    expect(error).toBeInstanceOf(PowerOnFailedError)
+    expect((error as Error).message).not.toContain('cloneSourceInstanceName')
+  })
 })
 
 describe('switchInstanceForm：纯编排', () => {

@@ -150,6 +150,13 @@ deploydeck 不认识任何具体项目。接入一个项目只需在配置目录
 
 要在一台已有实例上换形态，用 `deploydeck switch <instanceId> --gpu|--no-gpu`。
 
+有卡开机不是每次都能成：按量计费实例关机后 GPU 已释放给其他主机。
+经 `power --on --gpu` 或 `switch --gpu` 开机失败时报 `POWER_ON_FAILED`（退出码 1），
+错误消息末尾给下一步：
+先销毁这台实例（`teardown` 或在控制台释放），再执行 `run`。
+`run` 会按 `cloneSourceInstanceName` 克隆一台新的有卡实例。
+原地重试 `switch --gpu` 或等待都拿不到卡。
+
 ### 2.3.2 `onDeployFailure`：部署失败后容器怎么办
 
 `onDeployFailure` 只管容器，不管代码。
@@ -619,7 +626,7 @@ deploydeck status --json
 | `INSTANCE_NOT_FOUND` | 1 | 控制台实例列表里找不到目标实例。读到之前已先点刷新重读，读满上限仍读不到 |
 | `INTERACTIVE_TERMINAL_REQUIRED` | 2 | 需要交互式终端，但当前进程没有 tty |
 | `SHELL_FAILED` | 2 | `shell` 会话失败：没拿到远端退出码、通道断开、命令超时、交互形态与 `--json` 冲突 |
-| `POWER_ON_FAILED` | 1 | 开机失败：无可用 GPU、等到超时，或动作后状态不是运行中。不降级形态 |
+| `POWER_ON_FAILED` | 1 | 开机失败：无可用 GPU、等到超时，或动作后状态不是运行中。不降级形态。有卡失败时消息附下一步：销毁后重新 `run` 克隆 |
 | `POWER_OFF_FAILED` | 1 | 关机失败：动作返回后实例状态不是已关机。实例可能仍在计费 |
 | `POWER_OFF_TIMEOUT` | 2 | 等关机超时，实例状态仍未变成已关机 |
 | `INSTANCE_FORM_MISMATCH` | 2 | `switch` 复验不一致：实测形态与目标形态不同，或页面没给出可判定的形态。实例已保留 |
