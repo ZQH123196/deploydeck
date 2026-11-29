@@ -162,8 +162,10 @@ async function runInteractiveShell(
  * 非交互形态：走数据面 `exec` 跑一条命令。
  *
  * 判据：
- * - 命令用登录 shell 执行（`bash -lc '<命令>'`）。`exec` 不分配 PTY，也不读 `~/.bashrc`；
- *   不包登录 shell 时 `shell -- 'echo $PATH'` 拿到的环境与交互终端里 `echo $PATH` 不一致。
+ * - 命令用交互式 shell 执行（`bash -ic '<命令>' 2>/dev/null`）。`exec` 不分配 PTY；
+ *   登录式 `bash -lc` 读 `~/.bash_profile` 与 `~/.profile`，**不读** `~/.bashrc`。
+ *   实例上的 node 与 pm2 由 nvm 安装，nvm 初始化写在 `~/.bashrc`。
+ *   `2>/dev/null` 屏蔽非交互 shell 的作业控制告警。
  * - 先判实例运行中再取凭据。已关机实例即抛 `InstanceNotRunningError`（退出码 1），
  *   `exec` 通道没有这条判断，不能把「实例没开」表现成 SSH 连接失败。
  * - 输出整份落盘到 `<stateDir>/shell/<instanceId>/command.log`：`exec` 只回尾部摘要，
