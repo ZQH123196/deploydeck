@@ -11,7 +11,7 @@
 import { ConsoleInstanceSnapshotSchema } from '../domain/instance.js'
 import type { ConsoleInstanceSnapshot, InstanceStatus } from '../domain/instance.js'
 import { ConfigError, ConsoleParseError, InstanceNotFoundError } from '../errors.js'
-import { systemClock } from '../util/clock.js'
+import { systemClock, type Clock } from '../util/clock.js'
 import {
   addMinutesIso,
   BEIJING_TIME_ZONE,
@@ -499,6 +499,41 @@ function describeRawRow(row: RawInstanceRow): string {
  */
 const REFRESH_SETTLE_MS = 400
 
+/**
+ * 页内直查读不到实例时，最多点几次刷新重读（缺口 3.2）。
+ *
+ * 判据：`switch` 返回后页面 URL 已经是实例列表，`shell` 的 `goto` 变成空操作，
+ * 页内直查读到的是切换前渲染的旧 DOM。旧 DOM 里没有目标行，但实例实际还在。
+ * 所以 `found: false` 不得立刻判「实例不存在」：先点刷新再读，读不到才重读下一次。
+ *
+ * 取值：3 次。总等待上限 = 3 × `INSTANCE_STATUS_REFRESH_SETTLE_MS`。
+ * 上限是有意压低的：实例真的不存在时必须尽快报错，不能让人对着空转等。
+ */
+export const INSTANCE_STATUS_MISS_REFRESH_ATTEMPTS = 3
+
+/**
+ * 每次刷新后等页面重渲染的窗口，毫秒。
+ *
+ * 与列表轮询的 `REFRESH_SETTLE_MS` 分开：轮询每轮都会再来一次，单次窗口短不影响结论；
+ * 本路径只有固定次数，窗口必须覆盖一次实例列表请求的网络往返。
+ */
+export const INSTANCE_STATUS_REFRESH_SETTLE_MS = 1_000
+
+/**
+ * 点刷新按钮并等一个固定窗口。
+ *
+ * 刷新是异步请求，页面没有可等的完成信号。列表轮询与状态直查共用这一处实现，
+ * 不各自写一份「点击 + 等待」。
+ */
+async function refreshInstanceList(
+  channel: ConsoleChannel,
+  clock: Clock,
+  settleMs: number,
+): Promise<void> {
+  await channel.click(INSTANCE_LIST.refreshButton)
+  await clock.sleep(settleMs)
+}
+
 export function createInstanceListActions(context: ConsoleActionContext): InstanceListPort {
   const clock = context.clock ?? systemClock
   return {
@@ -506,8 +541,7 @@ export function createInstanceListActions(context: ConsoleActionContext): Instan
       await context.channel.goto(CONSOLE_INSTANCE_LIST_URL)
       await context.channel.waitFor(INSTANCE_LIST.row, context.timeoutMs)
       if (options?.refresh === true) {
-        await context.channel.click(INSTANCE_LIST.refreshButton)
-        await clock.sleep(REFRESH_SETTLE_MS)
+        await refreshInstanceList(context.channel, clock, REFRESH_SETTLE_MS)
       }
       const rows = await readInstanceRows(context.channel)
       return parseInstanceList(rows, {
@@ -575,21 +609,29 @@ function buildReadInstanceStatusScript(instanceId: string): string {
 }
 
 /**
- * 读一个实例的状态。
+ * 读实例状态用到的上下文。
  *
- * 实例不在列表里即抛 `InstanceNotFoundError`：没看到就是没看到，不猜「大概已开机」。
+ * 只需要页面通道与等刷新窗口用的时钟。读状态不写日志、不截图，
+ * 所以不要整个 `ConsoleActionContext`。
  */
-export async function readInstanceStatus(
+export type InstanceStatusProbeContext = Pick<ConsoleActionContext, 'channel' | 'clock'>
+
+/**
+ * 页内直查一次。目标行在页面里返回探针，页面里没有目标行返回 `undefined`。
+ *
+ * 形状不符即抛 `ConsoleParseError`：那是页面结构变了，不能当成「实例不存在」。
+ */
+async function readInstanceStatusOnce(
   channel: ConsoleChannel,
   instanceId: string,
-): Promise<InstanceStatusProbe> {
+): Promise<InstanceStatusProbe | undefined> {
   const raw = await channel.evaluate<unknown>(buildReadInstanceStatusScript(instanceId))
   if (typeof raw !== 'object' || raw === null) {
     throw new ConsoleParseError('读取实例状态失败：页内求值没有返回对象。')
   }
   const record = raw as Record<string, unknown>
   if (record['found'] !== true) {
-    throw new InstanceNotFoundError(instanceId)
+    return undefined
   }
   const statusText = record['statusText']
   const progressText = record['progressText']
@@ -603,6 +645,37 @@ export async function readInstanceStatus(
     )
   }
   return { instanceId, status: normalizeStatusText(statusRaw), statusRaw }
+}
+
+/**
+ * 读一个实例的状态。
+ *
+ * 判据（缺口 3.2）：控制台实例列表不自动刷新，页面可能停在上一份数据上。
+ * `switch` 之后紧接着 `shell` 时，页面 URL 已是实例列表，`goto` 变成空操作，
+ * 页内直查读到的是切换前渲染的旧 DOM。旧 DOM 里没有目标行，实例实际还在。
+ *
+ * 处理：读不到目标行时先点刷新按钮再读，最多重读
+ * `INSTANCE_STATUS_MISS_REFRESH_ATTEMPTS` 次。全部重读都读不到才抛
+ * `InstanceNotFoundError`。重读耗尽前不报错，也不猜「大概已开机」。
+ *
+ * 不吞真错误：页内求值抛错、返回形状不符、状态格为空一律立即抛 `ConsoleParseError`，
+ * 不进入重读。
+ */
+export async function readInstanceStatus(
+  context: InstanceStatusProbeContext,
+  instanceId: string,
+): Promise<InstanceStatusProbe> {
+  const clock = context.clock ?? systemClock
+  for (let attempt = 0; ; attempt += 1) {
+    const probe = await readInstanceStatusOnce(context.channel, instanceId)
+    if (probe !== undefined) {
+      return probe
+    }
+    if (attempt >= INSTANCE_STATUS_MISS_REFRESH_ATTEMPTS) {
+      throw new InstanceNotFoundError(instanceId)
+    }
+    await refreshInstanceList(context.channel, clock, INSTANCE_STATUS_REFRESH_SETTLE_MS)
+  }
 }
 
 /**

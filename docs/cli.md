@@ -374,7 +374,8 @@ deploydeck shell <instanceId> -- <command...>
 
 1. 交互形态先查本地 tty。不是 tty 抛 `INTERACTIVE_TERMINAL_REQUIRED`（退出码 2）。
 2. 打开控制台通道并判登录态。未登录抛 `LOGIN_REQUIRED`（退出码 2）。
-3. 读实例列表。实例不在列表抛 `INSTANCE_NOT_FOUND`（退出码 1）。
+3. 读实例列表。页面里读不到该实例时先点列表刷新按钮重读，读满上限仍读不到才抛
+   `INSTANCE_NOT_FOUND`（退出码 1）。判据：`switch` 返回后页面停在旧 DOM，不刷新会误报实例不存在。
 4. 判实例状态。不是运行中抛 `INSTANCE_NOT_RUNNING`（退出码 1）。
 
 两种形态各判一次第 3、4 步：交互形态由终端通道判，非交互形态由命令在开 `exec` 之前判。
@@ -410,7 +411,7 @@ deploydeck shell <instanceId> -- <command...>
 | 非交互形态下远端命令退出码非 0 | 2（`SHELL_FAILED`） |
 | 没拿到远端退出码（超时、连接中断等） | 2（`SHELL_FAILED`） |
 | 没有本地 tty（交互形态） | 2（`INTERACTIVE_TERMINAL_REQUIRED`） |
-| 实例不在列表里 | 1（`INSTANCE_NOT_FOUND`） |
+| 实例不在列表里（已先刷新重读，读满上限仍读不到） | 1（`INSTANCE_NOT_FOUND`） |
 | 实例不在运行中 | 1（`INSTANCE_NOT_RUNNING`） |
 
 判据：没拿到退出码不得当 0。远端命令是否执行完未知，必须人工核对。
@@ -445,6 +446,7 @@ deploydeck probe <instanceId> [--json]
 2. 执行引擎写死的一条命令（`true`），超时 30 秒。
    命令恒真、无输出、不依赖任何目录或配置，所以失败只可能来自链路或 shell。
 3. 只连运行中的实例。已关机即 `INSTANCE_NOT_RUNNING`（退出码 1），不开 SSH 连接。
+   实例读不到时与 `shell` 同一条规则：先刷新重读，读满上限才报 `INSTANCE_NOT_FOUND`。
 4. 不建计划、不读单价、不设定时关机、不写账本、不改实例状态，也不写执行记录。
    与 `shell` / `power` 同一条判据。
 5. 不校验计划。计划外手工开机的实例照样能 probe。

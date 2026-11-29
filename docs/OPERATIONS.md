@@ -616,7 +616,7 @@ deploydeck status --json
 | `BROWSER_CHANNEL_FAILED` / `CHROME_LAUNCH_FAILED` | 1 / 2 | 浏览器通道不可用 / 专用 Chrome 起不来 |
 | `NOT_IMPLEMENTED` | 2 | 命令未实现 |
 | `INSTANCE_NOT_RUNNING` | 1 | 目标实例不在运行中，SSH 连不上 |
-| `INSTANCE_NOT_FOUND` | 1 | 控制台实例列表里找不到目标实例 |
+| `INSTANCE_NOT_FOUND` | 1 | 控制台实例列表里找不到目标实例。读到之前已先点刷新重读，读满上限仍读不到 |
 | `INTERACTIVE_TERMINAL_REQUIRED` | 2 | 需要交互式终端，但当前进程没有 tty |
 | `SHELL_FAILED` | 2 | `shell` 会话失败：没拿到远端退出码、通道断开、命令超时、交互形态与 `--json` 冲突 |
 | `POWER_ON_FAILED` | 1 | 开机失败：无可用 GPU、等到超时，或动作后状态不是运行中。不降级形态 |

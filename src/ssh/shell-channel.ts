@@ -109,7 +109,7 @@ export function createShellPortWithOverrides(
   const readStatus =
     overrides.readStatus ??
     (async (instanceId: string) => {
-      const probe = await readInstanceStatus(context.channel, instanceId)
+      const probe = await readInstanceStatus(context, instanceId)
       return { status: probe.status, statusRaw: probe.statusRaw }
     })
 

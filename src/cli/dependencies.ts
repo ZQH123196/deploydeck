@@ -352,7 +352,7 @@ export function createRealCliDependencies(
         // 与终端通道同一条状态读数：`createShellPort` 里的运行中判断用的就是它，
         // 这里把它交出去，非交互形态才不会绕过这条判据。
         readInstanceStatus: async (instanceId) =>
-          await readInstanceStatus(shellContext.channel, instanceId),
+          await readInstanceStatus(shellContext, instanceId),
         close: async () => {
           await session.close()
         },

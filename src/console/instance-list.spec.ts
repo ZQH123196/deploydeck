@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { InstanceStatus } from '../domain/instance.js'
 import { ConfigError, ConsoleParseError, InstanceNotFoundError } from '../errors.js'
+import type { Clock } from '../util/clock.js'
 import type { ParseInstanceListOptions, RawInstanceRow } from './instance-list.js'
 import {
   createInstanceListActions,
   detectNoGpuMode,
+  INSTANCE_STATUS_MISS_REFRESH_ATTEMPTS,
+  INSTANCE_STATUS_REFRESH_SETTLE_MS,
   parseInstanceList,
   readInstanceRows,
   readInstanceStatus,
@@ -544,60 +547,124 @@ describe('detectNoGpuMode：无卡模式判定', () => {
 })
 
 describe('readInstanceStatus：只读状态', () => {
-  it('实例不在列表里抛 InstanceNotFoundError，不返回空状态', async () => {
-    const channel: ConsoleChannel = {
-      goto: async () => {},
-      currentUrl: async () => 'https://www.autodl.com/console/instance/list',
-      evaluate: async <Result>(): Promise<Result> =>
-        ({ found: false, statusText: '', progressText: '' }) as unknown as Result,
-      click: async () => {},
-      type: async () => {},
-      waitFor: async () => {},
-      waitForGone: async () => {},
-      screenshot: async () => {},
-      close: async () => {},
-    }
+  const INSTANCE_ID = 'af9c49bd44-8ee624d7'
+  /** 页内直查读不到目标行（旧 DOM 或实例真的不在，两者结果相同）。 */
+  const NOT_FOUND = { found: false, statusText: '', progressText: '' }
+  const RUNNING = { found: true, statusText: '运行中', progressText: '' }
 
-    await expect(readInstanceStatus(channel, 'af9c49bd44-8ee624d7')).rejects.toBeInstanceOf(
-      InstanceNotFoundError,
+  /**
+   * 假页面：按顺序回答每次页内求值，记录刷新按钮点击。
+   *
+   * 缺口 3.2 的判据是「旧 DOM 读不到时刷新重读」。顺序作答的假页面能精确构造
+   * 「第一次读不到、刷新后读到」，不需要真实浏览器与控制台。
+   */
+  function makeSequencedChannel(answers: readonly unknown[]): {
+    readonly channel: ConsoleChannel
+    readonly clicked: string[]
+    readonly evaluateCount: () => number
+  } {
+    let index = 0
+    const clicked: string[] = []
+    const unsupported = async (): Promise<never> => {
+      throw new Error('本用例不应走到这里')
+    }
+    return {
+      clicked,
+      evaluateCount: () => index,
+      channel: {
+        goto: async (): Promise<void> => undefined,
+        currentUrl: async (): Promise<string> => 'https://www.autodl.com/console/instance/list',
+        evaluate: async <Result,>(): Promise<Result> => {
+          const answer = answers[Math.min(index, answers.length - 1)]
+          index += 1
+          if (answer instanceof Error) {
+            throw answer
+          }
+          return answer as Result
+        },
+        click: async (selector: string): Promise<void> => {
+          clicked.push(selector)
+        },
+        type: unsupported,
+        waitFor: async (): Promise<void> => undefined,
+        waitForGone: async (): Promise<void> => undefined,
+        screenshot: unsupported,
+        close: async (): Promise<void> => undefined,
+      },
+    }
+  }
+
+  /** 假时钟：只记录等待，不做真实等待。 */
+  function makeRecordingClock(): { readonly clock: Clock; readonly slept: number[] } {
+    const slept: number[] = []
+    return {
+      slept,
+      clock: {
+        now: () => 0,
+        sleep: async (milliseconds: number): Promise<void> => {
+          slept.push(milliseconds)
+        },
+      },
+    }
+  }
+
+  it('页面停在旧 DOM 时刷新重读，读到实例就返回，不误报实例不存在', async () => {
+    // Arrange：第一次读到旧 DOM，点刷新后读到运行中。
+    const page = makeSequencedChannel([NOT_FOUND, RUNNING])
+    const { clock } = makeRecordingClock()
+
+    // Act
+    const probe = await readInstanceStatus({ channel: page.channel, clock }, INSTANCE_ID)
+
+    // Assert
+    expect(probe).toEqual({ instanceId: INSTANCE_ID, status: 'running', statusRaw: '运行中' })
+    expect(page.clicked).toEqual(['.refresh-btn'])
+  })
+
+  it('重读次数有上限：一直读不到才抛 InstanceNotFoundError，不无限重试', async () => {
+    // Arrange：页面每次都答「没有目标行」，实例真的不在。
+    const page = makeSequencedChannel([NOT_FOUND])
+    const { clock, slept } = makeRecordingClock()
+
+    // Act & Assert：读满上限才报错，等待总量就是显式上限。
+    await expect(
+      readInstanceStatus({ channel: page.channel, clock }, INSTANCE_ID),
+    ).rejects.toBeInstanceOf(InstanceNotFoundError)
+    expect(page.evaluateCount()).toBe(INSTANCE_STATUS_MISS_REFRESH_ATTEMPTS + 1)
+    expect(slept).toEqual(
+      Array.from({ length: INSTANCE_STATUS_MISS_REFRESH_ATTEMPTS }, () => {
+        return INSTANCE_STATUS_REFRESH_SETTLE_MS
+      }),
     )
+  })
+
+  it('页内求值本身出错时立即抛出，不把真错误当成「实例不存在」', async () => {
+    // Arrange：页面求值抛 ConsoleParseError（页面结构变了）。
+    const failure = new ConsoleParseError('页面求值抛错（测试注入）')
+    const page = makeSequencedChannel([failure])
+    const { clock, slept } = makeRecordingClock()
+
+    // Act & Assert：原样抛出，不刷新、不等待、不包装成 InstanceNotFoundError。
+    await expect(readInstanceStatus({ channel: page.channel, clock }, INSTANCE_ID)).rejects.toBe(
+      failure,
+    )
+    expect(page.clicked).toEqual([])
+    expect(slept).toEqual([])
   })
 
   it('状态格为空时抛 ConsoleParseError，不把空状态当运行中', async () => {
-    const channel: ConsoleChannel = {
-      goto: async () => {},
-      currentUrl: async () => 'https://www.autodl.com/console/instance/list',
-      evaluate: async <Result>(): Promise<Result> =>
-        ({ found: true, statusText: '', progressText: '' }) as unknown as Result,
-      click: async () => {},
-      type: async () => {},
-      waitFor: async () => {},
-      waitForGone: async () => {},
-      screenshot: async () => {},
-      close: async () => {},
-    }
+    const page = makeSequencedChannel([{ found: true, statusText: '', progressText: '' }])
 
-    await expect(readInstanceStatus(channel, 'af9c49bd44-8ee624d7')).rejects.toBeInstanceOf(
-      ConsoleParseError,
-    )
+    await expect(
+      readInstanceStatus({ channel: page.channel }, INSTANCE_ID),
+    ).rejects.toBeInstanceOf(ConsoleParseError)
   })
 
   it('读运行中实例得到 running 与原文', async () => {
-    const channel: ConsoleChannel = {
-      goto: async () => {},
-      currentUrl: async () => 'https://www.autodl.com/console/instance/list',
-      evaluate: async <Result>(): Promise<Result> =>
-        ({ found: true, statusText: '运行中', progressText: '' }) as unknown as Result,
-      click: async () => {},
-      type: async () => {},
-      waitFor: async () => {},
-      waitForGone: async () => {},
-      screenshot: async () => {},
-      close: async () => {},
-    }
+    const page = makeSequencedChannel([RUNNING])
 
-    await expect(readInstanceStatus(channel, 'af9c49bd44-8ee624d7')).resolves.toEqual({
-      instanceId: 'af9c49bd44-8ee624d7',
+    await expect(readInstanceStatus({ channel: page.channel }, INSTANCE_ID)).resolves.toEqual({
+      instanceId: INSTANCE_ID,
       status: 'running',
       statusRaw: '运行中',
     })
