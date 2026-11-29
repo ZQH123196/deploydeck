@@ -485,11 +485,15 @@ export class ShellFailedError extends DeploydeckError {
  *
  * 判据：按量计费实例关机后 GPU 已释放给其他主机，原地重试 `switch --gpu`
  * 或等待都拿不到卡。可行路径只有销毁这台实例，再让 `run` 走克隆。
+ *
+ * 判据：提示里的命令必须可直接执行。`teardown` 要计划 id，`run` 要 `--plan`
+ * 或 `--profile`；`teardown` 之后计划已关闭，只能带 `--create-plan` 新建计划。
  */
 const GPU_POWER_ON_FAILED_NEXT_STEP =
-  '下一步：先销毁这台实例（deploydeck teardown，或在控制台释放实例），' +
-  '再重新执行 deploydeck run。run 会按部署配置的 cloneSourceInstanceName ' +
-  '克隆一台新的有卡实例。关机后 GPU 已释放给其他主机，原地重试或等待都拿不到卡。'
+  '下一步：先销毁这台实例（deploydeck teardown <planId>），' +
+  '再执行 deploydeck run --profile <profileId> --create-plan 新建计划并克隆。' +
+  'run 按部署配置的 cloneSourceInstanceName 克隆一台新的有卡实例。' +
+  '关机后 GPU 已释放给其他主机，原地重试或等待都拿不到卡。'
 
 /**
  * 开机失败：控制台报无可用 GPU，或等到超时仍未进入运行中。
