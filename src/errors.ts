@@ -41,6 +41,7 @@ export type DeploydeckErrorCode =
   | 'POWER_OFF_TIMEOUT'
   | 'INSTANCE_NOT_RUNNING'
   | 'PROBE_FAILED'
+  | 'ADDRESSES_UNAVAILABLE'
   | 'INTERACTIVE_TERMINAL_REQUIRED'
   | 'SHELL_FAILED'
   | 'POWER_ON_FAILED'
@@ -263,6 +264,23 @@ export class ProbeFailedError extends DeploydeckError {
   constructor(message: string, options?: { readonly cause?: unknown }) {
     super('PROBE_FAILED', message, EXIT_BUSINESS_FAILURE)
     this.name = 'ProbeFailedError'
+    if (options?.cause !== undefined) {
+      this.cause = options.cause
+    }
+  }
+}
+
+/**
+ * 读不到实例的平台入口地址。
+ *
+ * 判据：本命令的产物就是地址。没有地址时不返回空列表：空列表会让调用方
+ * 把「读失败」与「该实例没有映射端口」看成同一件事。退出码 1：
+ * 实例已关机由 `INSTANCE_NOT_RUNNING` 单独报，本码只覆盖「实例开着但读不到」。
+ */
+export class AddressesUnavailableError extends DeploydeckError {
+  constructor(message: string, options?: { readonly cause?: unknown }) {
+    super('ADDRESSES_UNAVAILABLE', message, EXIT_BUSINESS_FAILURE)
+    this.name = 'AddressesUnavailableError'
     if (options?.cause !== undefined) {
       this.cause = options.cause
     }

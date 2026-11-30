@@ -32,6 +32,9 @@
 ├── shell/                     不带 run 的命令证据（见 2.2）
 │   └── <instanceId>/
 │       └── command.log        `shell -- <命令>` 的完整输出
+├── addresses/                 读入口地址的证据（见 2.2）
+│   └── <instanceId>/
+│       └── addresses.log      读命令的完整输出
 ├── ledger.jsonl               账本，一行一个实例生命周期，只追加
 ├── actions.jsonl              动作记录，一行一个 power / switch / shell --，只追加
 ├── ssh-known-hosts.txt        SSH 主机密钥指纹，一行一个端点，可手工删行
@@ -49,6 +52,7 @@
 | `runs/<runId>/screenshots/` | 预留目录；当前没有写入者（见 2.1） | — |
 | `shell/<instanceId>/command.log` | `shell -- <命令>` 的完整输出，只覆盖这一形态 | `shell` 命令的非交互形态 |
 | `probe/<instanceId>/` | 探测的证据目录。探测命令 `true` 没有输出，目录里没有产物 | `probe` 命令 |
+| `addresses/<instanceId>/addresses.log` | 读入口地址命令的完整输出 | `addresses` 命令 |
 | `ledger.jsonl` | 账本 | 账本存储（工单 11） |
 | `actions.jsonl` | 动作记录：`power`、`switch`、`shell --` 的起止时刻、耗时、形态与退出码 | `power` / `switch` / `shell` 命令 |
 | `ssh-known-hosts.txt` | SSH 主机密钥指纹 | SSH 通道（工单 07） |

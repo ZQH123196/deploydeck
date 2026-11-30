@@ -447,6 +447,29 @@ deploydeck probe <instanceId>
 deploydeck shell <instanceId> -- 'cd /root/my-project && npm ci'
 ```
 
+### 5.10 取实例的入口地址
+
+```bash
+deploydeck addresses <instanceId>
+```
+
+平台每次克隆都给出新的公网域名。要把域名写进调用方配置时，按当次实例取，不要沿用上一次的。
+
+判据：
+
+1. 地址取自实例自身的环境变量，不取自控制台页面。本机打不打开控制台都不影响读数。
+2. 只连**运行中**的实例。已关机报 `INSTANCE_NOT_RUNNING`，退出码 1。
+3. 端口取自变量名：`AutoDLService<端口>URL` 的端口就是变量名里的数字。
+4. 读不到地址报 `ADDRESSES_UNAVAILABLE`，退出码 1。它不返回空列表。
+5. 只回传地址类变量，面板 token 之类的其它变量不进输出。
+6. 证据目录是 `<状态目录>/addresses/<instanceId>/`。
+
+`--json` 输出里 `services` 按端口升序：
+
+```bash
+deploydeck addresses <instanceId> --json | jq -r '.services[] | "\(.port) \(.url)"'
+```
+
 ## 6. 进容器
 
 装环境、拉代码、起服务、查现场都要进容器。入口是 `shell`。
@@ -532,6 +555,7 @@ deploydeck shell <instanceId> -- '<命令>'
 | `plan show [planId] [--balance]` | 查看计划。`--balance` 读账户余额 | 带 `--balance` 时需要 |
 | `run --plan <id>` / `run --profile <id>` | 执行：取实例、等 SSH 就绪、设置平台定时关机 | 是 |
 | `probe <instanceId>` | 确认实例能不能连上并执行一条命令 | 是 |
+| `addresses <instanceId>` | 读实例的平台入口地址（6006 / 6008 公网域名） | 是 |
 | `status` | 查看计划、实例、花费、账本 | 有生效计划时需要 |
 | `teardown <planId>` | 销毁实例、记账、关闭计划 | 是 |
 | `login` | 打开专用 Chrome 等人登录 | 是 |
@@ -680,6 +704,7 @@ deploydeck teardown "$plan_id" --json
 ├── runs/<runId>.jsonc            执行记录：步骤、命令、退出码、耗时
 ├── runs/<runId>/logs/<stepId>.log 每一步的完整命令输出
 ├── shell/<instanceId>/command.log  `shell -- <命令>` 的完整输出
+├── addresses/<instanceId>/addresses.log  读入口地址命令的完整输出
 ├── creds/<instanceId>/           取凭据时的控制台截图与动作日志
 ├── power/<instanceId>/           开关机的截图与动作日志
 ├── switch/<instanceId>/          切换形态的截图与动作日志

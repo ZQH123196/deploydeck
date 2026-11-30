@@ -730,6 +730,43 @@ describe('CLI：probe', () => {
   })
 })
 
+describe('CLI：addresses', () => {
+  it('help 里列出 addresses 子命令', async () => {
+    const fixture = await createFixture()
+
+    await fixture.run(['--help'])
+
+    expect(fixture.stdoutText()).toMatch(/^\s+addresses /m)
+  })
+
+  it('实例已关机报 INSTANCE_NOT_RUNNING，退出码 1，不跑任何命令', async () => {
+    // Arrange：默认装配里的实例是关机状态。
+    const fixture = await createFixture()
+
+    // Act
+    const code = await fixture.run(['addresses', INSTANCE_ID, '--json'])
+
+    // Assert
+    expect(code).toBe(1)
+    expect(fixture.stderrText().split('\n')[0]).toMatch(/^\[INSTANCE_NOT_RUNNING\] /)
+  })
+
+  it('运行中但环境里没有地址变量时报 ADDRESSES_UNAVAILABLE，退出码 1', async () => {
+    // Arrange：假数据面的输出里没有任何 AutoDL 地址变量。
+    const fixture = await createFixture({
+      providerFactory: (clock) =>
+        new FakeProvider(clock, [makeInstance({ status: 'running', statusRaw: '运行中' })]),
+    })
+
+    // Act
+    const code = await fixture.run(['addresses', INSTANCE_ID, '--json'])
+
+    // Assert：判据是「没有地址不返回空列表」。
+    expect(code).toBe(1)
+    expect(fixture.stderrText()).toContain('ADDRESSES_UNAVAILABLE')
+  })
+})
+
 describe('CLI：creds 的人读模式不许把密码写进文件', () => {
   it('不重定向时人读模式拒接（stdout 在测试进程里不是终端），退出码 2', async () => {
     // 判据：`process.stdout.isTTY` 在 vitest 下恒为 undefined，正好是「被重定向」的形状。

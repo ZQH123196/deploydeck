@@ -62,6 +62,7 @@ deploydeck status --json
 | `power <instanceId>` | 开机或关机，并核实终态 |
 | `switch <instanceId>` | 关机 → 按目标形态开机 → 复验形态 |
 | `probe <instanceId>` | 确认实例能不能连上并执行一条命令 |
+| `addresses <instanceId>` | 读实例的平台入口地址（6006 / 6008 公网域名） |
 | `creds <instanceId>` | 读取实例的 SSH 登录信息 |
 | `tunnel <instanceId>` | 把实例的远端端口转发到本机回环 |
 | `plan extend` | 未实现（Phase 3），退出码 2 |
@@ -600,6 +601,48 @@ SSH 本地端口转发。前台运行，直到按 `Ctrl+C`。
   "remoteHost": "127.0.0.1"
 }
 ```
+
+### 2.15 `addresses`
+
+```bash
+deploydeck addresses <instanceId> [--json]
+```
+
+读一台运行中实例的平台入口地址。
+
+用途：平台每次克隆都给出新的公网域名，调用方必须按当次实例取地址，不能沿用上一次的域名。
+
+判据：
+
+1. 地址来自实例自身的环境变量，不来自控制台页面。本机能不能打开控制台不影响读数。
+2. 只连运行中的实例。已关机即 `INSTANCE_NOT_RUNNING`（退出码 1）。
+3. 只读。不建计划、不读单价、不设定时关机、不写账本、不改实例状态、不开 PTY。
+4. 端口取自变量名：`AutoDLService<端口>URL` 的端口就是变量名里的数字。
+   不带端口号的 `AutoDLServiceURL` 只在没有带端口号变量时记作 6006。
+5. 值为空的变量视为该端口没有映射，跳过。读不到任何地址即 `ADDRESSES_UNAVAILABLE`（退出码 1），
+   不返回空列表。
+6. 地址必须是 `http` 或 `https` 的合法 URL。非法值即 `ADDRESSES_UNAVAILABLE`，不改写它。
+7. 只回传地址类变量，面板 token 之类的其它变量不进输出。
+8. 证据目录是 `<状态目录>/addresses/<instanceId>/`，完整输出落 `addresses.log`。
+
+**`--json` 输出形状**：
+
+```json
+{
+  "instanceId": "wtcnbd3acn-c332d5fc",
+  "services": [
+    {
+      "port": 6006,
+      "url": "https://u211364-3ifc8bh8-westb.seetacloud.com:8443",
+      "variable": "AutoDLService6006URL"
+    }
+  ],
+  "containerUuid": "wtcnbd3acn-c332d5fc",
+  "region": "west-B"
+}
+```
+
+判据：`services` 按端口升序，至少一条。`containerUuid` 与 `region` 读不到时为 `null`。
 
 ## 3. 例行操作
 
