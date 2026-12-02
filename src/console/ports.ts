@@ -21,7 +21,8 @@ export interface ConsoleChannel {
    * 点击匹配元素。
    *
    * 必须走 CDP `Input.dispatchMouseEvent`。实测 JS `.click()` 对 Element Plus 按钮无效。
-   * 选择器匹配不到元素即抛错，不做静默等待。
+   * 元素可能还没渲染（独占标签页每次都是冷页），所以先等到它出现再点；
+   * 等到超时仍不出现才抛错。
    */
   click(selector: string): Promise<void>
   /** 向输入框写入文本。先清空再写。 */

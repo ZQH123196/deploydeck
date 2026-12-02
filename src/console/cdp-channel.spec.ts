@@ -324,7 +324,7 @@ describe('CDP 浏览器通道', () => {
     expect(mouseCommands[0]?.params['y']).toBe(40)
   })
 
-  it('选择器匹配不到元素时立即抛错，不静默等待也不发鼠标事件', async () => {
+  it('元素始终不出现时等到超时再抛错，不发鼠标事件', async () => {
     const fixture = createFixture({
       responder: withResponders((command) => {
         if (command.method === 'Runtime.evaluate') {
@@ -339,6 +339,31 @@ describe('CDP 浏览器通道', () => {
     await expect(fixture.channel.click('#missing-button')).rejects.toThrow(ConsoleParseError)
     const connection = assertDefined(fixture.connections[0], '应当已建立连接')
     expect(connection.findCommands('Input.dispatchMouseEvent')).toHaveLength(0)
+  })
+
+  it('元素晚一拍出现时等到它再点：冷标签页的首帧不算「选择器不存在」', async () => {
+    // Arrange：前两次求值读不到元素，第三次才有几何。
+    let readIndex = 0
+    const fixture = createFixture({
+      responder: withResponders((command) => {
+        if (command.method !== 'Runtime.evaluate') {
+          return NO_RESPONSE
+        }
+        if (!String(command.params['expression']).includes('getBoundingClientRect')) {
+          return NO_RESPONSE
+        }
+        readIndex += 1
+        return { result: { value: readIndex <= 2 ? null : geometryValue(sampleRect) } }
+      }, defaultResponder),
+    })
+
+    // Act
+    await fixture.channel.click('.refresh-btn')
+
+    // Assert
+    expect(readIndex).toBeGreaterThanOrEqual(3)
+    const connection = assertDefined(fixture.connections[0], '应当已建立连接')
+    expect(connection.findCommands('Input.dispatchMouseEvent')).toHaveLength(3)
   })
 
   it('几何退化（过渡停半开）时等到稳定再点', async () => {

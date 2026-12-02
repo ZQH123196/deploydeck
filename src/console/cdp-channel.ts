@@ -511,7 +511,9 @@ class CdpConsoleChannel implements ConsoleChannel {
 
   async click(selector: string): Promise<void> {
     // 先滚进可视区再读几何：控制台表格比视口宽，右侧列默认在视口外。
-    const scrolled = await this.readGeometry(selector, true)
+    // 元素可能还没渲染：独占标签页（ADR-0048）每次都是冷页，所以先等到它出现。
+    // 不等待会把「页面慢一拍」判成「选择器不存在」，而选择器本身是对的。
+    const scrolled = await this.waitForElementGeometry(selector, true)
     if (scrolled === undefined) {
       throw new ConsoleParseError(`选择器匹配不到元素：${selector}`)
     }
@@ -601,6 +603,25 @@ class CdpConsoleChannel implements ConsoleChannel {
   private async readGeometry(selector: string, scrollIntoView: boolean): Promise<PageGeometry | undefined> {
     const raw = await this.evaluate<unknown>(buildReadGeometryScript(selector, scrollIntoView))
     return parsePageGeometry(raw)
+  }
+
+  /**
+   * 等元素出现并量出几何。
+   *
+   * 超时返回 `undefined`，由调用方决定报什么错：本函数不替调用方判业务。
+   * 判据与 `waitForClickableGeometry` 共用同一组超时与间隔，不另设一套经验值。
+   */
+  private async waitForElementGeometry(
+    selector: string,
+    scrollIntoView: boolean,
+  ): Promise<PageGeometry | undefined> {
+    const outcome = await pollUntil<PageGeometry>({
+      description: `等待元素出现并量出几何：${selector}`,
+      probe: async () => await this.readGeometry(selector, scrollIntoView),
+      timeoutMs: this.geometrySettleTimeoutMs,
+      intervalMs: this.geometrySettleIntervalMs,
+    })
+    return outcome.status === 'matched' ? outcome.value : undefined
   }
 
   /**
