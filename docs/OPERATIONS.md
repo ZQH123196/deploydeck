@@ -247,6 +247,19 @@ node /path/to/deploydeck/dist/cli/main.js status
 alias deploydeck='node /path/to/deploydeck/dist/cli/main.js'
 ```
 
+## 3.1 常驻服务
+
+deploydeck 是常驻进程：第一次执行任意命令时它会自动拉起，之后命令都交给它串行执行。
+不需要手动管理，但要会看它：
+
+```bash
+deploydeck daemon status    # 是否运行、pid、socket 落点
+deploydeck daemon stop      # 停止（必要时重启）
+```
+
+判据：同时只能有一个服务。第二个进程会被拒绝，不会接管 socket。
+细节见 [CLI 命令面](cli.md) 第 2.16 节与 [ADR-0048](../docs/adr/0048-deploydeck-daemon-server.md)。
+
 ## 4. 首次使用
 
 ### 4.1 登录控制台
@@ -277,6 +290,7 @@ deploydeck login
 | `DEPLOYDECK_CHROME_LAUNCH_BACKGROUND` | `0` | 后台启动 Chrome（最小化、不抢前台）。只支持 WSL 调 Windows Chrome | 需要控制台的命令 |
 | `DEPLOYDECK_CHROME_EXECUTABLE` | 按平台自动查找 | 专用 Chrome 的绝对路径 | 需要控制台的命令 |
 | `DEPLOYDECK_BALANCE_WARN_BELOW_YUAN` | 无 | 余额告警阈值，元 | 只有 `guard` |
+| `DEPLOYDECK_NO_DAEMON` | 无 | 排障：本进程直接执行，不经常驻服务。服务在跑时被拒绝 | 排障时手工设置 |
 
 判据：`DEPLOYDECK_BALANCE_WARN_BELOW_YUAN` 没有默认值。不配置时 `guard` 启动即报错（退出码 2）。
 

@@ -1,13 +1,17 @@
 import { connect, type Socket } from 'node:net'
-import { encodeFrame } from './protocol.js'
+import { DaemonUnavailableError } from '../errors.js'
+import { DAEMON_CONNECT_TIMEOUT_MS } from './constants.js'
+import { decodeServerFrames, encodeFrame } from './protocol.js'
+import { waitUntilSocketReady } from './socket.js'
 
 /**
- * 常驻服务客户端。
+ * 常驻服务客户端（ADR-0048）。
  *
- * 判据（ADR-0048）：
- * - CLI 不再自己执行命令，而是把 argv 交给服务，边收边打印，退出码透传。
- * - 服务不在就拉起来再发。拉起失败才报错，不静默退化成本地执行
- *   —— 本地执行会重新出现两个进程抢同一个浏览器页面的老问题。
+ * 判据：
+ * - CLI 不自己执行命令，把 argv 交给服务，边收边打印，退出码透传。
+ * - 服务不在就拉起；拉不起来抛 `DaemonUnavailableError`（退出码 2），
+ *   不退化成本地执行 —— 本地执行会重新出现两个进程抢同一个浏览器页面。
+ * - 退出码没收到就断线，一律按失败处理，不当成 0。
  */
 
 export interface OutputSink {
@@ -22,41 +26,63 @@ export interface RunViaDaemonOptions {
   readonly stderr: OutputSink
   /** 服务没起时拉起它。由调用方注入，测试不真起进程。 */
   readonly startDaemon: () => Promise<void>
-  /** 连上服务的总等待上限，毫秒。 */
-  readonly connectTimeoutMs?: number
   /** 请求 id。缺省用随机值；测试可固定。 */
   readonly requestId?: string
+  readonly connectTimeoutMs?: number
 }
-
-const DEFAULT_CONNECT_TIMEOUT_MS = 20_000
-const CONNECT_RETRY_INTERVAL_MS = 100
 
 export async function runViaDaemon(options: RunViaDaemonOptions): Promise<number> {
   const requestId = options.requestId ?? `req-${Date.now()}-${Math.random().toString(36).slice(2)}`
-  let socket: Socket
-  try {
-    socket = await connectWhenReady(options.socketPath, options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS)
-  } catch {
-    await options.startDaemon()
-    socket = await connectWhenReady(options.socketPath, options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS)
-  }
+  const socket = await connectToDaemon(options)
+  return await exchange(socket, options, requestId)
+}
 
+async function connectToDaemon(options: RunViaDaemonOptions): Promise<Socket> {
+  const timeoutMs = options.connectTimeoutMs ?? DAEMON_CONNECT_TIMEOUT_MS
+  // 先试着连；连不上才拉起，拉起后再等一次。
+  const first = await waitUntilSocketReady(options.socketPath, { timeoutMs: 0 })
+  if (!first) {
+    await options.startDaemon()
+    const started = await waitUntilSocketReady(options.socketPath, { timeoutMs })
+    if (!started) {
+      throw new DaemonUnavailableError(`服务在 ${String(timeoutMs)}ms 内没有就绪：${options.socketPath}`)
+    }
+  }
+  return await openSocket(options.socketPath)
+}
+
+async function openSocket(socketPath: string): Promise<Socket> {
+  return await new Promise<Socket>((resolve, reject) => {
+    const socket = connect(socketPath)
+    socket.once('error', (error) => {
+      reject(new DaemonUnavailableError(`连不上服务：${socketPath}`, { cause: error }))
+    })
+    socket.once('connect', () => resolve(socket))
+  })
+}
+
+async function exchange(
+  socket: Socket,
+  options: RunViaDaemonOptions,
+  requestId: string,
+): Promise<number> {
   return await new Promise<number>((resolve, reject) => {
     let buffer = ''
     let finished = false
     socket.setEncoding('utf8')
     socket.on('data', (chunk: string) => {
       buffer += chunk
-      const parts = buffer.split('\n')
-      buffer = parts.pop() ?? ''
-      for (const part of parts) {
-        if (part.trim() === '') {
-          continue
-        }
-        const frame = parseServerFrame(part)
-        if (frame === null) {
-          continue
-        }
+      let decoded
+      try {
+        decoded = decodeServerFrames(buffer)
+      } catch (error: unknown) {
+        finished = true
+        socket.destroy()
+        reject(new DaemonUnavailableError('服务返回的帧无法解析。', { cause: error }))
+        return
+      }
+      buffer = decoded.rest
+      for (const frame of decoded.frames) {
         if (frame.type === 'stream') {
           const sink = frame.stream === 'stdout' ? options.stdout : options.stderr
           sink.write(frame.text)
@@ -71,82 +97,17 @@ export async function runViaDaemon(options: RunViaDaemonOptions): Promise<number
       if (finished) {
         return
       }
-      reject(error)
+      finished = true
+      reject(new DaemonUnavailableError('与服务通信失败。', { cause: error }))
     })
     socket.on('close', () => {
       if (finished) {
         return
       }
       // 服务在给出退出码前断了：不能当成 0。
-      reject(new Error('deploydeck 服务在返回退出码之前断开了连接。'))
+      finished = true
+      reject(new DaemonUnavailableError('服务在返回退出码之前断开了连接。'))
     })
     socket.write(encodeFrame({ type: 'exec', id: requestId, argv: options.argv, cwd: options.cwd }))
   })
-}
-
-async function connectWhenReady(socketPath: string, timeoutMs: number): Promise<Socket> {
-  const deadline = Date.now() + timeoutMs
-  for (;;) {
-    const socket = await tryConnect(socketPath)
-    if (socket !== null) {
-      return socket
-    }
-    if (Date.now() >= deadline) {
-      throw new Error(`连不上 deploydeck 服务：${socketPath}`)
-    }
-    await new Promise((resolve) => setTimeout(resolve, CONNECT_RETRY_INTERVAL_MS))
-  }
-}
-
-async function tryConnect(socketPath: string): Promise<Socket | null> {
-  return await new Promise<Socket | null>((resolve) => {
-    const socket = connect(socketPath)
-    const onError = (): void => {
-      socket.destroy()
-      resolve(null)
-    }
-    socket.once('error', onError)
-    socket.once('connect', () => {
-      socket.off('error', onError)
-      resolve(socket)
-    })
-  })
-}
-
-interface ServerStreamFrame {
-  readonly type: 'stream'
-  readonly id: string
-  readonly stream: 'stdout' | 'stderr'
-  readonly text: string
-}
-
-interface ServerExitFrame {
-  readonly type: 'exit'
-  readonly id: string
-  readonly code: number
-}
-
-function parseServerFrame(text: string): ServerStreamFrame | ServerExitFrame | null {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(text)
-  } catch {
-    return null
-  }
-  if (typeof parsed !== 'object' || parsed === null) {
-    return null
-  }
-  const record = parsed as Record<string, unknown>
-  if (record['type'] === 'exit' && typeof record['code'] === 'number') {
-    return { type: 'exit', id: String(record['id']), code: record['code'] }
-  }
-  if (record['type'] === 'stream' && (record['stream'] === 'stdout' || record['stream'] === 'stderr')) {
-    return {
-      type: 'stream',
-      id: String(record['id']),
-      stream: record['stream'],
-      text: typeof record['text'] === 'string' ? record['text'] : '',
-    }
-  }
-  return null
 }

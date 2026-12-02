@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import { Command, CommanderError } from 'commander'
 import {
   ConfigError,
+  DaemonUnavailableError,
   DeploydeckError,
   EXIT_BUSINESS_FAILURE,
   EXIT_HUMAN_REQUIRED,
@@ -42,6 +43,8 @@ import {
 } from './commands/daemon.js'
 import { runViaDaemon } from '../daemon/client.js'
 import { daemonSocketPath } from '../daemon/paths.js'
+import { isSocketConnectable } from '../daemon/socket.js'
+import { readNoDaemonFlag } from '../config/paths.js'
 
 const require = createRequire(import.meta.url)
 const pkg = require('../../package.json') as { version: string }
@@ -568,9 +571,7 @@ export async function runCli(
   deps: CliDependencies,
 ): Promise<ExitCode> {
   // 单实例：deploydeck 同时只能跑一个进程。只读帮助与版本不需要锁。
-  const needsSingletonLock = !argv.some(
-    (argument) => argument === '--help' || argument === '-h' || argument === '--version' || argument === '-v',
-  )
+  const needsSingletonLock = !isPassThroughOnly(argv)
   let lock: CliLockHandle | null = null
   try {
     if (needsSingletonLock) {
@@ -636,29 +637,47 @@ if (isEntryPoint()) {
  */
 async function runEntryPoint(argv: readonly string[]): Promise<ExitCode> {
   const deps = createRealCliDependencies()
+  const socketPath = daemonSocketPath(deps.stateDir)
+  const daemonControl = isDaemonControlCommand(argv)
   const localOnly =
     argv.length === 0
-    || isDaemonControlCommand(argv)
-    || process.env['DEPLOYDECK_NO_DAEMON'] === '1'
-    || argv.some((argument) => argument === '--help' || argument === '-h' || argument === '--version' || argument === '-v')
+    || daemonControl
+    || readNoDaemonFlag()
+    || isPassThroughOnly(argv)
   if (localOnly) {
+    // 排障开关不能变成第二个运行形态：服务在跑时，本地直连会抢同一个浏览器页面。
+    if (!daemonControl && readNoDaemonFlag() && await isSocketConnectable(socketPath)) {
+      return reportError(
+        deps,
+        new DaemonUnavailableError(
+          '常驻服务正在运行，不能再以本地直连模式执行（会与它抢同一个浏览器页面）。先执行 daemon stop。',
+        ),
+      )
+    }
     return await runCli(argv, deps)
   }
   try {
     const code = await runViaDaemon({
-      socketPath: daemonSocketPath(deps.stateDir),
+      socketPath,
       argv,
       cwd: process.cwd(),
       stdout: { write: (text: string) => deps.stdout.write(text) },
       stderr: { write: (text: string) => deps.stderr.write(text) },
       startDaemon: async () => {
-        await spawnDaemonProcess(daemonSocketPath(deps.stateDir))
+        await spawnDaemonProcess(socketPath)
       },
     })
     return toExitCode(code)
   } catch (error: unknown) {
     return reportError(deps, error)
   }
+}
+
+/** 只读的 `--help` / `--version`：不需要服务，也不需要单实例锁。 */
+function isPassThroughOnly(argv: readonly string[]): boolean {
+  return argv.some(
+    (argument) => argument === '--help' || argument === '-h' || argument === '--version' || argument === '-v',
+  )
 }
 
 /** 服务回传的退出码收敛到三值。越界值按业务失败处理，不当成功。 */

@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { startDaemon, type DaemonHandle } from './server.js'
+import { DaemonUnavailableError } from '../errors.js'
 import { encodeFrame } from './protocol.js'
 import { runViaDaemon } from './client.js'
+import { isSocketConnectable } from './socket.js'
 
 const handles: DaemonHandle[] = []
 
@@ -85,6 +87,19 @@ describe('常驻服务', () => {
 
     expect(codes).toEqual([0, 0, 0])
     expect(maxRunning).toBe(1)
+  })
+
+  it('已有服务在监听时，第二份服务拒绝启动，不抢 socket', async () => {
+    const paths = await buildPaths()
+    const first = await startDaemon({ ...paths, execute: async () => 0 })
+    handles.push(first)
+
+    await expect(
+      startDaemon({ ...paths, execute: async () => 0 }),
+    ).rejects.toBeInstanceOf(DaemonUnavailableError)
+
+    // 第一份仍在服务：socket 换成第二份就是并发入口重新打开。
+    expect(await isSocketConnectable(paths.socketPath)).toBe(true)
   })
 
   it('坏帧回一条错误，不静默丢请求', async () => {

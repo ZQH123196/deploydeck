@@ -41,6 +41,7 @@ deploydeck status --json
 | `DEPLOYDECK_CHROME_EXECUTABLE` | 按平台查找 | 专用 Chrome 可执行文件绝对路径 |
 | `DEPLOYDECK_WINDOWS_PROFILE_ROOT` | `%LOCALAPPDATA%` | WSL 下 Chrome profile 的 Windows 根目录 |
 | `DEPLOYDECK_BALANCE_WARN_BELOW_YUAN` | 无 | 余额告警阈值（元）。`guard` 必填，不配则启动报错 |
+| `DEPLOYDECK_NO_DAEMON` | 无 | 排障开关：置 `1` 时本进程直接执行，不经常驻服务。服务在跑时该开关被拒绝 |
 
 配置目录下 `profiles/<id>.jsonc` 与 `projects/<id>.jsonc` 分别放部署配置与项目清单。
 完整布局见 [状态目录布局](state-layout.md)。
@@ -49,6 +50,9 @@ deploydeck status --json
 
 | 命令 | 作用 |
 |---|---|
+| `daemon start` | 启动常驻服务；已在运行则不再起第二份 |
+| `daemon status` | 查看常驻服务是否运行、pid 与 socket 落点 |
+| `daemon stop` | 停止常驻服务 |
 | `profile list` | 列出配置目录里的全部部署配置 |
 | `plan create` | 创建一份计划（授权窗口） |
 | `plan show [planId]` | 列出全部生效计划，或显示单份 |
@@ -643,6 +647,25 @@ deploydeck addresses <instanceId> [--json]
 ```
 
 判据：`services` 按端口升序，至少一条。`containerUuid` 与 `region` 读不到时为 `null`。
+
+### 2.16 `daemon`
+
+常驻服务的运维面。deploydeck 是一个常驻进程：它持有状态目录，是控制台的唯一入口；
+CLI 只是它的客户端（ADR-0048）。
+
+| 子命令 | 作用 |
+|---|---|
+| `daemon start` | 启动服务并等 socket 就绪。已有服务在监听时不再起第二份 |
+| `daemon status` | 输出是否运行、pid、socket 与 pid 落点。`--json` 给四个字段 |
+| `daemon stop` | 按 pid 发 `SIGTERM`，等到 socket 消失才算停 |
+
+判据：
+
+1. 同时只能有一个服务。第二份启动请求直接失败（退出码 2），不接管 socket。
+2. 命令在服务里串行执行：同一时刻只跑一条。需要并行的是远端机器上的动作，由命令内部并行。
+3. 服务把输出与退出码逐帧回传，重定向与管道行为与本地执行一致。
+4. 连不上服务且拉起失败时抛 `DAEMON_UNAVAILABLE`（退出码 2），不退化成让 CLI 自己执行。
+5. `DEPLOYDECK_NO_DAEMON=1` 只用于排障；服务在跑时置它会被拒绝。
 
 ## 3. 例行操作
 

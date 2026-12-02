@@ -21,6 +21,9 @@ export interface CliLockHolder {
   readonly command: string
 }
 
+/** 锁文件内容读不出时，隔多久再读一次。 */
+const LOCK_REREAD_DELAY_MS = 50
+
 export interface CliLockOptions {
   /** 锁文件绝对路径。 */
   readonly lockPath: string
@@ -55,6 +58,15 @@ export async function acquireCliLock(options: CliLockOptions): Promise<CliLockHa
     const existing = await readHolder(options.lockPath)
     if (existing !== null && options.isProcessAlive(existing.pid)) {
       throw new CliAlreadyRunningError(describeHolder(existing))
+    }
+    // 读不出内容可能是别人刚 `O_EXCL` 建了文件、内容还没写完。等一拍再读，
+    // 免得把活进程的半写锁当残留删掉，等于放第二个进程进来。
+    if (existing === null) {
+      await sleep(LOCK_REREAD_DELAY_MS)
+      const reread = await readHolder(options.lockPath)
+      if (reread !== null && options.isProcessAlive(reread.pid)) {
+        throw new CliAlreadyRunningError(describeHolder(reread))
+      }
     }
     if (reclaimed) {
       // 刚删过残留还抢不到：有别的进程正抢进来，按占用处理，不无限重试。
@@ -112,6 +124,10 @@ async function readHolder(lockPath: string): Promise<CliLockHolder | null> {
 
 function describeHolder(holder: CliLockHolder): string {
   return `pid ${String(holder.pid)}，${holder.startedAt}，${holder.command}`
+}
+
+function sleep(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds))
 }
 
 /** 生产环境的进程存活判断。`kill(pid, 0)` 不发送信号，只问「还在不在」。 */

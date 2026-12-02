@@ -432,13 +432,16 @@ function parseDiskLines(
       continue
     }
     if (trimmed.startsWith(INSTANCE_DISK_CELL.systemDiskPrefix)) {
-      systemDiskUsed = splitDiskUsage(trimmed.slice(INSTANCE_DISK_CELL.systemDiskPrefix.length)).usage
+      const usage = splitDiskUsage(trimmed.slice(INSTANCE_DISK_CELL.systemDiskPrefix.length))
+      systemDiskUsed = usage.usage
+      // 两份盘都在拷。任一份还在拷，都不算克隆完成（GLOSSARY「克隆完成」）。
+      dataDiskCopyInProgress ||= usage.copyMarker
     } else if (trimmed.startsWith(INSTANCE_DISK_CELL.dataDiskPrefix)) {
       const rest = trimmed.slice(INSTANCE_DISK_CELL.dataDiskPrefix.length).trim()
       // 拷贝进行中的字眼挂在占用百分比后面。它不改变占用值，只表示这份盘还没拷完。
       const usage = splitDiskUsage(rest)
       dataDiskUsed = usage.usage
-      dataDiskCopyInProgress = usage.copyMarker
+      dataDiskCopyInProgress ||= usage.copyMarker
     } else if (DISK_COPY_MARKER_PATTERN.test(trimmed)) {
       // 标记也可能自成一个 div。两种形状都算「仍在拷贝」，不当未知文本抛错。
       dataDiskCopyInProgress = true

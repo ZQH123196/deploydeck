@@ -764,6 +764,25 @@ describe('数据盘拷贝状态', () => {
     expect(snapshot?.dataDiskUsed).toBe('57.66%')
   })
 
+  it('系统盘行挂着进行中字眼时同样判为仍在拷贝', () => {
+    const [snapshot] = parseInstanceList(
+      [buildRow(['系统盘 37.98% 正在拷贝系统盘', '数据盘 57.66%'])],
+      OPTIONS,
+    )
+
+    expect(snapshot?.dataDiskCopyInProgress).toBe(true)
+    expect(snapshot?.systemDiskUsed).toBe('37.98%')
+  })
+
+  it('两份盘都挂着字眼时不会被后一行覆盖成 false', () => {
+    const [snapshot] = parseInstanceList(
+      [buildRow(['系统盘 37.98% 正在拷贝', '数据盘 57.66%'])],
+      OPTIONS,
+    )
+
+    expect(snapshot?.dataDiskCopyInProgress).toBe(true)
+  })
+
   it('没有进行中字眼时为 false', () => {
     const [snapshot] = parseInstanceList([buildRow(['系统盘 37.98%', '数据盘 57.66%'])], OPTIONS)
 

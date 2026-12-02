@@ -1569,6 +1569,7 @@ export function createCloneActions(context: ConsoleRuntimeContext): ClonePort {
   async function waitForCloneComplete(instanceId: string): Promise<ConsoleInstanceSnapshot> {
     const startedAt = clock.now()
     let lastStatusRaw = '未知'
+    let stillCopying = false
     const outcome = await pollUntil<ConsoleInstanceSnapshot>({
       description: `等待实例 ${instanceId} 结束克隆锁定`,
       timeoutMs: CLONE_COMPLETE_TIMEOUT_MS,
@@ -1586,16 +1587,20 @@ export function createCloneActions(context: ConsoleRuntimeContext): ClonePort {
           return undefined
         }
         if (target.dataDiskCopyInProgress) {
-          lastStatusRaw = `${target.statusRaw} / 正在拷贝数据盘`
+          // 状态原文一字不改：术语表禁止把拷贝进行中的字眼写进状态。
+          // 「为什么还没完成」单独记，只进超时消息。
+          stillCopying = true
           return undefined
         }
+        stillCopying = false
         return target
       },
     })
     if (outcome.status === 'timeout') {
       throw new StrayInstanceError(
         new CloneTimeoutError(
-          `实例 ${instanceId} 等待克隆完成超时（已等 ${String(elapsedSeconds(startedAt))} 秒），最后状态「${lastStatusRaw}」。`,
+          `实例 ${instanceId} 等待克隆完成超时（已等 ${String(elapsedSeconds(startedAt))} 秒），`
+          + `最后状态「${lastStatusRaw}」${stillCopying ? '，磁盘拷贝仍未结束' : ''}。`,
         ),
         { instanceId, snapshot: null },
       )

@@ -136,6 +136,16 @@ export function isE2eProcess(env: NodeJS.ProcessEnv = process.env): boolean {
 }
 
 /**
+ * 是否禁止常驻服务、改由本进程直接执行（排障开关）。
+ *
+ * 只认 `DEPLOYDECK_NO_DAEMON=1`。它是排障入口，不是第二种运行形态：
+ * 服务在跑时置它会被拒绝，否则两个进程又会抢同一个浏览器页面。
+ */
+export function readNoDaemonFlag(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (env['DEPLOYDECK_NO_DAEMON'] ?? '').trim() === '1'
+}
+
+/**
  * 真机测试 profile 副本的 Windows 落点。
  *
  * 判据：副本必须落 Windows 本地磁盘。Chrome 在 `\\wsl.localhost\\...` 上无法给 LevelDB 加锁，

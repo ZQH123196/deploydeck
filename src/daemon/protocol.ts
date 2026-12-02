@@ -84,3 +84,56 @@ function parseClientFrame(text: string): ClientFrame {
   }
   return { type: 'exec', id, argv: argv as string[], cwd }
 }
+
+export interface DecodedServerFrames {
+  readonly frames: readonly ServerFrame[]
+  /** 尚未闭合的半行，留给下一次读取。 */
+  readonly rest: string
+}
+
+/** 解析服务端发来的帧。坏帧抛错：客户端不猜服务想说什么。 */
+export function decodeServerFrames(buffer: string): DecodedServerFrames {
+  const frames: ServerFrame[] = []
+  const parts = buffer.split('\n')
+  const rest = parts.pop() ?? ''
+  for (const part of parts) {
+    if (part.trim() === '') {
+      continue
+    }
+    frames.push(parseServerFrame(part))
+  }
+  return { frames, rest }
+}
+
+function parseServerFrame(text: string): ServerFrame {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    throw new Error(`服务输出不是合法 JSON：${text.slice(0, 200)}`)
+  }
+  if (typeof parsed !== 'object' || parsed === null) {
+    throw new Error('服务输出必须是对象。')
+  }
+  const record = parsed as Record<string, unknown>
+  const id = record['id']
+  if (typeof id !== 'string') {
+    throw new Error('服务输出缺 id。')
+  }
+  if (record['type'] === 'exit') {
+    const code = record['code']
+    if (typeof code !== 'number') {
+      throw new Error('退出帧缺数字退出码。')
+    }
+    return { type: 'exit', id, code }
+  }
+  if (record['type'] === 'stream') {
+    const stream = record['stream']
+    const text2 = record['text']
+    if (stream !== 'stdout' && stream !== 'stderr') {
+      throw new Error(`未知输出流：${String(stream)}`)
+    }
+    return { type: 'stream', id, stream, text: typeof text2 === 'string' ? text2 : '' }
+  }
+  throw new Error(`未知帧类型：${String(record['type'])}`)
+}

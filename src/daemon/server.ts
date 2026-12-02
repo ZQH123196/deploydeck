@@ -2,6 +2,8 @@ import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server, type Socket } from 'node:net'
 import { dirname } from 'node:path'
 import { decodeClientFrames, encodeFrame, type ClientFrame, type ExecRequestFrame } from './protocol.js'
+import { isSocketConnectable } from './socket.js'
+import { DaemonUnavailableError } from '../errors.js'
 
 /**
  * deploydeck 常驻服务。
@@ -31,8 +33,6 @@ export interface StartDaemonOptions {
   /** 进程号文件路径。 */
   readonly pidPath: string
   readonly execute: DaemonExecutor
-  /** 诊断日志落点。不写则只留在内存里。 */
-  readonly logPath?: string
 }
 
 export interface DaemonHandle {
@@ -43,7 +43,13 @@ export interface DaemonHandle {
 
 export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHandle> {
   await mkdir(dirname(options.socketPath), { recursive: true })
-  // 上次异常退出可能留下 socket 文件：先删再绑，不覆盖正在监听的服务（连不上说明它已死）。
+  // 先问一句：已经有服务在监听就拒绝起第二份（ADR-0048 决策 4）。
+  if (await isSocketConnectable(options.socketPath)) {
+    throw new DaemonUnavailableError(
+      `已有 deploydeck 服务在监听 ${options.socketPath}。同时只能运行一个服务。`,
+    )
+  }
+  // 连不上说明它是上次异常退出留下的文件：删掉再绑。
   await rm(options.socketPath, { force: true })
 
   const server = createServer()

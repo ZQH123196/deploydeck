@@ -39,8 +39,11 @@
 ├── actions.jsonl              动作记录，一行一个 power / switch / shell --，只追加
 ├── ssh-known-hosts.txt        SSH 主机密钥指纹，一行一个端点，可手工删行
 ├── chrome-profile/            非 WSL 时的专用 Chrome user-data-dir（WSL 下改落 Windows 本地磁盘）
+├── daemon.sock                常驻服务的 Unix socket（ADR-0048）
+├── daemon.pid                 常驻服务的进程号
 └── locks/                     锁文件，短生命周期，正常释放后消失
-    └── <name>.lock
+    ├── <name>.lock            状态存储的锁（重试到超时）
+    └── cli.lock               本地直连模式的单实例锁（即时拒绝）
 ```
 
 | 路径 | 内容 | 写者 |
@@ -57,7 +60,10 @@
 | `actions.jsonl` | 动作记录：`power`、`switch`、`shell --` 的起止时刻、耗时、形态与退出码 | `power` / `switch` / `shell` 命令 |
 | `ssh-known-hosts.txt` | SSH 主机密钥指纹 | SSH 通道（工单 07） |
 | `chrome-profile/` | 专用 Chrome 的 user-data-dir：控制台登录态与浏览器缓存。仅非 WSL 时使用 | 专用 Chrome 进程 |
+| `daemon.sock` | 常驻服务 socket。命令经它下发，输出与退出码原样回传 | 常驻服务进程 |
+| `daemon.pid` | 常驻服务进程号 | 常驻服务进程 |
 | `locks/<name>.lock` | 锁 | 状态存储（工单 11） |
+| `locks/cli.lock` | 本地直连模式的单实例锁：写 pid、启动时刻与命令行 | CLI（仅 `DEPLOYDECK_NO_DAEMON=1`） |
 
 判据：状态存储只接受相对路径。任何相对路径都落在状态目录内。上表是 Phase 2 的约定落点，新增落点必须在本表登记。
 
@@ -183,6 +189,16 @@ flowchart LR
 判据：写状态必须走「临时文件加改名」的原子写，并持有锁文件。读状态不需要加锁。
 
 多步读改写必须整段包在 `withLock` 内。存储层不替调用方猜锁名：哪些动作互斥由业务决定。
+
+`locks/cli.lock` 与上表不是同一类锁，语义也不同：
+
+| 项 | 状态锁 `<name>.lock` | 单实例锁 `cli.lock` |
+|---|---|---|
+| 等待 | 重试到 `lockTimeoutMs` | 不等待，立即拒绝 |
+| 持有者已死 | 按超时报错，人工删除 | 自动回收 |
+| 用途 | 多步读改写互斥 | 拒绝第二个本地直连进程 |
+
+判据：单实例锁只服务「不经常驻服务」的排障模式；正常路径下并发由服务进程本身保证。
 
 ### 4.3 参数必须显式
 
