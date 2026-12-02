@@ -239,7 +239,7 @@ function registerShellCommand(program: Command, deps: CliDependencies): void {
           command: commandParts.length === 0 ? null : commandParts.join(' '),
           term: commandOptions.term ?? DEFAULT_TERM,
         },
-        { stdin: process.stdin, stdout: process.stdout },
+        deps.terminalStreams,
       )
     },
   )

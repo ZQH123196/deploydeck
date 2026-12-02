@@ -337,6 +337,16 @@ export async function createFixture(options: FixtureOptions = {}): Promise<CliFi
     logger,
     stdout: stdoutStream,
     stderr: stderrStream,
+    // `shell` 的人读输出走终端流；测试里也收进 stdout，断言与以前一致。
+    terminalStreams: {
+      stdin: process.stdin,
+      stdout: {
+        write: (chunk: string | Uint8Array): boolean => {
+          stdout.push(String(chunk))
+          return true
+        },
+      } as unknown as NodeJS.WriteStream,
+    },
     openProvider: async ({ logDir }): Promise<ProviderSession> => {
       openedLogDirs.push(logDir)
       // 真实实现先建通道再判登录态；未登录时不会交回任何端口。

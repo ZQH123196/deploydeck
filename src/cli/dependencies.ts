@@ -112,6 +112,14 @@ export interface ProviderCapabilityDeclaration {
   readonly capabilities: ProviderCapabilities
 }
 
+/**
+ * 终端流。交互形态把远端字节原样写进真实终端；非交互形态的人读输出也是完整输出。
+ */
+export interface TerminalStreams {
+  readonly stdin: NodeJS.ReadStream
+  readonly stdout: NodeJS.WriteStream
+}
+
 export interface CliDependencies {
   /** 配置目录。人写，机器只读。 */
   readonly configDir: string
@@ -127,6 +135,13 @@ export interface CliDependencies {
   readonly stdout: OutputStream
   /** 进度、日志与错误信息的出口。 */
   readonly stderr: OutputStream
+  /**
+   * 终端流。`shell` 的人读输出与交互形态直接写给它，不走 `stdout` 抽象。
+   *
+   * 常驻服务必须注入：服务进程没有真实终端，写入要接成帧回给客户端。
+   * 不注入就写进服务的标准输出，客户端一个字节也收不到。
+   */
+  readonly terminalStreams: TerminalStreams
   /**
    * 打开 provider。
    *
@@ -205,6 +220,7 @@ export interface RealCliDependenciesOptions {
   readonly clock?: Clock
   readonly stdout?: OutputStream
   readonly stderr?: OutputStream
+  readonly terminalStreams?: TerminalStreams
   readonly logger?: Logger
   /**
    * 控制台标签页归属（ADR-0048 决策 4）。
@@ -325,6 +341,7 @@ export function createRealCliDependencies(
     logger,
     stdout,
     stderr,
+    terminalStreams: options.terminalStreams ?? { stdin: process.stdin, stdout: process.stdout },
 
     openProvider: async ({ logDir }) => await realOpenProvider(logDir),
 
