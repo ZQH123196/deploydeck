@@ -314,7 +314,7 @@ function parseInstanceRow(
       balanceWarning: billing.balanceWarning,
       timedShutdownAt: parseTimedShutdownAt(row.timedShutdownText, row.rowIndex),
       sshCommand: emptyToNull(cellText(row, INSTANCE_LIST_COLUMN.sshLogin).trim()),
-      noGpuMode: detectNoGpuMode(`${row.gpuTipsText} ${row.modeMarkText}`),
+      noGpuMode: detectNoGpuMode(`${row.gpuTipsText} ${row.modeMarkText}`, status),
     },
     row,
   )
@@ -720,29 +720,39 @@ export async function readInstanceStatus(
  * 无卡模式的标记文字。
  *
  * 实测（2026-11-26 真机）：无卡模式实例的状态格 `.gpuTips` 写 `无卡模式`。
- * 有卡实例写 `GPU充足`；已关机实例该元素存在但为空。
+ * 有卡运行实例该元素为空；有卡已关机实例写 `GPU充足`。
  */
 export const NO_GPU_TIP_TEXT = '无卡模式'
 
-/** 有卡实例的标记文字。 */
+/** 已关机且主机有空闲 GPU 的标记文字。 */
 export const GPU_AVAILABLE_TIP_TEXT = 'GPU充足'
 
 /**
- * 判定实例是否以无卡模式运行。
+ * 判定实例本次开机的形态：`true` 无卡，`false` 有卡，`null` 读不到。
  *
- * 返回 `null` 表示本次页面事实不足以判定。两种情况：
- * 1. `.gpuTips` 为空：已关机、创建中，或页面没给标记。不猜。
- * 2. 标记既不是 `无卡模式` 也不是 `GPU充足`：认不出，不猜。
+ * 实测标记文字（2026-11-26、2026-12-03 真机）：
  *
- * 判据（实测）：看的是标记文字，不是状态词。无卡模式实例开机中的状态词是 `开机中`，
- * 与有卡开机完全相同，所以「运行中」既不是必要条件也不是充分条件。
+ * | 形态 | 状态 | 状态格标记 |
+ * |---|---|---|
+ * | 无卡 | 运行中 / 开机中 | `无卡模式` |
+ * | 有卡 | 运行中 | 无标记（它正占着 GPU，控制台不再提示空闲） |
+ * | 有卡 | 已关机 | `GPU充足`（主机还有空闲卡）或空 |
+ *
+ * 判据：
+ * 1. 先读标记文字，不读状态词。无卡开机中的状态词也是 `开机中`，与有卡完全相同。
+ * 2. 运行中没有 `无卡模式` 标记时有卡。控制台只在无卡运行实例上打这个标记；
+ *    不这样判，`switch --gpu` 开机后永远读不到形态，会把成功的切换判成不一致。
+ * 3. 其余情况返回 `null`：已关机且没有 `GPU充足` 时，看不出那台主机的卡被谁占着，不猜。
  */
-export function detectNoGpuMode(gpuTipsText: string): boolean | null {
+export function detectNoGpuMode(gpuTipsText: string, status: InstanceStatus): boolean | null {
   const tips = gpuTipsText.replace(/\s+/g, '')
   if (tips.includes(NO_GPU_TIP_TEXT)) {
     return true
   }
   if (tips.includes(GPU_AVAILABLE_TIP_TEXT)) {
+    return false
+  }
+  if (status === 'running') {
     return false
   }
   return null

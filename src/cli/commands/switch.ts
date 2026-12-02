@@ -31,6 +31,10 @@ import { matchesTargetPowerOnMode } from './power.js'
  * 复验判据：`noGpuMode` 为 true 是无卡，false 是有卡。目标与复验不一致即报错，
  * 错误消息里写实测形态。null 同样算不一致。
  *
+ * 有卡运行实例的状态格没有标记（它正占着 GPU）。形态靠「运行中且没有 `无卡模式`
+ * 标记」推出来，见 `detectNoGpuMode`。不这样推，每次有卡开机后复验都读不到形态，
+ * 会把成功的切换判成不一致。
+ *
  * 已被 `teardown` 或 `guard` 销毁的实例不在列表里，切换在第一步之前就失败。
  */
 

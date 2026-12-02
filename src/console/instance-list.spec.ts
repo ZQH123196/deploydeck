@@ -530,24 +530,28 @@ function makeChannel(
 
 describe('detectNoGpuMode：无卡模式判定', () => {
   it('标记为「无卡模式」时是无卡实例', () => {
-    expect(detectNoGpuMode('无卡模式')).toBe(true)
+    expect(detectNoGpuMode('无卡模式', 'running')).toBe(true)
   })
 
   it('标记为「GPU充足」时是有卡实例', () => {
-    expect(detectNoGpuMode('GPU充足')).toBe(false)
+    expect(detectNoGpuMode('GPU充足', 'stopped')).toBe(false)
   })
 
-  it('没有标记时返回 null，不猜', () => {
-    expect(detectNoGpuMode('')).toBeNull()
+  it('运行中没有标记时是有卡实例：控制台只在无卡运行实例上打标记', () => {
+    expect(detectNoGpuMode('', 'running')).toBe(false)
+  })
+
+  it('已关机且没有标记时返回 null，不猜', () => {
+    expect(detectNoGpuMode('', 'stopped')).toBeNull()
   })
 
   it('认不出的标记返回 null，不猜', () => {
-    expect(detectNoGpuMode('其他标记')).toBeNull()
+    expect(detectNoGpuMode('其他标记', 'stopped')).toBeNull()
   })
 
   it('标记文字里的空白不影响判定', () => {
-    expect(detectNoGpuMode('GPU 充足')).toBe(false)
-    expect(detectNoGpuMode('无卡 模式')).toBe(true)
+    expect(detectNoGpuMode('GPU 充足', 'stopped')).toBe(false)
+    expect(detectNoGpuMode('无卡 模式', 'running')).toBe(true)
   })
 })
 
@@ -719,8 +723,9 @@ describe('parseInstanceList：无卡模式快照', () => {
   })
 
   it('有卡运行实例的 noGpuMode 是 false', () => {
+    // 真机事实：有卡运行实例的状态格没有标记。它正占着 GPU，控制台不再提示空闲。
     const [snapshot] = parseInstanceList(
-      [{ ...NOGPU_ROW, statusText: '运行中', gpuTipsText: 'GPU充足' }],
+      [{ ...NOGPU_ROW, statusText: '运行中', gpuTipsText: '' }],
       OPTIONS,
     )
 

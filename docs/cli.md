@@ -529,6 +529,8 @@ deploydeck switch <instanceId> (--gpu | --no-gpu) [--json]
    起止时刻与耗时追加一行到 `<状态目录>/actions.jsonl`。
 5. 关机后状态不是已关机即 `POWER_OFF_FAILED`（退出码 1），切换中止。
 6. 复验形态不一致即 `INSTANCE_FORM_MISMATCH`（退出码 2）。实例已保留，未销毁。
+   形态取自状态格标记：`无卡模式` 是无卡；`GPU充足` 是有卡（已关机且主机有空闲卡）；
+   运行中且没有 `无卡模式` 标记时也按有卡算 —— 有卡运行实例正占着 GPU，控制台不打标记。
 7. 实例不在控制台列表里即 `CONFIG_INVALID`（退出码 2），在第一步之前就失败。
 8. 有卡开机失败报 `POWER_ON_FAILED`（退出码 1），实例保留、不销毁。
    错误消息末尾给下一步：销毁该实例后重新执行 `run`，按 `cloneSourceInstanceName`
@@ -547,6 +549,7 @@ deploydeck switch <instanceId> (--gpu | --no-gpu) [--json]
 ```
 
 `observedNoGpuMode` 是复验读到的实测形态：`true` 无卡、`false` 有卡、`null` 页面没给出。
+`null` 只出现在已关机且没有 `GPU充足` 的行上：那台主机的卡被谁占着看不出来。
 
 ### 2.13 `creds`
 
