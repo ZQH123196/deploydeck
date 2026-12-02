@@ -1,7 +1,7 @@
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server, type Socket } from 'node:net'
 import { dirname } from 'node:path'
-import { decodeClientFrames, encodeFrame, type ClientFrame, type ExecRequestFrame } from './protocol.js'
+import { decodeClientFrames, encodeFrame, type ClientFrame, type CommandRequest, type ExecRequestFrame } from './protocol.js'
 import { isSocketConnectable } from './socket.js'
 import { DaemonUnavailableError } from '../errors.js'
 
@@ -17,10 +17,8 @@ import { DaemonUnavailableError } from '../errors.js'
  * 命令仍由 `execute` 执行，注入什么就执行什么。
  */
 
-export interface DaemonExecuteInput {
-  readonly argv: readonly string[]
-  readonly cwd: string
-  /** 写一段输出。串行执行期内只有当前命令在写。 */
+export interface DaemonExecuteInput extends CommandRequest {
+  /** 写一段输出。输出只回给发起这条命令的客户端。 */
   readonly write: (stream: 'stdout' | 'stderr', text: string) => void
 }
 
@@ -57,16 +55,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
   server.on('connection', (socket) => {
     sockets.add(socket)
     socket.on('close', () => sockets.delete(socket))
-    attachConnection(socket, options, enqueue)
+    attachConnection(socket, options)
   })
-
-  // 串行队列：上一条命令结束前，下一条不开始。
-  let tail: Promise<unknown> = Promise.resolve()
-  function enqueue(task: () => Promise<void>): Promise<void> {
-    const run = tail.then(task, task)
-    tail = run.catch(() => undefined)
-    return run
-  }
 
   await listen(server, options.socketPath)
   await writeFile(options.pidPath, `${process.pid}\n`, 'utf8')
@@ -86,11 +76,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
   }
 }
 
-function attachConnection(
-  socket: Socket,
-  options: StartDaemonOptions,
-  enqueue: (task: () => Promise<void>) => Promise<void>,
-): void {
+function attachConnection(socket: Socket, options: StartDaemonOptions): void {
   let buffer = ''
   socket.setEncoding('utf8')
   socket.on('data', (chunk: string) => {
@@ -107,9 +93,9 @@ function attachConnection(
     }
     buffer = decoded.rest
     for (const frame of decoded.frames) {
-      void enqueue(async () => {
-        await runFrame(frame, socket, options)
-      })
+      // 并发执行：每条命令有自己的控制台标签页（ADR-0048 决策 4），
+      // SSH 侧本来就允许多条会话并行（ADR-0049）。
+      void runFrame(frame, socket, options)
     }
   })
 }

@@ -166,6 +166,7 @@ export async function openE2eRuntime(workDir: E2eWorkDir, cdpPort: number): Prom
     chromeProfileDir: profileCopy.destinationDir,
     backgroundLaunch: true,
     wsl: true,
+    pageBinding: 'dedicated',
     knownHostsPath: join(workDir.stateDir, 'ssh-known-hosts.txt'),
     logDir: workDir.logDir,
     stateDir: workDir.stateDir,

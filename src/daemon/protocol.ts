@@ -8,11 +8,20 @@
  * `nc`/`socat` 手工调试，二进制协议会让排障多一层工具。
  */
 
-export interface ExecRequestFrame {
-  readonly type: 'exec'
-  readonly id: string
+/**
+ * 一条待执行的命令。
+ *
+ * `argv` 与 `cwd` 总是一起出现：它们共同决定「在哪、跑什么」。
+ * 三处（请求帧、客户端选项、服务执行入参）共用这一个形状，不再各写一对字段。
+ */
+export interface CommandRequest {
   readonly argv: readonly string[]
   readonly cwd: string
+}
+
+export interface ExecRequestFrame extends CommandRequest {
+  readonly type: 'exec'
+  readonly id: string
 }
 
 export type ClientFrame = ExecRequestFrame

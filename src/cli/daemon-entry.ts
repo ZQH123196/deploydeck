@@ -12,7 +12,7 @@ import { daemonPidPath, daemonSocketPath } from '../daemon/paths.js'
  * - 命令的退出码原样回传；服务自身异常不吞，写一条 `DAEMON_EXEC_FAILED` 再给退出码 1。
  */
 
-const bootstrap = createRealCliDependencies()
+const bootstrap = createRealCliDependencies({ pageBinding: 'dedicated' })
 const socketPath = daemonSocketPath(bootstrap.stateDir)
 const pidPath = daemonPidPath(bootstrap.stateDir)
 
@@ -23,6 +23,8 @@ const handle = await startDaemon({
     const requestDeps = createRealCliDependencies({
       stdout: { write: (text: string) => write('stdout', text) },
       stderr: { write: (text: string) => write('stderr', text) },
+      // 服务内并行：每条命令独占一个控制台标签页。
+      pageBinding: 'dedicated',
     })
     const previousCwd = process.cwd()
     try {

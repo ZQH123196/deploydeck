@@ -54,7 +54,7 @@ describe('常驻服务', () => {
     expect(stderr).toBe('warn\n')
   })
 
-  it('两条命令串行执行，不并发跑', async () => {
+  it('多条命令并行执行，不等前一条结束（ADR-0048 决策 4）', async () => {
     const paths = await buildPaths()
     let running = 0
     let maxRunning = 0
@@ -63,7 +63,7 @@ describe('常驻服务', () => {
       execute: async ({ argv, write }) => {
         running += 1
         maxRunning = Math.max(maxRunning, running)
-        await new Promise((resolve) => setTimeout(resolve, 30))
+        await new Promise((resolve) => setTimeout(resolve, 60))
         running -= 1
         write('stdout', `${argv[0] ?? ''}\n`)
         return 0
@@ -86,7 +86,7 @@ describe('常驻服务', () => {
     const codes = await Promise.all([runOne('a'), runOne('b'), runOne('c')])
 
     expect(codes).toEqual([0, 0, 0])
-    expect(maxRunning).toBe(1)
+    expect(maxRunning).toBeGreaterThan(1)
   })
 
   it('已有服务在监听时，第二份服务拒绝启动，不抢 socket', async () => {

@@ -206,11 +206,18 @@ export interface RealCliDependenciesOptions {
   readonly stdout?: OutputStream
   readonly stderr?: OutputStream
   readonly logger?: Logger
+  /**
+   * 控制台标签页归属（ADR-0048 决策 4）。
+   *
+   * `dedicated` = 每条命令一个标签页，命令之间互不干扰；常驻服务用它。
+   * `shared` = 复用同一页；只有单命令进程（排障直连）才安全。
+   */
+  readonly pageBinding: 'shared' | 'dedicated'
 }
 
 /** 默认依赖：真实路径。全部环境变量读取都经 `src/config/paths.ts`。 */
 export function createRealCliDependencies(
-  options: RealCliDependenciesOptions = {},
+  options: RealCliDependenciesOptions,
 ): CliDependencies {
   const env = options.env ?? readProcessEnv()
   const configDir = resolveConfigDir(env)
@@ -258,6 +265,7 @@ export function createRealCliDependencies(
         chromeProfileDir: await resolveChromeProfileDir(),
         backgroundLaunch,
         logger,
+        pageBinding: options.pageBinding,
       })
       // 未登录时直接抛 LoginRequiredError：此时不返回端口，调用方无从建立任何连接。
       await session.ensureLoggedIn()
@@ -287,6 +295,7 @@ export function createRealCliDependencies(
 
     const realOpenProvider = async (logDir: string): Promise<ProviderSession> => {
       const runtime = await openAutodlProvider({
+        pageBinding: options.pageBinding,
         consoleUrl: CONSOLE_INSTANCE_LIST_URL,
         cdpPort: resolveCdpPort(env),
         chromeProfileDir: await resolveChromeProfileDir(),
@@ -326,6 +335,7 @@ export function createRealCliDependencies(
         chromeProfileDir: await resolveChromeProfileDir(),
         backgroundLaunch,
         logger,
+        pageBinding: options.pageBinding,
       })
     },
 

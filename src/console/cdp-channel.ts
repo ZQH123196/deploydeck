@@ -95,6 +95,8 @@ export interface CdpPageTarget {
 export interface CdpDiscovery {
   listPages(): Promise<readonly CdpPageTarget[]>
   createPage(url: string): Promise<CdpPageTarget>
+  /** 关掉一个标签页。标签页不存在视为已关闭。 */
+  closePage(id: string): Promise<void>
 }
 
 export interface CdpChannelOptions {
@@ -354,6 +356,15 @@ export function createHttpDiscovery(debugBaseUrl: string): CdpDiscovery {
         throw new BrowserChannelError('新建页面标签的响应缺少 webSocketDebuggerUrl')
       }
       return page
+    },
+    closePage: async (id) => {
+      // `/json/close/<id>` 是 Chrome 的既有端点，返回纯文本；关不掉的常见原因是页面已不存在。
+      const response = await fetch(`${debugBaseUrl}/json/close/${encodeURIComponent(id)}`)
+      if (!response.ok && response.status !== 404) {
+        throw new BrowserChannelError(
+          `关闭页面标签失败：HTTP ${String(response.status)}（${id}）`,
+        )
+      }
     },
   }
 }

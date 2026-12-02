@@ -70,6 +70,11 @@ export interface AutodlProviderOptions {
   /** SSH 主机密钥指纹文件。必须落在状态目录内。 */
   readonly knownHostsPath: string
   /**
+   * 控制台标签页归属（ADR-0048 决策 4）：`dedicated` 给并发命令用，`shared` 给单命令进程用。
+   * 没有默认值：并发形态由调用方显式声明。
+   */
+  readonly pageBinding: 'shared' | 'dedicated'
+  /**
    * 控制面证据（步骤日志与截图）的落点。
    *
    * `Provider` 端口没有「按调用传 logDir」的位置，所以一个进程只能用同一个目录。
@@ -120,6 +125,7 @@ export async function openAutodlProvider(options: AutodlProviderOptions): Promis
     consoleUrl: options.consoleUrl,
     port: options.cdpPort,
     chromeProfileDir: options.chromeProfileDir,
+    pageBinding: options.pageBinding,
     backgroundLaunch: options.backgroundLaunch ?? false,
     ...(options.wsl === undefined ? {} : { wsl: options.wsl }),
     ...(options.logger === undefined ? {} : { logger: options.logger }),

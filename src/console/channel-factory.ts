@@ -41,6 +41,14 @@ export interface ConsoleSessionOptions {
   readonly transport?: CdpTransport
   readonly discovery?: CdpDiscovery
   readonly logger?: Logger
+  /**
+   * 页面标签的归属。
+   *
+   * `shared`：复用已有的控制台标签页（单进程单命令时用）。
+   * `dedicated`：本次会话新建一个标签页，结束即关（并发命令时用，页面互不干扰）。
+   * 没有默认值：并发形态是显式选择，不靠猜（ADR-0048 决策 4）。
+   */
+  readonly pageBinding: 'shared' | 'dedicated'
 }
 
 export interface ConsoleSession {
@@ -75,8 +83,15 @@ export async function openConsoleSession(options: ConsoleSessionOptions): Promis
   const discovery = options.discovery ?? createHttpDiscovery(chrome.debugBaseUrl)
   const transport = options.transport ?? createWebSocketTransport()
 
+  // 独占页面：本次会话新建一个标签页，关闭时一起关掉。
+  let dedicatedPageId: string | null = null
   const channel = createCdpChannel({
     resolveWebSocketUrl: async () => {
+      if (options.pageBinding === 'dedicated') {
+        const created = await discovery.createPage(options.consoleUrl)
+        dedicatedPageId = created.id
+        return created.webSocketDebuggerUrl
+      }
       const pages = await discovery.listPages()
       const selected = selectPageTarget(pages, options.consoleUrl)
       if (selected !== undefined) {
@@ -105,6 +120,9 @@ export async function openConsoleSession(options: ConsoleSessionOptions): Promis
     },
     close: async () => {
       await channel.close()
+      if (dedicatedPageId !== null) {
+        await discovery.closePage(dedicatedPageId)
+      }
     },
   }
 }

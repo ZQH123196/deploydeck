@@ -249,7 +249,7 @@ alias deploydeck='node /path/to/deploydeck/dist/cli/main.js'
 
 ## 3.1 常驻服务
 
-deploydeck 是常驻进程：第一次执行任意命令时它会自动拉起，之后命令都交给它串行执行。
+deploydeck 是常驻进程：第一次执行任意命令时它会自动拉起，之后命令都交给它执行。多条命令可以同时进行，各自独占一个控制台标签页。
 不需要手动管理，但要会看它：
 
 ```bash

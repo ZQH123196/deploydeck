@@ -1,7 +1,7 @@
 import { connect, type Socket } from 'node:net'
 import { DaemonUnavailableError } from '../errors.js'
 import { DAEMON_CONNECT_TIMEOUT_MS } from './constants.js'
-import { decodeServerFrames, encodeFrame } from './protocol.js'
+import { decodeServerFrames, encodeFrame, type CommandRequest } from './protocol.js'
 import { waitUntilSocketReady } from './socket.js'
 
 /**
@@ -18,10 +18,8 @@ export interface OutputSink {
   write(text: string): void
 }
 
-export interface RunViaDaemonOptions {
+export interface RunViaDaemonOptions extends CommandRequest {
   readonly socketPath: string
-  readonly argv: readonly string[]
-  readonly cwd: string
   readonly stdout: OutputSink
   readonly stderr: OutputSink
   /** 服务没起时拉起它。由调用方注入，测试不真起进程。 */

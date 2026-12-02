@@ -72,6 +72,7 @@ function makeOptions(parent: string, overrides: Partial<AutodlProviderOptions> =
   return {
     consoleUrl: 'https://www.autodl.com/console/instance/list',
     cdpPort: 9222,
+    pageBinding: 'shared',
     chromeProfileDir: join(parent, 'chrome-profile'),
     knownHostsPath: join(stateDir, 'ssh-known-hosts.txt'),
     logDir: join(stateDir, 'console'),

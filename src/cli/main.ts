@@ -636,7 +636,8 @@ if (isEntryPoint()) {
  *   —— 本地执行会重新出现两个进程共用一个浏览器页面的老问题。
  */
 async function runEntryPoint(argv: readonly string[]): Promise<ExitCode> {
-  const deps = createRealCliDependencies()
+  // 入口只做一次形态判断与输出转发，不自己开控制台，所以用共享页。
+  const deps = createRealCliDependencies({ pageBinding: 'shared' })
   const socketPath = daemonSocketPath(deps.stateDir)
   const daemonControl = isDaemonControlCommand(argv)
   const localOnly =
