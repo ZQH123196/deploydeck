@@ -99,6 +99,7 @@ function makeInstance(): ConsoleInstanceSnapshot {
     gpuSpec: 'RTX 5090(32GB)',
     systemDiskUsed: '10 GB',
     dataDiskUsed: '0 GB',
+    dataDiskCopyInProgress: false,
     health: '正常',
     billingMode: '按量计费',
     autoReleaseAt: null,

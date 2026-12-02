@@ -174,6 +174,7 @@ function instance(instanceId: string, status: InstanceStatus, statusRaw: string)
     gpuSpec: 'vGPU-32GB * 1卡',
     systemDiskUsed: '系统盘 10%',
     dataDiskUsed: '数据盘 10%',
+    dataDiskCopyInProgress: false,
     health: '正常',
     billingMode: '按量计费',
     autoReleaseAt: null,

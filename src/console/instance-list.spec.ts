@@ -206,6 +206,7 @@ describe('真实样本解析', () => {
         gpuSpec: 'vGPU-32GB * 1卡',
         systemDiskUsed: '37.98%',
         dataDiskUsed: '57.93%',
+        dataDiskCopyInProgress: false,
         health: '正常',
         billingMode: '按量计费',
         autoReleaseAt: '2026-12-01T12:57:00.000+08:00',
@@ -222,6 +223,7 @@ describe('真实样本解析', () => {
         gpuSpec: 'vGPU-32GB * 1卡',
         systemDiskUsed: '35.81%',
         dataDiskUsed: '55.97%',
+        dataDiskCopyInProgress: false,
         health: '正常',
         billingMode: '按量计费',
         autoReleaseAt: '2026-11-30T06:06:00.000+08:00',
@@ -238,6 +240,7 @@ describe('真实样本解析', () => {
         gpuSpec: 'RTX PRO 6000 * 1卡',
         systemDiskUsed: '80.74%',
         dataDiskUsed: '80.00%',
+        dataDiskCopyInProgress: false,
         health: '正常',
         billingMode: '按量计费',
         autoReleaseAt: '2026-12-01T10:41:00.000+08:00',
@@ -254,6 +257,7 @@ describe('真实样本解析', () => {
         gpuSpec: 'vGPU-32GB * 1卡',
         systemDiskUsed: '35.81%',
         dataDiskUsed: '55.90%',
+        dataDiskCopyInProgress: false,
         health: '正常',
         billingMode: '按量计费',
         autoReleaseAt: '2026-11-29T11:46:00.000+08:00',
@@ -270,6 +274,7 @@ describe('真实样本解析', () => {
         gpuSpec: 'vGPU-48GB * 1卡',
         systemDiskUsed: '3.79%',
         dataDiskUsed: '68.16%',
+        dataDiskCopyInProgress: false,
         health: '正常',
         billingMode: '按量计费',
         autoReleaseAt: null,
@@ -730,5 +735,38 @@ describe('parseInstanceList：无卡模式快照', () => {
     const stopped = parseInstanceList([{ ...NOGPU_ROW, statusText: '已关机', gpuTipsText: '' }], OPTIONS)
     expect(stopped[0]?.noGpuMode).toBeNull()
     expect(snapshot).toBeDefined()
+  })
+})
+
+describe('数据盘拷贝状态', () => {
+  const buildRow = (diskLines: readonly string[]): RawInstanceRow => ({
+    ...REAL_ROWS[0]!,
+    diskLines,
+  })
+
+  it('数据盘占用后面挂着进行中字眼时判为仍在拷贝，占用值仍照原文取出', () => {
+    const [snapshot] = parseInstanceList(
+      [buildRow(['系统盘 37.98%', '数据盘 57.66% 正在拷贝数据盘'])],
+      OPTIONS,
+    )
+
+    expect(snapshot?.dataDiskCopyInProgress).toBe(true)
+    expect(snapshot?.dataDiskUsed).toBe('57.66%')
+  })
+
+  it('进行中字眼自成一个 div 时同样判为仍在拷贝，不当未知文本抛错', () => {
+    const [snapshot] = parseInstanceList(
+      [buildRow(['系统盘 37.98%', '数据盘 57.66%', '正在拷贝数据盘'])],
+      OPTIONS,
+    )
+
+    expect(snapshot?.dataDiskCopyInProgress).toBe(true)
+    expect(snapshot?.dataDiskUsed).toBe('57.66%')
+  })
+
+  it('没有进行中字眼时为 false', () => {
+    const [snapshot] = parseInstanceList([buildRow(['系统盘 37.98%', '数据盘 57.66%'])], OPTIONS)
+
+    expect(snapshot?.dataDiskCopyInProgress).toBe(false)
   })
 })

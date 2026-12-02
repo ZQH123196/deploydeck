@@ -354,6 +354,7 @@ function buildSnapshot(row: FakeRow): ConsoleInstanceSnapshot {
     gpuSpec: 'vGPU-32GB * 1卡',
     systemDiskUsed: '系统盘 37.98%',
     dataDiskUsed: '数据盘 57.93%',
+    dataDiskCopyInProgress: false,
     health: '正常',
     billingMode: '按量计费',
     autoReleaseAt: null,

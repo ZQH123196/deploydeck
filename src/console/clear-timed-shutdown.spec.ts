@@ -31,6 +31,7 @@ function createSnapshot(timedShutdownAt: string | null): ConsoleInstanceSnapshot
     gpuSpec: 'vGPU-32GB * 1卡',
     systemDiskUsed: '35.81%',
     dataDiskUsed: '55.97%',
+    dataDiskCopyInProgress: false,
     health: '正常',
     billingMode: '按量计费',
     autoReleaseAt: null,

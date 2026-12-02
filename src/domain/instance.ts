@@ -37,6 +37,14 @@ export const ConsoleInstanceSnapshotSchema = z.object({
   systemDiskUsed: z.string(),
   /** 数据盘占用，按控制台原文保留。 */
   dataDiskUsed: z.string(),
+  /**
+   * 数据盘是否仍在拷贝。
+   *
+   * 判据：控制台磁盘格在「数据盘 xx%」之后还挂着进行中字眼（形如「正在拷贝数据盘」）即算在拷。
+   * 克隆完成 = 系统盘与数据盘两份拷贝都结束，此字段必须为 false
+   * （术语见 `GLOSSARY.md` 的「克隆完成」）。
+   */
+  dataDiskCopyInProgress: z.boolean(),
   /** 健康状态，按控制台原文保留。 */
   health: z.string(),
   /** 付费方式，按控制台原文保留。 */

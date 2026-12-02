@@ -307,6 +307,7 @@ function parseInstanceRow(
       gpuSpec,
       systemDiskUsed: disks.systemDiskUsed,
       dataDiskUsed: disks.dataDiskUsed,
+      dataDiskCopyInProgress: disks.dataDiskCopyInProgress,
       health: cellText(row, INSTANCE_LIST_COLUMN.health).trim(),
       billingMode: billing.billingMode,
       autoReleaseAt: parseReleaseCountdown(row.releaseText, options.now, row.rowIndex),
@@ -417,18 +418,30 @@ function parseTimedShutdownAt(text: string | null, rowIndex: number): string | n
 function parseDiskLines(
   row: RawInstanceRow,
   rowDescription: string,
-): { readonly systemDiskUsed: string; readonly dataDiskUsed: string } {
+): {
+  readonly systemDiskUsed: string
+  readonly dataDiskUsed: string
+  readonly dataDiskCopyInProgress: boolean
+} {
   let systemDiskUsed = ''
   let dataDiskUsed = ''
+  let dataDiskCopyInProgress = false
   for (const line of row.diskLines) {
     const trimmed = line.trim()
     if (trimmed === '') {
       continue
     }
     if (trimmed.startsWith(INSTANCE_DISK_CELL.systemDiskPrefix)) {
-      systemDiskUsed = trimmed.slice(INSTANCE_DISK_CELL.systemDiskPrefix.length).trim()
+      systemDiskUsed = splitDiskUsage(trimmed.slice(INSTANCE_DISK_CELL.systemDiskPrefix.length)).usage
     } else if (trimmed.startsWith(INSTANCE_DISK_CELL.dataDiskPrefix)) {
-      dataDiskUsed = trimmed.slice(INSTANCE_DISK_CELL.dataDiskPrefix.length).trim()
+      const rest = trimmed.slice(INSTANCE_DISK_CELL.dataDiskPrefix.length).trim()
+      // 拷贝进行中的字眼挂在占用百分比后面。它不改变占用值，只表示这份盘还没拷完。
+      const usage = splitDiskUsage(rest)
+      dataDiskUsed = usage.usage
+      dataDiskCopyInProgress = usage.copyMarker
+    } else if (DISK_COPY_MARKER_PATTERN.test(trimmed)) {
+      // 标记也可能自成一个 div。两种形状都算「仍在拷贝」，不当未知文本抛错。
+      dataDiskCopyInProgress = true
     } else {
       throw new ConsoleParseError(
         `实例列表第 ${row.rowIndex} 行磁盘单元格出现未知文本「${trimmed}」。${rowDescription}`,
@@ -438,7 +451,29 @@ function parseDiskLines(
   if (systemDiskUsed === '') {
     throw new ConsoleParseError(`实例列表第 ${row.rowIndex} 行取不到系统盘占用。${rowDescription}`)
   }
-  return { systemDiskUsed, dataDiskUsed }
+  return { systemDiskUsed, dataDiskUsed, dataDiskCopyInProgress }
+}
+
+/**
+ * 磁盘拷贝进行中的字眼。
+ *
+ * 实测只见过「正在拷贝数据盘」，但平台的进行中措辞会变（创建中、克隆中都是先例），
+ * 所以按关键词判，不按整句判。
+ */
+const DISK_COPY_MARKER_PATTERN = /拷贝|克隆/
+
+/**
+ * 拆分占用值与其后的进行中字眼。
+ *
+ * 占用值是不带空格的单个词（`57.66%`、`0 GB` 里的 `0` 与 `GB` 分开时取首词即可），
+ * 进行中字眼一定跟在它后面。按词切比按关键词切可靠：`正在拷贝数据盘` 的关键词位置
+ * 在「正在」之后，按关键词切会把「正在」留在占用值里。
+ */
+function splitDiskUsage(value: string): { readonly usage: string; readonly copyMarker: boolean } {
+  const parts = value.split(/\s+/).filter((part) => part !== '')
+  const usage = parts[0] ?? ''
+  const copyMarker = DISK_COPY_MARKER_PATTERN.test(parts.slice(1).join(' '))
+  return { usage, copyMarker }
 }
 
 function parseBilling(

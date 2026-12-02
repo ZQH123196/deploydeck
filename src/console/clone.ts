@@ -1580,10 +1580,16 @@ export function createCloneActions(context: ConsoleRuntimeContext): ClonePort {
           return undefined
         }
         lastStatusRaw = target.statusRaw
-        if (target.status === 'stopped' || target.status === 'running') {
-          return target
+        // 克隆完成 = 系统盘与数据盘两份拷贝都结束（GLOSSARY.md「克隆完成」）。
+        // 数据盘还在拷时实例行已经是「运行中」或「已关机」，只看状态会把半成品当成品。
+        if (target.status !== 'stopped' && target.status !== 'running') {
+          return undefined
         }
-        return undefined
+        if (target.dataDiskCopyInProgress) {
+          lastStatusRaw = `${target.statusRaw} / 正在拷贝数据盘`
+          return undefined
+        }
+        return target
       },
     })
     if (outcome.status === 'timeout') {

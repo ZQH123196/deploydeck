@@ -55,6 +55,7 @@ function createSnapshot(status: InstanceStatus, instanceId: string = INSTANCE_ID
     gpuSpec: 'vGPU-32GB * 1卡',
     systemDiskUsed: '37.98%',
     dataDiskUsed: '57.93%',
+    dataDiskCopyInProgress: false,
     health: '正常',
     billingMode: '按量计费',
     autoReleaseAt: null,

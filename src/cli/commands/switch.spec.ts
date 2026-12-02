@@ -64,6 +64,7 @@ function createSnapshot(overrides: Partial<ConsoleInstanceSnapshot> = {}): Conso
     gpuSpec: 'RTX 4090(24GB)',
     systemDiskUsed: '20GB',
     dataDiskUsed: '0GB',
+    dataDiskCopyInProgress: false,
     health: '正常',
     billingMode: '按量计费',
     autoReleaseAt: null,

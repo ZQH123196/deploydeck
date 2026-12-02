@@ -120,6 +120,7 @@ interface FakeConsoleOptions {
   readonly hostRows?: readonly FakeHostRowConfig[]
   readonly regionTexts?: readonly string[]
   readonly createdStatuses?: readonly InstanceStatus[]
+  readonly createdDiskCopyInProgress?: readonly boolean[]
   readonly createdInstanceId?: string
   readonly extraCreatedInstanceIds?: readonly string[]
   readonly cloneHostSourceId?: string
@@ -162,6 +163,7 @@ function buildInstanceSnapshot(
   instanceId: string,
   status: InstanceStatus,
   name?: string,
+  dataDiskCopyInProgress = false,
 ): ConsoleInstanceSnapshot {
   return {
     instanceId,
@@ -171,6 +173,7 @@ function buildInstanceSnapshot(
     gpuSpec: 'vGPU-32GB * 1卡',
     systemDiskUsed: '系统盘 37.98%',
     dataDiskUsed: '',
+    dataDiskCopyInProgress,
     health: '正常',
     billingMode: '按量计费',
     autoReleaseAt: null,
@@ -225,6 +228,7 @@ class FakeConsole implements ConsoleChannel {
   private readonly createdInstanceId: string
   private readonly extraCreatedInstanceIds: readonly string[]
   private readonly createdStatuses: readonly InstanceStatus[]
+  private readonly createdDiskCopyInProgress: readonly boolean[]
   private readonly cloneHostUrl: string
   private readonly platformNavigatesAfterConfirm: boolean
   private readonly confirmAlwaysDisabled: boolean
@@ -256,6 +260,7 @@ class FakeConsole implements ConsoleChannel {
     this.createdInstanceId = options.createdInstanceId ?? CREATED_INSTANCE_ID
     this.extraCreatedInstanceIds = options.extraCreatedInstanceIds ?? []
     this.createdStatuses = options.createdStatuses ?? ['cloning', 'cloning', 'cloning', 'running']
+    this.createdDiskCopyInProgress = options.createdDiskCopyInProgress ?? []
     this.gpuModels = (options.gpuModels ?? DEFAULT_GPU_MODELS).map((model) => ({
       name: model.name,
       free: model.free,
@@ -296,7 +301,12 @@ class FakeConsole implements ConsoleChannel {
       if (this.createdVisible && !this.hideCreatedInstance) {
         const status = this.createdStatuses[this.createdStatusIndex] ?? 'cloning'
         snapshots.push(
-          buildInstanceSnapshot(this.createdInstanceId, status, this.renamedName ?? ''),
+          buildInstanceSnapshot(
+            this.createdInstanceId,
+            status,
+            this.renamedName ?? '',
+            this.createdDiskCopyInProgress[this.createdStatusIndex] ?? false,
+          ),
         )
         for (const instanceId of this.extraCreatedInstanceIds) {
           snapshots.push(buildInstanceSnapshot(instanceId, 'cloning'))
@@ -827,6 +837,20 @@ describe('clone 正常路径', () => {
     const outcome = await fixture.actions.clone(buildCloneRequest({}))
 
     expect(outcome.instanceId).toBe(CREATED_INSTANCE_ID)
+  })
+
+  it('状态已是运行中但数据盘还在拷贝时不算完成，拷完才返回', async () => {
+    const fixture = await createFixture({
+      createdStatuses: ['running', 'running'],
+      createdDiskCopyInProgress: [true, false],
+    })
+
+    const outcome = await fixture.actions.clone(buildCloneRequest({}))
+
+    expect(outcome.instanceId).toBe(CREATED_INSTANCE_ID)
+    // 第一次读到「运行中 + 正在拷贝数据盘」不算完成，必须再刷新一次。
+    const pollingCalls = fixture.console.listCalls.filter((call) => call.afterConfirm)
+    expect(pollingCalls.length).toBeGreaterThanOrEqual(2)
   })
 
   it('平台点击后没有自动跳回列表时，显式导航后仍能读到新实例', async () => {
