@@ -7,6 +7,7 @@ import {
   ConfigError,
   DeploydeckError,
   EXIT_BUSINESS_FAILURE,
+  EXIT_HUMAN_REQUIRED,
   EXIT_OK,
   NotImplementedError,
   type ExitCode,
@@ -34,6 +35,13 @@ import { runStatusCommand } from './commands/status.js'
 import { runTeardownCommand } from './commands/teardown.js'
 import { writeLine } from './output.js'
 import { acquireCliLock, isProcessAlive, type CliLockHandle } from '../state/cli-lock.js'
+import {
+  isDaemonControlCommand,
+  runDaemonCommand,
+  spawnDaemonProcess,
+} from './commands/daemon.js'
+import { runViaDaemon } from '../daemon/client.js'
+import { daemonSocketPath } from '../daemon/paths.js'
 
 const require = createRequire(import.meta.url)
 const pkg = require('../../package.json') as { version: string }
@@ -421,8 +429,21 @@ export function buildProgram(deps: CliDependencies): Command {
   registerCredsCommand(program, deps)
   registerTunnelCommand(program, deps)
   registerLoginCommand(program, deps)
+  registerDaemonCommand(program, deps)
 
   return program
+}
+
+/** `daemon start|status|stop`：常驻服务的运维面（ADR-0048）。 */
+function registerDaemonCommand(program: Command, deps: CliDependencies): void {
+  const daemonCommand = program.command('daemon').description('常驻服务的启停与状态')
+  for (const action of ['start', 'status', 'stop'] as const) {
+    withJsonOption(daemonCommand.command(action).description(`常驻服务：${action}`)).action(
+      async (_options: unknown, command: Command) => {
+        await runDaemonCommand(contextOf(deps, command), action)
+      },
+    )
+  }
 }
 
 /**
@@ -546,7 +567,6 @@ export async function runCli(
   argv: readonly string[],
   deps: CliDependencies,
 ): Promise<ExitCode> {
-  const program = buildProgram(deps)
   // 单实例：deploydeck 同时只能跑一个进程。只读帮助与版本不需要锁。
   const needsSingletonLock = !argv.some(
     (argument) => argument === '--help' || argument === '-h' || argument === '--version' || argument === '-v',
@@ -564,12 +584,31 @@ export async function runCli(
         isProcessAlive,
       })
     }
+    return await executeCommand(argv, deps)
+  } catch (error: unknown) {
+    // 取锁失败也走同一条错误出口：它带 exitCode 与稳定错误码。
+    return reportError(deps, error)
+  } finally {
+    await lock?.release()
+  }
+}
+
+/**
+ * 执行一条命令并返回退出码。不取锁、不管进程形态。
+ *
+ * 两种调用方：本进程直接执行（`runCli`）与常驻服务（ADR-0048）。
+ * 服务的串行队列已经保证同一时刻只有一条命令，它不需要再取一次单实例锁。
+ */
+export async function executeCommand(
+  argv: readonly string[],
+  deps: CliDependencies,
+): Promise<ExitCode> {
+  const program = buildProgram(deps)
+  try {
     await program.parseAsync(['node', 'deploydeck', ...argv])
     return EXIT_OK
   } catch (error: unknown) {
     return reportError(deps, error)
-  } finally {
-    await lock?.release()
   }
 }
 
@@ -583,5 +622,49 @@ function isEntryPoint(): boolean {
 }
 
 if (isEntryPoint()) {
-  process.exitCode = await runCli(process.argv.slice(2), createRealCliDependencies())
+  process.exitCode = await runEntryPoint(process.argv.slice(2))
+}
+
+/**
+ * 可执行入口的进程形态选择（ADR-0048）。
+ *
+ * 判据：
+ * - `daemon` 子命令、帮助、版本、以及 `DEPLOYDECK_NO_DAEMON=1` 在本进程执行。
+ * - 其余命令一律交给常驻服务：CLI 只是客户端，不自己碰浏览器。
+ * - 服务连不上就拉起一个；拉不起来就报错，不退化成本地执行
+ *   —— 本地执行会重新出现两个进程共用一个浏览器页面的老问题。
+ */
+async function runEntryPoint(argv: readonly string[]): Promise<ExitCode> {
+  const deps = createRealCliDependencies()
+  const localOnly =
+    argv.length === 0
+    || isDaemonControlCommand(argv)
+    || process.env['DEPLOYDECK_NO_DAEMON'] === '1'
+    || argv.some((argument) => argument === '--help' || argument === '-h' || argument === '--version' || argument === '-v')
+  if (localOnly) {
+    return await runCli(argv, deps)
+  }
+  try {
+    const code = await runViaDaemon({
+      socketPath: daemonSocketPath(deps.stateDir),
+      argv,
+      cwd: process.cwd(),
+      stdout: { write: (text: string) => deps.stdout.write(text) },
+      stderr: { write: (text: string) => deps.stderr.write(text) },
+      startDaemon: async () => {
+        await spawnDaemonProcess(daemonSocketPath(deps.stateDir))
+      },
+    })
+    return toExitCode(code)
+  } catch (error: unknown) {
+    return reportError(deps, error)
+  }
+}
+
+/** 服务回传的退出码收敛到三值。越界值按业务失败处理，不当成功。 */
+function toExitCode(code: number): ExitCode {
+  if (code === EXIT_OK) {
+    return EXIT_OK
+  }
+  return code === EXIT_HUMAN_REQUIRED ? EXIT_HUMAN_REQUIRED : EXIT_BUSINESS_FAILURE
 }
