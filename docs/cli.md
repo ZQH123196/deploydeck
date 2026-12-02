@@ -378,6 +378,8 @@ deploydeck shell <instanceId> -- <command...>
 **连接前置校验**（任一步不过都不建立 SSH 连接）：
 
 1. 交互形态先查本地 tty。不是 tty 抛 `INTERACTIVE_TERMINAL_REQUIRED`（退出码 2）。
+   常驻服务跑的进程没有 tty，所以交互形态目前只在排障直连（`DEPLOYDECK_NO_DAEMON=1`）下可用；
+   服务在跑时用 `shell <instanceId> -- <command>`，长任务用 `nohup` 拉。
 2. 打开控制台通道并判登录态。未登录抛 `LOGIN_REQUIRED`（退出码 2）。
 3. 读实例列表。页面里读不到该实例时先点列表刷新按钮重读，读满上限仍读不到才抛
    `INSTANCE_NOT_FOUND`（退出码 1）。判据：`switch` 返回后页面停在旧 DOM，不刷新会误报实例不存在。
