@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import * as fs from 'node:fs/promises'
 import { describe, expect, it } from 'vitest'
 import type { Plan } from '../domain/plan.js'
 import type { Profile } from '../domain/profile.js'
@@ -790,5 +791,50 @@ describe('CLI：creds 的人读模式不许把密码写进文件', () => {
 
     expect(code).not.toBe(0)
     expect(fixture.stderrText()).not.toContain('不是终端')
+  })
+})
+
+describe('单实例：同时只能跑一个 deploydeck', () => {
+  it('锁被活着的进程持有时拒绝启动，退出码 2，打印 CLI_ALREADY_RUNNING', async () => {
+    const fixture = await createFixture()
+    const lockPath = join(fixture.stateDir, 'locks', 'cli.lock')
+    await fs.mkdir(join(fixture.stateDir, 'locks'), { recursive: true })
+    // 用本进程的 pid 冒充「另一个还活着的 deploydeck」。
+    await fs.writeFile(
+      lockPath,
+      `${JSON.stringify({ pid: process.pid, startedAt: '2026-12-03T02:00:00.000Z', command: 'deploydeck run --plan p1' })}\n`,
+      'utf8',
+    )
+
+    const code = await fixture.run(['profile', 'list'])
+
+    expect(code).toBe(2)
+    expect(fixture.stderrText()).toContain('CLI_ALREADY_RUNNING')
+    // 原锁文件不能被后来者删掉：那是别人正在用的锁。
+    expect(JSON.parse(await fs.readFile(lockPath, 'utf8'))).toMatchObject({ pid: process.pid })
+  })
+
+  it('正常跑完释放锁，不留下锁文件', async () => {
+    const fixture = await createFixture()
+
+    const code = await fixture.run(['profile', 'list'])
+
+    expect(code).toBe(0)
+    await expect(fs.readFile(join(fixture.stateDir, 'locks', 'cli.lock'), 'utf8')).rejects.toThrow()
+  })
+
+  it('持有者进程已死的残留锁不挡路', async () => {
+    const fixture = await createFixture()
+    const lockPath = join(fixture.stateDir, 'locks', 'cli.lock')
+    await fs.mkdir(join(fixture.stateDir, 'locks'), { recursive: true })
+    await fs.writeFile(
+      lockPath,
+      `${JSON.stringify({ pid: 999_999, startedAt: '2026-12-03T02:00:00.000Z', command: 'deploydeck run' })}\n`,
+      'utf8',
+    )
+
+    const code = await fixture.run(['profile', 'list'])
+
+    expect(code).toBe(0)
   })
 })

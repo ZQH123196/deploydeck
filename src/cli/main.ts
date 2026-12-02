@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { Command, CommanderError } from 'commander'
@@ -33,6 +33,7 @@ import { readPositiveIntegerOption } from './commands/shared.js'
 import { runStatusCommand } from './commands/status.js'
 import { runTeardownCommand } from './commands/teardown.js'
 import { writeLine } from './output.js'
+import { acquireCliLock, isProcessAlive, type CliLockHandle } from '../state/cli-lock.js'
 
 const require = createRequire(import.meta.url)
 const pkg = require('../../package.json') as { version: string }
@@ -546,11 +547,29 @@ export async function runCli(
   deps: CliDependencies,
 ): Promise<ExitCode> {
   const program = buildProgram(deps)
+  // 单实例：deploydeck 同时只能跑一个进程。只读帮助与版本不需要锁。
+  const needsSingletonLock = !argv.some(
+    (argument) => argument === '--help' || argument === '-h' || argument === '--version' || argument === '-v',
+  )
+  let lock: CliLockHandle | null = null
   try {
+    if (needsSingletonLock) {
+      lock = await acquireCliLock({
+        lockPath: join(deps.stateDir, 'locks', 'cli.lock'),
+        holder: {
+          pid: process.pid,
+          startedAt: new Date(deps.clock.now()).toISOString(),
+          command: `deploydeck ${argv.join(' ')}`.slice(0, 200),
+        },
+        isProcessAlive,
+      })
+    }
     await program.parseAsync(['node', 'deploydeck', ...argv])
     return EXIT_OK
   } catch (error: unknown) {
     return reportError(deps, error)
+  } finally {
+    await lock?.release()
   }
 }
 

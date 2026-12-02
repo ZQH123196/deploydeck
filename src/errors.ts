@@ -13,6 +13,7 @@ export type DeploydeckErrorCode =
   | 'CONFIG_INVALID'
   | 'NOT_IMPLEMENTED'
   | 'HUMAN_REQUIRED'
+  | 'CLI_ALREADY_RUNNING'
   | 'LOGIN_REQUIRED'
   | 'CONSOLE_PARSE_FAILED'
   | 'CLONE_QUOTA_EXHAUSTED'
@@ -115,6 +116,25 @@ export class LoginRequiredError extends DeploydeckError {
   constructor() {
     super('LOGIN_REQUIRED', '请在专用 Chrome 窗口重新登录 AutoDL 控制台，然后重试。', EXIT_HUMAN_REQUIRED)
     this.name = 'LoginRequiredError'
+  }
+}
+
+/**
+ * 已有另一个 deploydeck 在跑。
+ *
+ * 判据：deploydeck 是单实例工具。两个进程会争同一个 Chrome 页面、同一份状态目录，
+ * 结果是互相换掉对方正在读的 DOM（实测 `CONSOLE_PARSE_FAILED` 与 `SSH_AUTH_FAILED`）。
+ * 因此第二个进程一律拒绝启动，不排队、不降级、不并行。
+ */
+export class CliAlreadyRunningError extends DeploydeckError {
+  constructor(holder: string) {
+    super(
+      'CLI_ALREADY_RUNNING',
+      `另一个 deploydeck 正在运行（${holder}）。本工具只能同时运行一个实例，本次拒绝启动。`
+      + '等它结束后重试；确认它已死掉时删除锁文件。',
+      EXIT_HUMAN_REQUIRED,
+    )
+    this.name = 'CliAlreadyRunningError'
   }
 }
 
