@@ -142,7 +142,9 @@ export async function createEmbeddedMcp(options: EmbeddedMcpOptions): Promise<Em
         succeeded,
         outcome,
       })
-      await appendFile(options.callLogPath, toJsonLine(record), 'utf8').catch(() => undefined)
+      // 判据：记录写不进去就是「记录全部调用」这条判据失效。
+      // 不吞：写失败必须冒出来，不能跑出一个看起来在记、实际没记的服务。
+      await appendFile(options.callLogPath, toJsonLine(record), 'utf8')
     }
   })
 

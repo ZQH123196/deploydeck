@@ -43,6 +43,95 @@ function isPageEntry(raw: unknown): boolean {
   return record['type'] === 'page'
 }
 
+/** 读浏览器级 CDP 地址。开页、关页要用它。 */
+async function browserWebSocketUrlOf(debugBaseUrl: string): Promise<string> {
+  const response = await fetch(`${debugBaseUrl}/json/version`)
+  if (!response.ok) {
+    throw new BrowserChannelError(`读取 CDP 浏览器地址失败：HTTP ${String(response.status)}`)
+  }
+  const url = readStringField(await response.json(), 'webSocketDebuggerUrl')
+  if (url === undefined) {
+    throw new BrowserChannelError('CDP 浏览器地址缺失 webSocketDebuggerUrl')
+  }
+  return url
+}
+
+/**
+ * 在浏览器级 CDP 端点上发一条命令。
+ *
+ * 只用于开页、关页：这两件事不落在页面里，页面对象管不到。连接用完即关。
+ */
+async function sendBrowserCommand(
+  webSocketDebuggerUrl: string,
+  method: string,
+  params: Record<string, unknown>,
+  timeoutMs = 15_000,
+): Promise<Record<string, unknown>> {
+  const socket = new WebSocket(webSocketDebuggerUrl)
+  try {
+    return await new Promise<Record<string, unknown>>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new BrowserChannelError(`浏览器命令超时：${method}`))
+      }, timeoutMs)
+      socket.addEventListener('open', () => {
+        socket.send(JSON.stringify({ id: 1, method, params }))
+      })
+      socket.addEventListener('message', (event) => {
+        const text = typeof event.data === 'string' ? event.data : String(event.data)
+        const frame = JSON.parse(text) as Record<string, unknown>
+        if (typeof frame['id'] !== 'number') {
+          return
+        }
+        clearTimeout(timer)
+        const error = frame['error']
+        if (error !== undefined) {
+          reject(new BrowserChannelError(`浏览器命令失败：${method}（${JSON.stringify(error)}）`))
+          return
+        }
+        const result = frame['result']
+        resolve(typeof result === 'object' && result !== null ? (result as Record<string, unknown>) : {})
+      })
+      socket.addEventListener('error', () => {
+        clearTimeout(timer)
+        reject(new BrowserChannelError(`浏览器命令连接失败：${method}`))
+      })
+    })
+  } finally {
+    socket.close()
+  }
+}
+
+/**
+ * 等新建的标签页出现在清单里。
+ *
+ * `Target.createTarget` 返回时标签页可能还没进 `/json/list`，直接读会读不到。
+ */
+async function waitForTarget(
+  debugBaseUrl: string,
+  targetId: string,
+  timeoutMs = 10_000,
+): Promise<CdpPageTarget | undefined> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const response = await fetch(`${debugBaseUrl}/json/list`)
+    if (response.ok) {
+      const payload: unknown = await response.json()
+      if (Array.isArray(payload)) {
+        for (const entry of payload) {
+          const page = parsePageTarget(entry)
+          if (page !== undefined && page.id === targetId) {
+            return page
+          }
+        }
+      }
+    }
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 100)
+    })
+  }
+  return undefined
+}
+
 function readStringField(source: unknown, key: string): string | undefined {
   if (typeof source !== 'object' || source === null) {
     return undefined
@@ -73,20 +162,22 @@ export function createHttpDiscovery(debugBaseUrl: string): CdpDiscovery {
       return pages
     },
     createPage: async (url) => {
-      // Chrome 只接受 PUT，且地址参数是裸 query string。
-      const response = await fetch(`${debugBaseUrl}/json/new?${encodeURIComponent(url)}`, {
-        method: 'PUT',
-      })
-      if (!response.ok) {
-        throw new BrowserChannelError(
-          `新建页面标签失败：HTTP ${String(response.status)}（${await response.text()}）`,
-        )
+      // 走浏览器级 CDP 而不是 HTTP 的 `/json/new`：后者会把新标签页切到前台，
+      // 连带把最小化的窗口还原到桌面。「窗口全程最小化」是硬判据，不能碰。
+      const created = await sendBrowserCommand(
+        await browserWebSocketUrlOf(debugBaseUrl),
+        'Target.createTarget',
+        { url, background: true },
+      )
+      const id = created['targetId']
+      if (typeof id !== 'string') {
+        throw new BrowserChannelError('新建页面标签没有返回 targetId')
       }
-      const page = parsePageTarget(await response.json())
-      if (page === undefined) {
-        throw new BrowserChannelError('新建页面标签的响应缺少 webSocketDebuggerUrl')
+      const target = await waitForTarget(debugBaseUrl, id)
+      if (target === undefined) {
+        throw new BrowserChannelError(`新建的页面标签没有出现在清单里：${id}`)
       }
-      return page
+      return target
     },
     closePage: async (id) => {
       // `/json/close/<id>` 是 Chrome 的既有端点，返回纯文本；关不掉的常见原因是页面已不存在。

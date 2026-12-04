@@ -6,6 +6,7 @@ import { BrowserChannelError, ConsoleParseError } from '../errors.js'
 import { pollUntil } from '../util/poll.js'
 import {
   buildHasElementScript,
+  buildNoAnimationScript,
   buildReadGeometryScript,
   buildReadInputValueScript,
   describeGeometry,
@@ -132,6 +133,8 @@ class PlaywrightConsoleChannel implements PlaywrightChannel {
       })
     })
     await this.waitForDocumentReady(url)
+    // 导航产生的文档要再注入一次：预注册脚本在文档创建期可能挂不上节点。
+    await this.injectNoAnimationStyles()
   }
 
   async currentUrl(): Promise<string> {
@@ -242,8 +245,11 @@ class PlaywrightConsoleChannel implements PlaywrightChannel {
   private async call<Result>(work: () => Promise<Result>): Promise<Result> {
     let attempts = 0
     for (;;) {
-      await this.connect()
+      const connection = await this.connect()
       try {
+        // 判据：每次动作前确认页面仍是本次会话绑定的那一页。
+        // MCP 或其他客户端把页面换掉时，命令必须立刻停，不能接着在别人的页面上操作。
+        await this.assertPageIdentity(connection.context, connection.page)
         return await work()
       } catch (error: unknown) {
         if (!isConnectionLostFailure(error)) {
@@ -328,14 +334,26 @@ class PlaywrightConsoleChannel implements PlaywrightChannel {
     )
   }
 
+  /**
+   * 连接建立后的页内准备。三件事都失败即抛错，不吞。
+   *
+   * 1. 对后续文档预注册零时长动画脚本。控制台是 SPA，导航后样式仍要存在。
+   * 2. 模拟「聚焦且活跃」。窗口被遮挡或最小化时页面拿不到焦点，
+   *    Element Plus 的对话框过渡会停在半路：外壳渲染出来但表单不出现。
+   *
+   * 刻意不调 `Page.bringToFront`：它会把标签页提到最前，可能把人正在用的窗口还原到桌面。
+   * 「窗口全程最小化」是本项目的硬判据，不能为了保险去破坏它。
+   */
   private async initializeSession(session: CDPSession): Promise<void> {
-    // 后台标签里 Vue 的 rAF 驱动逻辑不推进；把标签页提到前面是最省事的一道保险。
-    await session.send('Page.bringToFront').catch(() => undefined)
-    // 实测（2026-11-25 真机）：浏览器窗口被其它窗口遮挡或最小化时，页面的
-    // `document.visibilityState` 是 `hidden`。此时 rAF 不推进，Element Plus 的对话框
-    // 过渡停在半路：外壳渲染出来但表单不出现，点 × 后也不会真正关闭。
-    // `Page.bringToFront` 只能激活标签页，不能解除窗口遮挡，所以必须显式模拟「聚焦且活跃」。
-    await session.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined)
+    await session.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: buildNoAnimationScript(),
+    })
+    await session.send('Emulation.setFocusEmulationEnabled', { enabled: true })
+  }
+
+  /** 当页注入零时长动画样式。导航之后要再调一次。 */
+  private async injectNoAnimationStyles(): Promise<void> {
+    await this.evaluate<unknown>(buildNoAnimationScript())
   }
 
   /** 每次动作前确认页面仍是本次会话绑定的那一页。 */
@@ -391,11 +409,9 @@ class PlaywrightConsoleChannel implements PlaywrightChannel {
     const outcome = await pollUntil<{ x: number; y: number }>({
       description: `等待元素几何稳定：${selector}`,
       probe: async () => {
-        const geometry = parsePageGeometry(await this.evaluate<unknown>(buildReadGeometryScript(selector, false)))
-        const connection = this.connection
-        if (connection !== undefined) {
-          await this.assertPageIdentity(connection.context, connection.page)
-        }
+        const geometry = parsePageGeometry(
+          await this.evaluate<unknown>(buildReadGeometryScript(selector, false)),
+        )
         if (geometry === undefined || !isClickableGeometry(geometry)) {
           previous = undefined
           return undefined
