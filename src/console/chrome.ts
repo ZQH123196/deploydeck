@@ -46,12 +46,15 @@ const STABLE_CHROME_FLAGS: readonly string[] = [
 /**
  * 反节流开关。
  *
- * 窗口最小化或被遮挡时，Chrome 把该窗口按后台标签处理：停止派帧，JS 定时器被降频。
- * Playwright 的「元素稳定」判据靠连续两帧几何比对，帧不来就判不出来，点击会一直等到超时。
- * 本项目的窗口全程最小化，所以必须关掉这两层节流。
+ * 真机实测（2026-12-05，Windows Chrome 158，WSL2）：最小化后 rAF 从每秒 60 帧降到每秒 2 帧。
+ * 带与不带这四个开关，帧率相同、点击成功率相同、耗时分布相同。所以它们不是本项目的必需品。
  *
- * 实测依据：窗口被遮挡时 `document.visibilityState` 是 `hidden`，rAF 不推进。
- * 这条与零时长动画注入是两层保险，不能互相替代：本组开关管进程调度，注入管页面动画。
+ * 仍然保留的理由有两条：
+ *
+ * 1. Playwright 自己启动浏览器时默认就带它们，说明官方视为通用保险。
+ * 2. 零成本。不发帧与发帧的差别一旦出现，这四个开关是唯一不用改代码的退路。
+ *
+ * 判据：不要因为「看起来不需要」删掉它们。删掉不会立刻失败，出事却要回到这里。
  */
 const ANTI_THROTTLING_CHROME_FLAGS: readonly string[] = [
   '--disable-background-timer-throttling',

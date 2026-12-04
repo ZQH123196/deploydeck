@@ -19,7 +19,7 @@ deploydeck 的控制台通道原先是手写的 CDP 实现：自建 WebSocket �
 1. 实现换成 Playwright，`ConsoleChannel` 端口不变，九个方法不变。上层动作模块零改动。
 2. `chrome.ts` 保留。它负责启动、端口分配、profile 核对、`Browser.close`，与通道实现无关。
 3. 用 `connectOverCDP` 接既有 Chrome，不用 `launch`：Chrome 在 Windows 侧，WSL 侧无法继承管道。
-4. 启动参数补反节流开关：
+4. 启动参数带四个反节流开关：
    `--disable-background-timer-throttling`、
    `--disable-backgrounding-occluded-windows`、
    `--disable-renderer-backgrounding`、
@@ -30,10 +30,10 @@ deploydeck 的控制台通道原先是手写的 CDP 实现：自建 WebSocket �
 
 ## Consequences
 
-- 第 5 条的代价：放弃了 Playwright 的自动等待，换来在最小化窗口里可用。
-  Playwright 的「元素稳定」判据靠连续两帧几何比对，帧由 `requestAnimationFrame` 驱动。
-  Chromium 在窗口被遮挡或最小化时按后台标签处理：停止派帧，JS 定时器被降频。
-  本项目的窗口全程最小化，所以该判据不会返回。第 4 条的开关是缓解，第 5 条是根治。
+- 第 5 条的真机理由与原设想不同。实测见《最小化窗口里的实测结论》：
+  帧被节流到每秒 2 帧，没有停；`locator.click()` 照常成功，单次耗时约 1.8 秒。
+  所以第 5 条不是「必须」，选它是因为等待上限可预期，而不是因为不这么做就一定失败。
+- 第 4 条的四个开关实测没有可测量的作用。保留是因为零成本，且 Playwright 自己默认就带它们。
 - 通道不再是零依赖。之前靠 Node 自带 WebSocket，现在多一个运行时依赖，并且
   `playwright` 与 `@playwright/mcp` 的版本必须同步（后者对前者有硬依赖）。
 - 单测从「假 CDP 传输」的协议级测试退到「页面判据与端口契约」的纯函数测试。
