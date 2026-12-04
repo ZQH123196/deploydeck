@@ -1,0 +1,515 @@
+import type { Browser, BrowserContext, CDPSession, Page } from 'playwright'
+import { chromium } from 'playwright'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
+import { BrowserChannelError, ConsoleParseError } from '../errors.js'
+import { pollUntil } from '../util/poll.js'
+import {
+  buildHasElementScript,
+  buildReadGeometryScript,
+  buildReadInputValueScript,
+  describeGeometry,
+  isClickableGeometry,
+  isSameElementRect,
+  parsePageGeometry,
+} from './page-scripts.js'
+import type { ConsoleChannel } from './ports.js'
+
+/**
+ * 浏览器通道：Playwright over CDP。
+ *
+ * 三条实测事实决定了本文件的形状：
+ *
+ * 1. 点击必须走真实鼠标事件。JS `.click()` 对 Element Plus 按钮无效。
+ * 2. 控制台表格比视口宽，右侧「操作」列默认在视口外。点击前必须先把元素滚进可视区。
+ * 3. 页面标签在后台（`visibilityState === 'hidden'`）时 CSS 过渡不推进，
+ *    弹层卡在半开状态、`getBoundingClientRect()` 高度为 0。
+ *
+ * 对第 3 条，本通道不依赖「动画是否跑完」，改成两道保险：
+ *
+ * - 每次连接后往页面注入零时长过渡/动画样式，并对新文档预注册注入脚本。
+ * - 点击前轮询几何尺寸，要求连续两次读数一致、非退化、中心点在视口内，才发鼠标事件。
+ *
+ * 为什么不用 `locator.click()`：它的「元素稳定」判据靠连续两帧几何比对，帧由
+ * `requestAnimationFrame` 驱动。窗口最小化时 Chrome 停止向该窗口派帧，判据不返回。
+ * 本项目的窗口全程最小化，所以点击走 CDP 的鼠标事件，坐标由本文件自己算。
+ *
+ * 为什么鼠标事件与按键都发在 CDP 会话上：Playwright 的这套原语要先解析出页面对象，
+ * 在这条连接上的开销不比直发小，而直发与既有几何判据是同一套坐标来源。
+ */
+
+const DEFAULT_NAVIGATION_TIMEOUT_MS = 30_000
+const DEFAULT_GEOMETRY_SETTLE_TIMEOUT_MS = 2_000
+const DEFAULT_GEOMETRY_SETTLE_INTERVAL_MS = 20
+const NAVIGATION_POLL_INTERVAL_MS = 100
+const CDP_CONNECT_TIMEOUT_MS = 30_000
+
+/**
+ * 建立连接允许的尝试次数。
+ *
+ * 只重连一次：连续断线说明 Chrome 侧不稳定，继续重连会让上层分不清
+ * 「短暂抖动」与「浏览器已经不可用」。第二次失败原样报错。
+ */
+const MAX_CONNECT_ATTEMPTS = 2
+
+export interface PlaywrightChannelOptions {
+  /** 浏览器级 CDP 地址，形如 `ws://127.0.0.1:9223/devtools/browser/<id>`。 */
+  readonly browserUrl: string
+  /** 要驱动的页面标签标识。通道按它选页，也按它做页面身份校验。 */
+  readonly targetPageId: string
+  readonly navigationTimeoutMs?: number
+  readonly geometrySettleTimeoutMs?: number
+  readonly geometrySettleIntervalMs?: number
+}
+
+/**
+ * 建立通道。
+ *
+ * 首次调用任一动作时才连接：构造通道本身不碰网络。
+ */
+export function createPlaywrightChannel(options: PlaywrightChannelOptions): ConsoleChannel {
+  return new PlaywrightConsoleChannel(options)
+}
+
+/** 连接断开导致的失败。只在通道内部流转，用尽重试后包装成 `BrowserChannelError`。 */
+class ChannelDisconnectedError extends BrowserChannelError {
+  readonly connectionLost = true
+}
+
+function isConnectionLostFailure(error: unknown): boolean {
+  return (
+    error !== null &&
+    typeof error === 'object' &&
+    (error as { readonly connectionLost?: unknown }).connectionLost === true
+  )
+}
+
+/** 一条连接：浏览器、上下文、页面、CDP 会话。 */
+interface Connection {
+  readonly browser: Browser
+  readonly context: BrowserContext
+  readonly page: Page
+  readonly session: CDPSession
+}
+
+class PlaywrightConsoleChannel implements ConsoleChannel {
+  private readonly options: PlaywrightChannelOptions
+  private readonly navigationTimeoutMs: number
+  private readonly geometrySettleTimeoutMs: number
+  private readonly geometrySettleIntervalMs: number
+  private connection: Connection | undefined
+  private connecting: Promise<Connection> | undefined
+  private closed = false
+
+  constructor(options: PlaywrightChannelOptions) {
+    this.options = options
+    this.navigationTimeoutMs = options.navigationTimeoutMs ?? DEFAULT_NAVIGATION_TIMEOUT_MS
+    this.geometrySettleTimeoutMs =
+      options.geometrySettleTimeoutMs ?? DEFAULT_GEOMETRY_SETTLE_TIMEOUT_MS
+    this.geometrySettleIntervalMs =
+      options.geometrySettleIntervalMs ?? DEFAULT_GEOMETRY_SETTLE_INTERVAL_MS
+  }
+
+  async goto(url: string): Promise<void> {
+    if ((await this.currentUrl()) === url) {
+      return
+    }
+    const connection = await this.connectionOrConnect()
+    await this.call(async () => {
+      await connection.page.goto(url, {
+        timeout: this.navigationTimeoutMs,
+        waitUntil: 'load',
+      })
+    })
+    await this.waitForDocumentReady(url)
+  }
+
+  async currentUrl(): Promise<string> {
+    const connection = await this.connectionOrConnect()
+    const url = await this.call(async () => await connection.page.url())
+    if (typeof url !== 'string' || url.length === 0) {
+      throw new ConsoleParseError(`读取页面 URL 失败：${JSON.stringify(url)}`)
+    }
+    return url
+  }
+
+  async evaluate<Result>(script: string): Promise<Result> {
+    const connection = await this.connectionOrConnect()
+    try {
+      return await this.call(async () => (await connection.page.evaluate(script)) as Result)
+    } catch (error: unknown) {
+      if (isConnectionLostFailure(error)) {
+        throw error
+      }
+      throw new ConsoleParseError(`页面求值抛错：${describeCause(error)}`, { cause: error })
+    }
+  }
+
+  /**
+   * 点击匹配元素。
+   *
+   * 分三步：等元素出现 → 等几何稳定并取中心点 → 发鼠标事件。
+   * 三步都不看动画事件，只看几何事实与时间上限。
+   */
+  async click(selector: string): Promise<void> {
+    await this.waitForGeometry(selector, true)
+    const point = await this.waitForClickablePoint(selector)
+    await this.dispatchClick(point)
+  }
+
+  async type(selector: string, text: string): Promise<void> {
+    await this.click(selector)
+    // 先清空再写。Element Plus 输入框只认真实按键事件，直接改 value 不会更新组件状态。
+    await this.dispatchKey({ key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2 })
+    await this.dispatchKey({ key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 })
+    const connection = await this.connectionOrConnect()
+    await this.call(async () => {
+      await connection.session.send('Input.insertText', { text })
+    })
+    await this.waitForInputValue(selector, text)
+  }
+
+  async waitFor(selector: string, timeoutMs: number): Promise<void> {
+    const outcome = await pollUntil<true>({
+      description: `等待元素出现：${selector}`,
+      probe: async () => ((await this.hasElement(selector)) ? true : undefined),
+      timeoutMs,
+      intervalMs: this.geometrySettleIntervalMs,
+    })
+    if (outcome.status === 'timeout') {
+      throw new ConsoleParseError(`等待元素出现超时（${String(timeoutMs)}ms）：${selector}`)
+    }
+  }
+
+  async waitForGone(selector: string, timeoutMs: number): Promise<void> {
+    const outcome = await pollUntil<true>({
+      description: `等待元素消失：${selector}`,
+      probe: async () => ((await this.hasElement(selector)) ? undefined : true),
+      timeoutMs,
+      intervalMs: this.geometrySettleIntervalMs,
+    })
+    if (outcome.status === 'timeout') {
+      throw new ConsoleParseError(`等待元素消失超时（${String(timeoutMs)}ms）：${selector}`)
+    }
+  }
+
+  async screenshot(filePath: string): Promise<void> {
+    const connection = await this.connectionOrConnect()
+    const buffer = await this.call(async () => await connection.page.screenshot({ type: 'png' }))
+    await mkdir(dirname(filePath), { recursive: true })
+    await writeFile(filePath, buffer)
+  }
+
+  /** 只关连接，不关浏览器。可重复调用。 */
+  async close(): Promise<void> {
+    if (this.closed) {
+      return
+    }
+    this.closed = true
+    const connection = this.connection
+    this.connection = undefined
+    // 断开 CDP 连接。Chrome 进程不受影响：它是人留着复用的登录态。
+    await connection?.browser.close().catch(() => undefined)
+  }
+
+  /**
+   * 执行一次需要连接的调用，断线时重连一次再试。
+   *
+   * 重连后必须能找回同一个页面标签：找不回说明页面被关了或被换掉，
+   * 这不是「抖动」，直接报错。
+   */
+  private async call<Result>(work: () => Promise<Result>): Promise<Result> {
+    let attempts = 0
+    for (;;) {
+      await this.connect()
+      try {
+        return await work()
+      } catch (error: unknown) {
+        if (!isConnectionLostFailure(error)) {
+          throw error
+        }
+        attempts += 1
+        this.connection = undefined
+        if (attempts >= MAX_CONNECT_ATTEMPTS) {
+          throw new BrowserChannelError(`CDP 连接断开后重连仍未成功：${describeCause(error)}`, {
+            cause: error,
+          })
+        }
+      }
+    }
+  }
+
+  private async connect(): Promise<Connection> {
+    if (this.closed) {
+      throw new BrowserChannelError('浏览器通道已关闭，不能再发起请求')
+    }
+    const existing = this.connection
+    if (existing !== undefined && isConnectionAlive(existing)) {
+      return existing
+    }
+    const connecting = this.connecting
+    if (connecting !== undefined) {
+      return await connecting
+    }
+    const promise = this.openConnection()
+    this.connecting = promise
+    try {
+      return await promise
+    } finally {
+      this.connecting = undefined
+    }
+  }
+
+  private async openConnection(): Promise<Connection> {
+    const browser = await chromium.connectOverCDP(this.options.browserUrl, {
+      timeout: CDP_CONNECT_TIMEOUT_MS,
+    })
+    try {
+      const page = await this.findPage(browser)
+      const context = page.context()
+      const session = await context.newCDPSession(page)
+      this.connection = { browser, context, page, session }
+      await this.initializeSession(session)
+      if (this.closed) {
+        throw new BrowserChannelError('浏览器通道已关闭')
+      }
+      return this.connection
+    } catch (error: unknown) {
+      this.connection = undefined
+      await browser.close().catch(() => undefined)
+      throw error
+    }
+  }
+
+  /** 按标签标识找本次要驱动的页面。找不到就是找不到，不退回别的页面。 */
+  private async findPage(browser: Browser): Promise<Page> {
+    const [context] = browser.contexts()
+    if (context === undefined) {
+      throw new BrowserChannelError('连接的浏览器没有任何上下文')
+    }
+    const targetId = this.options.targetPageId
+    for (const page of context.pages()) {
+      const actual = await readTargetId(context, page)
+      if (actual === targetId) {
+        return page
+      }
+    }
+    throw new BrowserChannelError(
+      `浏览器里找不到本次会话的页面：期望标签 ${targetId}，实际有 ${String(context.pages().length)} 个页面`,
+    )
+  }
+
+  private async initializeSession(session: CDPSession): Promise<void> {
+    // 后台标签里 Vue 的 rAF 驱动逻辑不推进；把标签页提到前面是最省事的一道保险。
+    await session.send('Page.bringToFront').catch(() => undefined)
+    // 实测（2026-11-25 真机）：浏览器窗口被其它窗口遮挡或最小化时，页面的
+    // `document.visibilityState` 是 `hidden`。此时 rAF 不推进，Element Plus 的对话框
+    // 过渡停在半路：外壳渲染出来但表单不出现，点 × 后也不会真正关闭。
+    // `Page.bringToFront` 只能激活标签页，不能解除窗口遮挡，所以必须显式模拟「聚焦且活跃」。
+    await session.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined)
+  }
+
+  /** 每次动作前确认页面仍是本次会话绑定的那一页。 */
+  private async assertPageIdentity(context: BrowserContext, page: Page): Promise<void> {
+    const actual = await readTargetId(context, page)
+    if (actual === undefined) {
+      throw new BrowserChannelError(
+        `当前页面已不是本次会话的页面：期望标签 ${this.options.targetPageId}，实际读不到标签标识。不恢复，直接报错。`,
+      )
+    }
+    if (actual !== this.options.targetPageId) {
+      throw new BrowserChannelError(
+        `当前页面已不是本次会话的页面：期望标签 ${this.options.targetPageId}，实际 ${actual}。不恢复，直接报错。`,
+      )
+    }
+  }
+
+  private async hasElement(selector: string): Promise<boolean> {
+    const present = await this.evaluate<unknown>(buildHasElementScript(selector))
+    if (typeof present !== 'boolean') {
+      throw new ConsoleParseError(`元素存在性求值失败：${selector}（${JSON.stringify(present)}）`)
+    }
+    return present
+  }
+
+  /** 等元素出现并量出几何，可选先滚进可视区。 */
+  private async waitForGeometry(selector: string, scrollIntoView: boolean) {
+    const outcome = await pollUntil<NonNullable<Awaited<ReturnType<typeof parsePageGeometry>>>>({
+      description: `等待元素出现并量出几何：${selector}`,
+      probe: async () =>
+        parsePageGeometry(await this.evaluate<unknown>(buildReadGeometryScript(selector, scrollIntoView))),
+      timeoutMs: this.geometrySettleTimeoutMs,
+      intervalMs: this.geometrySettleIntervalMs,
+    })
+    if (outcome.status === 'timeout') {
+      throw new ConsoleParseError(`选择器匹配不到元素：${selector}`)
+    }
+    return outcome.value
+  }
+
+  /**
+   * 等到几何稳定，返回可点击的中心点。
+   *
+   * 判据是连续两次读数一致、非退化、中心点在视口内。不看动画事件，
+   * 所以页面标签在后台、过渡停在半开状态时同样能判出来。
+   */
+  private async waitForClickablePoint(selector: string): Promise<{ x: number; y: number }> {
+    let previous: Awaited<ReturnType<typeof parsePageGeometry>> | undefined
+    const outcome = await pollUntil<{ x: number; y: number }>({
+      description: `等待元素几何稳定：${selector}`,
+      probe: async () => {
+        const geometry = parsePageGeometry(await this.evaluate<unknown>(buildReadGeometryScript(selector, false)))
+        const connection = this.connection
+        if (connection !== undefined) {
+          await this.assertPageIdentity(connection.context, connection.page)
+        }
+        if (geometry === undefined || !isClickableGeometry(geometry)) {
+          previous = undefined
+          return undefined
+        }
+        const stable = previous !== undefined && isSameElementRect(previous.rect, geometry.rect)
+        previous = geometry
+        if (!stable) {
+          return undefined
+        }
+        return {
+          x: geometry.rect.x + geometry.rect.width / 2,
+          y: geometry.rect.y + geometry.rect.height / 2,
+        }
+      },
+      timeoutMs: this.geometrySettleTimeoutMs,
+      intervalMs: this.geometrySettleIntervalMs,
+    })
+    if (outcome.status === 'timeout') {
+      const detail = previous === undefined ? '元素不存在或几何退化' : describeGeometry(previous)
+      throw new ConsoleParseError(
+        `元素无法点击：${selector} 在 ${String(this.geometrySettleTimeoutMs)}ms 内没有稳定几何（${detail}）`,
+      )
+    }
+    return outcome.value
+  }
+
+  private async dispatchClick(point: { x: number; y: number }): Promise<void> {
+    const connection = await this.connectionOrConnect()
+    await this.call(async () => {
+      await connection.session.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: point.x,
+        y: point.y,
+        button: 'none',
+        clickCount: 0,
+      })
+      await connection.session.send('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x: point.x,
+        y: point.y,
+        button: 'left',
+        clickCount: 1,
+      })
+      await connection.session.send('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x: point.x,
+        y: point.y,
+        button: 'left',
+        clickCount: 1,
+      })
+    })
+  }
+
+  private async dispatchKey(input: {
+    readonly key: string
+    readonly code: string
+    readonly windowsVirtualKeyCode: number
+    readonly modifiers?: number
+  }): Promise<void> {
+    const connection = await this.connectionOrConnect()
+    const base = {
+      key: input.key,
+      code: input.code,
+      windowsVirtualKeyCode: input.windowsVirtualKeyCode,
+      nativeVirtualKeyCode: input.windowsVirtualKeyCode,
+    }
+    const withModifiers = input.modifiers === undefined ? base : { ...base, modifiers: input.modifiers }
+    await this.call(async () => {
+      await connection.session.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...withModifiers })
+      await connection.session.send('Input.dispatchKeyEvent', { type: 'keyUp', ...withModifiers })
+    })
+  }
+
+  private async waitForInputValue(selector: string, text: string): Promise<void> {
+    const outcome = await pollUntil<string>({
+      description: `等待输入框写入：${selector}`,
+      probe: async () => {
+        const value = await this.evaluate<unknown>(buildReadInputValueScript(selector))
+        if (typeof value !== 'string') {
+          return undefined
+        }
+        return value.includes(text) ? value : undefined
+      },
+      timeoutMs: this.geometrySettleTimeoutMs,
+      intervalMs: this.geometrySettleIntervalMs,
+    })
+    if (outcome.status === 'timeout') {
+      throw new ConsoleParseError(
+        `输入框写入未生效：${selector} 的值里没有「${text}」（${String(this.geometrySettleTimeoutMs)}ms）`,
+      )
+    }
+  }
+
+  private async waitForDocumentReady(targetUrl: string): Promise<void> {
+    const outcome = await pollUntil<true>({
+      description: `等待页面加载完成：${targetUrl}`,
+      probe: async () => {
+        if (this.closed) {
+          throw new BrowserChannelError('浏览器通道已关闭')
+        }
+        try {
+          const state = await this.evaluate<unknown>('document.readyState')
+          return state === 'complete' ? true : undefined
+        } catch (error: unknown) {
+          // 导航会销毁旧执行上下文，求值会短暂失败。这是预期内的，继续等。
+          if (error instanceof BrowserChannelError || error instanceof ConsoleParseError) {
+            return undefined
+          }
+          throw error
+        }
+      },
+      timeoutMs: this.navigationTimeoutMs,
+      intervalMs: NAVIGATION_POLL_INTERVAL_MS,
+    })
+    if (outcome.status === 'timeout') {
+      throw new BrowserChannelError(
+        `页面加载超时（${String(this.navigationTimeoutMs)}ms）：${targetUrl}`,
+      )
+    }
+  }
+
+  private async connectionOrConnect(): Promise<Connection> {
+    return await this.connect()
+  }
+}
+
+function isConnectionAlive(connection: Connection): boolean {
+  return connection.browser.isConnected() && !connection.page.isClosed()
+}
+
+async function readTargetId(context: BrowserContext, page: Page): Promise<string | undefined> {
+  try {
+    const session = await context.newCDPSession(page)
+    try {
+      const info = (await session.send('Target.getTargetInfo')) as {
+        readonly targetInfo?: { readonly targetId?: unknown }
+      }
+      const id = info.targetInfo?.targetId
+      return typeof id === 'string' ? id : undefined
+    } finally {
+      await session.detach().catch(() => undefined)
+    }
+  } catch {
+    return undefined
+  }
+}
+
+function describeCause(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}

@@ -25,8 +25,10 @@
     "test:e2e": "vitest run -c vitest.e2e.config.ts"
   },
   "dependencies": {
+    "@playwright/mcp": "0.0.86",
     "commander": "^14.0.0",
     "jsonc-parser": "^3.3.1",
+    "playwright": "1.66.0-alpha-2026-11-18",
     "ssh2": "^1.17.0",
     "zod": "^4.0.0"
   },

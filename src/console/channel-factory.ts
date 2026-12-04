@@ -1,25 +1,23 @@
 import type { Logger } from '../logging/logger.js'
 import {
-  createCdpChannel,
-  createHttpDiscovery,
-  createWebSocketTransport,
-  selectPageTarget,
-  type CdpDiscovery,
-  type CdpTransport,
-} from './cdp-channel.js'
-import {
   ensureChromeRunning,
   type ChromeEnvironment,
   type ChromeSession,
 } from './chrome.js'
 import { assertLoggedIn, decideLoginState, readLoginProbe } from './login.js'
+import { createHttpDiscovery, type CdpDiscovery, type CdpPageTarget } from './page-discovery.js'
+import { selectPageTarget } from './page-scripts.js'
+import { createPlaywrightChannel } from './playwright-channel.js'
 import type { ConsoleChannel } from './ports.js'
 
 /**
- * 控制面门面：把 Chrome 启动、CDP 通道、登录态判定装成单一入口。
+ * 控制面门面：把 Chrome 启动、浏览器通道、登录态判定装成单一入口。
  *
  * 后续工单只依赖本门面：取 `channel` 做动作，动作前先 `ensureLoggedIn()`。
- * 上层不需要知道 CDP、WebSocket、页面标签怎么选。
+ * 上层不需要知道浏览器协议、页面标签怎么选。
+ *
+ * Chrome 的启动与 profile 核对由 `chrome.ts` 负责，与本文件的通道装配是两件事：
+ * 前者回答「浏览器在不在、是不是本进程要用的那个」，后者回答「怎么驱动一个页面」。
  */
 
 export interface ConsoleSessionOptions {
@@ -34,11 +32,9 @@ export interface ConsoleSessionOptions {
   readonly backgroundLaunch?: boolean
   /** 是否由 WSL 启动 Windows Chrome。与 `environment` 同源；缺省按运行环境探测。 */
   readonly wsl?: boolean
-  readonly requestTimeoutMs?: number
   readonly navigationTimeoutMs?: number
   /** 外部边界。只给测试与特殊环境注入，正常运行不用传。 */
   readonly environment?: ChromeEnvironment
-  readonly transport?: CdpTransport
   readonly discovery?: CdpDiscovery
   readonly logger?: Logger
   /**
@@ -62,7 +58,24 @@ export interface ConsoleSession {
   close(): Promise<void>
 }
 
-/** 打开控制面：保证 Chrome 在跑 → 连上 CDP → 导航到控制台。不判登录态。 */
+/**
+ * 选出本次会话要驱动的页面。
+ *
+ * `dedicated` 每次都新建：并发命令各自独占一页，页面状态互不干扰。
+ * `shared` 优先复用已在控制台域名下的页面，没有才新建。
+ */
+async function resolveTargetPage(
+  discovery: CdpDiscovery,
+  options: ConsoleSessionOptions,
+): Promise<CdpPageTarget> {
+  if (options.pageBinding === 'dedicated') {
+    return await discovery.createPage(options.consoleUrl)
+  }
+  const selected = selectPageTarget(await discovery.listPages(), options.consoleUrl)
+  return selected ?? (await discovery.createPage(options.consoleUrl))
+}
+
+/** 打开控制面：保证 Chrome 在跑 → 连上浏览器 → 驱动控制台页面。不判登录态。 */
 export async function openConsoleSession(options: ConsoleSessionOptions): Promise<ConsoleSession> {
   const chrome = await ensureChromeRunning({
     port: options.port,
@@ -81,29 +94,11 @@ export async function openConsoleSession(options: ConsoleSessionOptions): Promis
   })
 
   const discovery = options.discovery ?? createHttpDiscovery(chrome.debugBaseUrl)
-  const transport = options.transport ?? createWebSocketTransport()
+  const target = await resolveTargetPage(discovery, options)
 
-  // 独占页面：本次会话新建一个标签页，关闭时一起关掉。
-  let dedicatedPageId: string | null = null
-  const channel = createCdpChannel({
-    resolveWebSocketUrl: async () => {
-      if (options.pageBinding === 'dedicated') {
-        const created = await discovery.createPage(options.consoleUrl)
-        dedicatedPageId = created.id
-        return created.webSocketDebuggerUrl
-      }
-      const pages = await discovery.listPages()
-      const selected = selectPageTarget(pages, options.consoleUrl)
-      if (selected !== undefined) {
-        return selected.webSocketDebuggerUrl
-      }
-      const created = await discovery.createPage(options.consoleUrl)
-      return created.webSocketDebuggerUrl
-    },
-    transport,
-    ...(options.requestTimeoutMs === undefined
-      ? {}
-      : { requestTimeoutMs: options.requestTimeoutMs }),
+  const channel = createPlaywrightChannel({
+    browserUrl: await discovery.browserWebSocketUrl(),
+    targetPageId: target.id,
     ...(options.navigationTimeoutMs === undefined
       ? {}
       : { navigationTimeoutMs: options.navigationTimeoutMs }),
@@ -120,8 +115,8 @@ export async function openConsoleSession(options: ConsoleSessionOptions): Promis
     },
     close: async () => {
       await channel.close()
-      if (dedicatedPageId !== null) {
-        await discovery.closePage(dedicatedPageId)
+      if (options.pageBinding === 'dedicated') {
+        await discovery.closePage(target.id)
       }
     },
   }

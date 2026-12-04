@@ -44,6 +44,23 @@ const STABLE_CHROME_FLAGS: readonly string[] = [
 ]
 
 /**
+ * 反节流开关。
+ *
+ * 窗口最小化或被遮挡时，Chrome 把该窗口按后台标签处理：停止派帧，JS 定时器被降频。
+ * Playwright 的「元素稳定」判据靠连续两帧几何比对，帧不来就判不出来，点击会一直等到超时。
+ * 本项目的窗口全程最小化，所以必须关掉这两层节流。
+ *
+ * 实测依据：窗口被遮挡时 `document.visibilityState` 是 `hidden`，rAF 不推进。
+ * 这条与零时长动画注入是两层保险，不能互相替代：本组开关管进程调度，注入管页面动画。
+ */
+const ANTI_THROTTLING_CHROME_FLAGS: readonly string[] = [
+  '--disable-background-timer-throttling',
+  '--disable-backgrounding-occluded-windows',
+  '--disable-renderer-backgrounding',
+  '--disable-features=CalculateNativeWinOcclusion',
+]
+
+/**
  * `--remote-debugging-address` 的取值。
  *
  * 非 WSL 平台 Chrome 只接受回环地址与 `0.0.0.0`。WSL 调 Windows Chrome 时，
@@ -83,6 +100,7 @@ export function buildChromeLaunchArgs(input: ChromeLaunchArgsInput): readonly st
     `--remote-debugging-address=${input.wsl === true ? CDP_DEBUG_ADDRESS_WSL : CDP_DEBUG_ADDRESS_LOOPBACK}`,
     `--user-data-dir=${input.profileDir}`,
     ...STABLE_CHROME_FLAGS,
+    ...ANTI_THROTTLING_CHROME_FLAGS,
     input.targetUrl,
   ]
 }
