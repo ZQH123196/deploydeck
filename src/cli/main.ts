@@ -17,6 +17,7 @@ import { createRealCliDependencies, type CliDependencies } from './dependencies.
 import { DEFAULT_GUARD_INTERVAL_MINUTES, runGuardCommand } from './commands/guard.js'
 import type { CommandContext } from './commands/shared.js'
 import { runLoginCommandWithDependencies } from './commands/login.js'
+import { runMcpCommand } from './commands/mcp.js'
 import { DEFAULT_LOGIN_TIMEOUT_SECONDS } from '../console/login.js'
 import { DEFAULT_TERM } from '../ssh/shell-channel.js'
 import type { PowerOnMode } from '../console/ports.js'
@@ -403,6 +404,15 @@ function registerLoginCommand(program: Command, deps: CliDependencies): void {
   )
 }
 
+function registerMcpCommand(program: Command, deps: CliDependencies): void {
+  program
+    .command('mcp')
+    .description('把内嵌的 Playwright MCP 挂到标准输入输出上，供 agent 驱动同一个控制台')
+    .action(async (_options: unknown, command: Command) => {
+      await runMcpCommand(contextOf(deps, command))
+    })
+}
+
 export function buildProgram(deps: CliDependencies): Command {
   const program = new Command()
   program
@@ -432,6 +442,7 @@ export function buildProgram(deps: CliDependencies): Command {
   registerCredsCommand(program, deps)
   registerTunnelCommand(program, deps)
   registerLoginCommand(program, deps)
+  registerMcpCommand(program, deps)
   registerDaemonCommand(program, deps)
 
   return program
