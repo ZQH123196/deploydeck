@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import { loadProfiles } from '../config/loader.js'
 import {
   probeWindowsProfileRoot,
@@ -8,6 +9,7 @@ import {
   resolveChromeProfileDirForChrome,
   resolveConfigDir,
   resolveKnownHostsPath,
+  resolveMcpEnabled,
   resolveProfilesDir,
   resolveProjectsDir,
   resolveStateDir,
@@ -261,6 +263,16 @@ export function createRealCliDependencies(
   }
   // 启动期校验：非法取值在这里崩，不等到第一次开浏览器。
   const backgroundLaunch = resolveChromeBackgroundLaunch(env)
+  const mcpEnabled = resolveMcpEnabled(env)
+
+  /**
+   * 内嵌 MCP 的装配项。
+   *
+   * 判据：MCP 默认关闭。打开时才给 `mcpLogDir`，`openConsoleSession` 见不到它就不加载 MCP。
+   * 记录落调用方给的目录：登录走状态目录，动作走本次动作的证据目录。
+   */
+  const mcpOptions = (mcpLogDir: string): { readonly mcpLogDir?: string } =>
+    mcpEnabled ? { mcpLogDir } : {}
 
     /**
      * 开一次已登录的控制台会话。
@@ -282,6 +294,7 @@ export function createRealCliDependencies(
         backgroundLaunch,
         logger,
         pageBinding: options.pageBinding,
+        ...mcpOptions(logDir),
       })
       // 未登录时直接抛 LoginRequiredError：此时不返回端口，调用方无从建立任何连接。
       await session.ensureLoggedIn()
@@ -353,6 +366,7 @@ export function createRealCliDependencies(
         backgroundLaunch,
         logger,
         pageBinding: options.pageBinding,
+        ...mcpOptions(join(stateDir, 'mcp', 'session')),
       })
     },
 

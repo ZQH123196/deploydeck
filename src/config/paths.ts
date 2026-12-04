@@ -182,6 +182,23 @@ export function resolveChromeBackgroundLaunch(env: NodeJS.ProcessEnv = process.e
 }
 
 /**
+ * 内嵌 Playwright MCP 的开关。默认 false。
+ *
+ * 打开后进程会加载 MCP 的全部工具定义，agent 经它自行操作同一个 Chrome。
+ * 它给 agent 一条灵活的路，同时多一份内存与依赖体积，所以默认不打开。
+ */
+export function resolveMcpEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = (env['DEPLOYDECK_MCP'] ?? '').trim()
+  if (raw.length === 0) {
+    return false
+  }
+  if (raw !== '1' && raw !== '0') {
+    throw new ConfigError(`DEPLOYDECK_MCP 只接受 1 或 0，当前值：${raw}`)
+  }
+  return raw === '1'
+}
+
+/**
  * 从 WSL 向 Windows 询问 profile 根目录，取值是 `%LOCALAPPDATA%`。
  *
  * WSL 默认不把 Windows 环境变量注入 Linux 进程，`process.env.LOCALAPPDATA` 恒为空。

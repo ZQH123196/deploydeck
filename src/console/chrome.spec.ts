@@ -119,6 +119,11 @@ describe('Chrome 启动参数', () => {
     expect(args).toContain('--remote-debugging-address=127.0.0.1')
     expect(args).toContain('--user-data-dir=C:\\temp\\deploydeck-profile')
     expect(args).toContain('--no-first-run')
+    // 窗口全程最小化。少了这四个开关，Playwright 的稳定判据会等不到帧。
+    expect(args).toContain('--disable-background-timer-throttling')
+    expect(args).toContain('--disable-backgrounding-occluded-windows')
+    expect(args).toContain('--disable-renderer-backgrounding')
+    expect(args).toContain('--disable-features=CalculateNativeWinOcclusion')
     // 目标 URL 放最后：Chrome 把第一个非开关参数当初始页面。
     expect(args[args.length - 1]).toBe('https://www.autodl.com/console/instance/list')
   })

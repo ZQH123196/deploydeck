@@ -44,6 +44,26 @@ const STABLE_CHROME_FLAGS: readonly string[] = [
 ]
 
 /**
+ * 反节流开关。
+ *
+ * 真机实测（2026-12-05，Windows Chrome 158，WSL2）：最小化后 rAF 从每秒 60 帧降到每秒 2 帧。
+ * 带与不带这四个开关，帧率相同、点击成功率相同、耗时分布相同。所以它们不是本项目的必需品。
+ *
+ * 仍然保留的理由有两条：
+ *
+ * 1. Playwright 自己启动浏览器时默认就带它们，说明官方视为通用保险。
+ * 2. 零成本。不发帧与发帧的差别一旦出现，这四个开关是唯一不用改代码的退路。
+ *
+ * 判据：不要因为「看起来不需要」删掉它们。删掉不会立刻失败，出事却要回到这里。
+ */
+const ANTI_THROTTLING_CHROME_FLAGS: readonly string[] = [
+  '--disable-background-timer-throttling',
+  '--disable-backgrounding-occluded-windows',
+  '--disable-renderer-backgrounding',
+  '--disable-features=CalculateNativeWinOcclusion',
+]
+
+/**
  * `--remote-debugging-address` 的取值。
  *
  * 非 WSL 平台 Chrome 只接受回环地址与 `0.0.0.0`。WSL 调 Windows Chrome 时，
@@ -83,6 +103,7 @@ export function buildChromeLaunchArgs(input: ChromeLaunchArgsInput): readonly st
     `--remote-debugging-address=${input.wsl === true ? CDP_DEBUG_ADDRESS_WSL : CDP_DEBUG_ADDRESS_LOOPBACK}`,
     `--user-data-dir=${input.profileDir}`,
     ...STABLE_CHROME_FLAGS,
+    ...ANTI_THROTTLING_CHROME_FLAGS,
     input.targetUrl,
   ]
 }
