@@ -366,7 +366,7 @@ export function createRealCliDependencies(
         backgroundLaunch,
         logger,
         pageBinding: options.pageBinding,
-        ...mcpOptions(join(stateDir, 'mcp', 'login')),
+        ...mcpOptions(join(stateDir, 'mcp', 'session')),
       })
     },
 
