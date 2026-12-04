@@ -44,7 +44,7 @@ Phase 2 命令面已接通，真机全链路已实测通过（2026-11-25，AutoD
 | 能力 | 状态 |
 |---|---|
 | 浏览器通道：Playwright over CDP，最小化窗口可用 | 可用；单测与 typecheck 绿，真机未验证 |
-| 内嵌 Playwright MCP（`DEPLOYDECK_MCP=1`），工具调用落记录 | 可用；工具清单已冒烟，真机未验证 |
+| 内嵌 Playwright MCP（`DEPLOYDECK_MCP=1`），`mcp` 子命令走 stdio | 可用；工具清单与记录已真机验证 |
 | 部署清单（Profile / Project）校验 | 可用 |
 | `profile list` | 可用 |
 | `plan create` / `plan show`（`--balance` 可读账户余额） | 可用 |

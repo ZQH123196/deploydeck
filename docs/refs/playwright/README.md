@@ -62,7 +62,14 @@ MCP 发布仓只有打包产物（`index.js`、`cli.js`、`config.d.ts`）。
 2. 工具调用记进本次动作目录的 `mcp/calls.jsonl`，一行一次调用。
 3. 能力组原样全开：`config,core,devtools,network,pdf,storage,testing,vision`。
 
-agent 侧的接法：把本进程当作 MCP 服务端挂上去，工具清单由它给出。
+agent 侧的接法：
+
+```bash
+DEPLOYDECK_MCP=1 deploydeck mcp
+```
+
+进程从标准输入输出走 MCP 协议。stdout 只走协议，日志一律走 stderr。
+调用记录落状态目录的 `mcp/session/calls.jsonl`。
 
 ## 实测结论
 
