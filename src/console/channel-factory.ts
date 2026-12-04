@@ -1,3 +1,5 @@
+import { mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
 import type { Logger } from '../logging/logger.js'
 import {
   ensureChromeRunning,
@@ -5,13 +7,14 @@ import {
   type ChromeSession,
 } from './chrome.js'
 import { assertLoggedIn, decideLoginState, readLoginProbe } from './login.js'
+import { createEmbeddedMcp, type EmbeddedMcp } from './mcp-embed.js'
 import { createHttpDiscovery, type CdpDiscovery, type CdpPageTarget } from './page-discovery.js'
 import { selectPageTarget } from './page-scripts.js'
-import { createPlaywrightChannel } from './playwright-channel.js'
+import { createPlaywrightChannel, type PlaywrightChannel } from './playwright-channel.js'
 import type { ConsoleChannel } from './ports.js'
 
 /**
- * 控制面门面：把 Chrome 启动、浏览器通道、登录态判定装成单一入口。
+ * 控制面门面：把 Chrome 启动、浏览器通道、内嵌 MCP、登录态判定装成单一入口。
  *
  * 后续工单只依赖本门面：取 `channel` 做动作，动作前先 `ensureLoggedIn()`。
  * 上层不需要知道浏览器协议、页面标签怎么选。
@@ -45,16 +48,23 @@ export interface ConsoleSessionOptions {
    * 没有默认值：并发形态是显式选择，不靠猜（ADR-0048 决策 4）。
    */
   readonly pageBinding: 'shared' | 'dedicated'
+  /**
+   * 本步的证据目录。给了它才启用内嵌 MCP：MCP 的调用记录与自动命名产物落在这里。
+   * 不给就不加载 MCP 的任何工具定义。
+   */
+  readonly mcpLogDir?: string
 }
 
 export interface ConsoleSession {
   readonly channel: ConsoleChannel
   readonly chrome: ChromeSession
+  /** 未启用内嵌 MCP 时为 undefined。 */
+  readonly mcp: EmbeddedMcp | undefined
   /** 判断登录态。未登录返回 false。 */
   isLoggedIn(): Promise<boolean>
   /** 未登录即抛 `LoginRequiredError`（退出码 2）。 */
   ensureLoggedIn(): Promise<void>
-  /** 关闭通道。不关闭浏览器：登录态要留到下一次运行。 */
+  /** 关闭通道与内嵌 MCP。不关闭浏览器：登录态要留到下一次运行。 */
   close(): Promise<void>
 }
 
@@ -96,9 +106,9 @@ export async function openConsoleSession(options: ConsoleSessionOptions): Promis
   const discovery = options.discovery ?? createHttpDiscovery(chrome.debugBaseUrl)
   const target = await resolveTargetPage(discovery, options)
 
-  const channel = createPlaywrightChannel({
+  const channel: PlaywrightChannel = createPlaywrightChannel({
     browserUrl: await discovery.browserWebSocketUrl(),
-    targetPageId: target.id,
+    targetPageId: () => target.id,
     ...(options.navigationTimeoutMs === undefined
       ? {}
       : { navigationTimeoutMs: options.navigationTimeoutMs }),
@@ -106,18 +116,43 @@ export async function openConsoleSession(options: ConsoleSessionOptions): Promis
 
   await channel.goto(options.consoleUrl)
 
+  const mcp = await openMcpIfEnabled(options, channel)
+
   return {
     channel,
     chrome,
+    mcp,
     isLoggedIn: async () => decideLoginState(await readLoginProbe(channel)) === 'logged-in',
     ensureLoggedIn: async () => {
       await assertLoggedIn(channel)
     },
     close: async () => {
+      await mcp?.close()
       await channel.close()
       if (options.pageBinding === 'dedicated') {
         await discovery.closePage(target.id)
       }
     },
   }
+}
+
+/**
+ * 按需打开内嵌 MCP。
+ *
+ * 记录与自动命名产物落本次动作的目录：它们属于这一次动作的证据，不属于进程。
+ */
+async function openMcpIfEnabled(
+  options: ConsoleSessionOptions,
+  channel: PlaywrightChannel,
+): Promise<EmbeddedMcp | undefined> {
+  if (options.mcpLogDir === undefined) {
+    return undefined
+  }
+  const mcpDir = join(options.mcpLogDir, 'mcp')
+  await mkdir(mcpDir, { recursive: true })
+  return await createEmbeddedMcp({
+    contextProvider: async () => await channel.context(),
+    callLogPath: join(mcpDir, 'calls.jsonl'),
+    outputDir: mcpDir,
+  })
 }

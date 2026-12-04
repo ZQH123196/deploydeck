@@ -55,8 +55,12 @@ const MAX_CONNECT_ATTEMPTS = 2
 export interface PlaywrightChannelOptions {
   /** 浏览器级 CDP 地址，形如 `ws://127.0.0.1:9223/devtools/browser/<id>`。 */
   readonly browserUrl: string
-  /** 要驱动的页面标签标识。通道按它选页，也按它做页面身份校验。 */
-  readonly targetPageId: string
+  /**
+   * 要驱动的页面标签标识。通道按它选页，也按它做页面身份校验。
+   *
+   * 不传时退到会话对象自己的标签标识：会话建立时设一次，之后它就知道自己绑的是哪一页。
+   */
+  targetPageId?(): string
   readonly navigationTimeoutMs?: number
   readonly geometrySettleTimeoutMs?: number
   readonly geometrySettleIntervalMs?: number
@@ -67,8 +71,14 @@ export interface PlaywrightChannelOptions {
  *
  * 首次调用任一动作时才连接：构造通道本身不碰网络。
  */
-export function createPlaywrightChannel(options: PlaywrightChannelOptions): ConsoleChannel {
+export function createPlaywrightChannel(options: PlaywrightChannelOptions): PlaywrightChannel {
   return new PlaywrightConsoleChannel(options)
+}
+
+/** 通道对外的两个面：动作面与控制面。 */
+export interface PlaywrightChannel extends ConsoleChannel {
+  /** 交出已接好的浏览器上下文。内嵌 MCP 用它。 */
+  context(): Promise<BrowserContext>
 }
 
 /** 连接断开导致的失败。只在通道内部流转，用尽重试后包装成 `BrowserChannelError`。 */
@@ -92,7 +102,7 @@ interface Connection {
   readonly session: CDPSession
 }
 
-class PlaywrightConsoleChannel implements ConsoleChannel {
+class PlaywrightConsoleChannel implements PlaywrightChannel {
   private readonly options: PlaywrightChannelOptions
   private readonly navigationTimeoutMs: number
   private readonly geometrySettleTimeoutMs: number
@@ -200,6 +210,17 @@ class PlaywrightConsoleChannel implements ConsoleChannel {
     await writeFile(filePath, buffer)
   }
 
+  /**
+   * 交出已接好的浏览器上下文。
+   *
+   * 内嵌 MCP 用它：MCP 与命令面因此操作同一个浏览器，agent 看到的现场就是命令正在用的现场。
+   * 未连接时先连上。不预建页面：页面归属仍由会话决定。
+   */
+  async context(): Promise<BrowserContext> {
+    const connection = await this.connect()
+    return connection.context
+  }
+
   /** 只关连接，不关浏览器。可重复调用。 */
   async close(): Promise<void> {
     if (this.closed) {
@@ -287,15 +308,23 @@ class PlaywrightConsoleChannel implements ConsoleChannel {
     if (context === undefined) {
       throw new BrowserChannelError('连接的浏览器没有任何上下文')
     }
-    const targetId = this.options.targetPageId
-    for (const page of context.pages()) {
-      const actual = await readTargetId(context, page)
-      if (actual === targetId) {
+    const pages = context.pages()
+    const targetId = this.options.targetPageId?.()
+    if (targetId === undefined) {
+      // 会话还没绑定标签：用第一个页面。绑定发生在会话建立时，之后一律按标识找。
+      const [first] = pages
+      if (first === undefined) {
+        throw new BrowserChannelError('连接的浏览器没有任何页面')
+      }
+      return first
+    }
+    for (const page of pages) {
+      if ((await readTargetId(context, page)) === targetId) {
         return page
       }
     }
     throw new BrowserChannelError(
-      `浏览器里找不到本次会话的页面：期望标签 ${targetId}，实际有 ${String(context.pages().length)} 个页面`,
+      `浏览器里找不到本次会话的页面：期望标签 ${targetId}，实际有 ${String(pages.length)} 个页面`,
     )
   }
 
@@ -311,15 +340,19 @@ class PlaywrightConsoleChannel implements ConsoleChannel {
 
   /** 每次动作前确认页面仍是本次会话绑定的那一页。 */
   private async assertPageIdentity(context: BrowserContext, page: Page): Promise<void> {
+    const expected = this.options.targetPageId?.()
+    if (expected === undefined) {
+      return
+    }
     const actual = await readTargetId(context, page)
     if (actual === undefined) {
       throw new BrowserChannelError(
-        `当前页面已不是本次会话的页面：期望标签 ${this.options.targetPageId}，实际读不到标签标识。不恢复，直接报错。`,
+        `当前页面已不是本次会话的页面：期望标签 ${expected}，实际读不到标签标识。不恢复，直接报错。`,
       )
     }
-    if (actual !== this.options.targetPageId) {
+    if (actual !== expected) {
       throw new BrowserChannelError(
-        `当前页面已不是本次会话的页面：期望标签 ${this.options.targetPageId}，实际 ${actual}。不恢复，直接报错。`,
+        `当前页面已不是本次会话的页面：期望标签 ${expected}，实际 ${actual}。不恢复，直接报错。`,
       )
     }
   }
