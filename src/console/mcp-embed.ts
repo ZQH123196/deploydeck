@@ -7,7 +7,7 @@ import {
   CallToolResultSchema,
   ListToolsRequestSchema,
   type CallToolRequest,
-} from '@modelcontextprotocol/sdk/types'
+} from '@modelcontextprotocol/sdk/types.js'
 import type { BrowserContext } from 'playwright'
 import { buildMcpCallRecord, toJsonLine } from './mcp-call-log.js'
 
