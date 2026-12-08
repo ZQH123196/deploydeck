@@ -46,6 +46,13 @@ const NAVIGATION_POLL_INTERVAL_MS = 100
 const CDP_CONNECT_TIMEOUT_MS = 30_000
 
 /**
+ * 单次截图的等待上限。
+ *
+ * 比 Playwright 的 30 秒默认值短：截图是证据，不是业务动作，不该占掉半个动作超时预算。
+ */
+const DEFAULT_SCREENSHOT_TIMEOUT_MS = 10_000
+
+/**
  * 建立连接允许的尝试次数。
  *
  * 只重连一次：连续断线说明 Chrome 侧不稳定，继续重连会让上层分不清
@@ -65,6 +72,8 @@ export interface PlaywrightChannelOptions {
   readonly navigationTimeoutMs?: number
   readonly geometrySettleTimeoutMs?: number
   readonly geometrySettleIntervalMs?: number
+  /** 单次截图的等待上限。缺省 10 秒。 */
+  readonly screenshotTimeoutMs?: number
 }
 
 /**
@@ -95,6 +104,11 @@ function isConnectionLostFailure(error: unknown): boolean {
   )
 }
 
+/** Playwright 的超时错误。截图超时才重试，别的失败不重试。 */
+function isScreenshotTimeout(error: unknown): boolean {
+  return error instanceof Error && error.name === 'TimeoutError'
+}
+
 /** 一条连接：浏览器、上下文、页面、CDP 会话。 */
 interface Connection {
   readonly browser: Browser
@@ -108,6 +122,7 @@ class PlaywrightConsoleChannel implements PlaywrightChannel {
   private readonly navigationTimeoutMs: number
   private readonly geometrySettleTimeoutMs: number
   private readonly geometrySettleIntervalMs: number
+  private readonly screenshotTimeoutMs: number
   private connection: Connection | undefined
   private connecting: Promise<Connection> | undefined
   private closed = false
@@ -117,6 +132,7 @@ class PlaywrightConsoleChannel implements PlaywrightChannel {
     this.navigationTimeoutMs = options.navigationTimeoutMs ?? DEFAULT_NAVIGATION_TIMEOUT_MS
     this.geometrySettleTimeoutMs =
       options.geometrySettleTimeoutMs ?? DEFAULT_GEOMETRY_SETTLE_TIMEOUT_MS
+    this.screenshotTimeoutMs = options.screenshotTimeoutMs ?? DEFAULT_SCREENSHOT_TIMEOUT_MS
     this.geometrySettleIntervalMs =
       options.geometrySettleIntervalMs ?? DEFAULT_GEOMETRY_SETTLE_INTERVAL_MS
   }
@@ -208,9 +224,37 @@ class PlaywrightConsoleChannel implements PlaywrightChannel {
 
   async screenshot(filePath: string): Promise<void> {
     const connection = await this.connectionOrConnect()
-    const buffer = await this.call(async () => await connection.page.screenshot({ type: 'png' }))
+    const buffer = await this.call(async () => await this.captureScreenshot(connection))
     await mkdir(dirname(filePath), { recursive: true })
     await writeFile(filePath, buffer)
+  }
+
+  /**
+   * 截图。超时一次就把页面带到前台再截一次。
+   *
+   * 实测（2026-12-08，真机）：daemon 的 `dedicated` 标签页在列表刷新之后偶发截图超时，
+   * 同一条命令换成 `shared` 标签页不出现。两种绑定下页面都报可见，差别在于新标签页
+   * 不是窗口里的前台标签页时，Chrome 可能不出帧。
+   *
+   * 判据：只有超时才重试一次，并且重试前显式把页面带到前台。
+   * 其余错误照原样抛。两次都超时也抛，不返回空图：证据缺失必须让人看见。
+   */
+  private async captureScreenshot(connection: Connection): Promise<Buffer> {
+    try {
+      return await connection.page.screenshot({
+        type: 'png',
+        timeout: this.screenshotTimeoutMs,
+      })
+    } catch (error: unknown) {
+      if (!isScreenshotTimeout(error)) {
+        throw error
+      }
+      await connection.page.bringToFront()
+      return await connection.page.screenshot({
+        type: 'png',
+        timeout: this.screenshotTimeoutMs,
+      })
+    }
   }
 
   /**
