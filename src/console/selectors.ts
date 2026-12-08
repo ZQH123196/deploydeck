@@ -362,6 +362,18 @@ export const ELEMENT_PLUS = {
  */
 export const CLONE_CREATE_FAILURE_NOTICE = '.el-message--error, .el-alert--error'
 
+/**
+ * 平台错误通知。
+ *
+ * 容器实例Pro 的克隆失败走 `el-notification`（实测 2026-12-08）：
+ * 文字形如「错误 当前算力规格暂无库存, 请修改配置或稍等再试」。
+ * Element Plus 的通知不带错误修饰类，只能按首词判。成功通知不会以「错误」开头。
+ */
+export const CLONE_CREATE_FAILURE_NOTIFICATION = '.el-notification'
+
+/** 错误通知的首词。 */
+export const CLONE_CREATE_FAILURE_NOTIFICATION_PREFIX = '错误'
+
 /** 选主机页的补充事实。见清单第 3.2 节。 */
 export const CLONE_HOST_CONTROLS = {
   /** 克隆必须使用按量计费。 */

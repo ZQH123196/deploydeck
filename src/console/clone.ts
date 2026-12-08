@@ -25,6 +25,8 @@ import { buildLocateButtonScript, buildLocateRowScript, parseLocatedSelector } f
 import { buildLocateVisibleMenuItemScript, parseVisibleMenuItemProbe } from './release.js'
 import {
   CLONE_CREATE_FAILURE_NOTICE,
+  CLONE_CREATE_FAILURE_NOTIFICATION,
+  CLONE_CREATE_FAILURE_NOTIFICATION_PREFIX,
   CLONE_DIALOG,
   CLONE_HOST_CONTROLS,
   CLONE_HOST_PAGE,
@@ -231,12 +233,16 @@ export function buildReadCreateFailureNoticeScript(): string {
     const rect = element.getBoundingClientRect()
     return rect.width > 0 && rect.height > 0
   }
-  return {
-    notices: [...document.querySelectorAll(${jsString(CLONE_CREATE_FAILURE_NOTICE)})]
-      .filter(isVisible)
-      .map((element) => clean(element.innerText))
-      .filter((text) => text.length > 0),
-  }
+  const direct = [...document.querySelectorAll(${jsString(CLONE_CREATE_FAILURE_NOTICE)})]
+    .filter(isVisible)
+    .map((element) => clean(element.innerText))
+    .filter((text) => text.length > 0)
+  // 通知不带错误修饰类，只能按首词判。成功通知不会以「错误」开头。
+  const notifications = [...document.querySelectorAll(${jsString(CLONE_CREATE_FAILURE_NOTIFICATION)})]
+    .filter(isVisible)
+    .map((element) => clean(element.innerText))
+    .filter((text) => text.startsWith(${jsString(CLONE_CREATE_FAILURE_NOTIFICATION_PREFIX)}))
+  return { notices: [...direct, ...notifications] }
 })()`
 }
 
@@ -596,6 +602,28 @@ export function parseCloneQuota(footerText: string): number {
 }
 
 /** 解析主机行的空闲 GPU，原文形如 `1 / 8`。 */
+/**
+ * 容器实例Pro 克隆面板的型号文字：`5090-32G (0/1128)`。
+ *
+ * 括号里是「空闲/总数」。读不到括号返回 undefined —— 那是页面形态变了，
+ * 由调用方决定怎么处理，不在这里猜成「有库存」。
+ */
+export function parseProCloneModelLabel(
+  text: string,
+): { readonly name: string; readonly free: number; readonly total: number } | undefined {
+  const match = /^(.+?)\s*\((\d+)\s*\/\s*(\d+)\)$/.exec(text.trim())
+  if (match === null) {
+    return undefined
+  }
+  const name = (match[1] ?? '').trim()
+  const free = Number.parseInt(match[2] ?? '', 10)
+  const total = Number.parseInt(match[3] ?? '', 10)
+  if (name.length === 0 || !Number.isInteger(free) || !Number.isInteger(total)) {
+    return undefined
+  }
+  return { name, free, total }
+}
+
 export function parseFreeGpu(
   cellText: string,
 ): { readonly free: number; readonly total: number } | undefined {
@@ -778,6 +806,16 @@ export function hostPageSnapshotSignature(snapshot: CloneHostPageSnapshot): stri
     rows: snapshot.hostRows.map((row) => [row.hostId, row.freeGpu, row.totalGpu, row.radioChecked]),
     radios: snapshot.radioGroups.map((group) => group.buttons.map((button) => [button.text, button.checked])),
   })
+}
+
+/** 型号读数的可读形式，用于错误信息与日志。 */
+function describeProModel(entry: {
+  readonly model: { readonly label: string }
+  readonly parsed: { readonly name: string; readonly free: number; readonly total: number } | undefined
+}): string {
+  return entry.parsed === undefined
+    ? stripGpuAvailability(entry.model.label)
+    : `${entry.parsed.name}(${String(entry.parsed.free)}/${String(entry.parsed.total)})`
 }
 
 function requireSelector(selector: string | null, description: string): string {
@@ -1875,19 +1913,43 @@ export function createCloneActions(context: ConsoleRuntimeContext): ClonePort {
     await screenshot(SCREENSHOT.dialogOpened)
 
     const wanted = request.gpuPreference.map(resolveProCloneGpuLabel)
-    const available = panel.models.map((model) => stripGpuAvailability(model.label))
-    const chosen = panel.models.find(
-      (model) => !model.disabled && wanted.includes(stripGpuAvailability(model.label)),
+    const ranked = panel.models
+      .filter((model) => !model.disabled)
+      .map((model) => ({ model, parsed: parseProCloneModelLabel(model.label) }))
+    const inPreferenceOrder = wanted
+      .map((label) =>
+        ranked.find(
+          (entry) => (entry.parsed?.name ?? stripGpuAvailability(entry.model.label)) === label,
+        ),
+      )
+      .filter((entry): entry is (typeof ranked)[number] => entry !== undefined)
+
+    // 空闲数为 0 的型号点下去也只会得到「暂无库存」，不该白等一次超时。
+    const chosen = inPreferenceOrder.find(
+      (entry) => entry.parsed === undefined || entry.parsed.free > 0,
     )
     if (chosen === undefined) {
+      const detail =
+        inPreferenceOrder.length === 0
+          ? `页面可选 ${ranked.map((entry) => describeProModel(entry)).join('、')}`
+          : `期望的型号当前都没有空闲卡：${inPreferenceOrder.map((entry) => describeProModel(entry)).join('、')}`
       throw new CloneTargetUnavailableError(
-        `容器实例Pro 的克隆面板没有可选的目标型号：期望 ${wanted.join('、')}；` +
-          `页面可选 ${available.join('、')}。`,
+        `容器实例Pro 的克隆面板没有可选的目标型号：期望 ${wanted.join('、')}；${detail}。`,
       )
     }
-    await channel.click(requireSelector(chosen.selector, `型号「${chosen.label}」的单选项`))
+    const skipped = inPreferenceOrder
+      .filter((entry) => entry !== chosen && entry.parsed !== undefined && entry.parsed.free === 0)
+      .map((entry) => describeProModel(entry))
+    if (skipped.length > 0) {
+      logger.info('clone.pro.model.skipped-no-stock', { skipped })
+    }
+
+    await channel.click(requireSelector(chosen.model.selector, `型号「${chosen.model.label}」的单选项`))
     await screenshot(SCREENSHOT.dialogOptions)
-    logger.info('clone.pro.model', { label: stripGpuAvailability(chosen.label) })
+    logger.info('clone.pro.model', {
+      label: chosen.parsed?.name ?? stripGpuAvailability(chosen.model.label),
+      free: chosen.parsed?.free ?? null,
+    })
 
     await channel.click(requireSelector(panel.confirmSelector, '克隆面板的「确定」按钮'))
     const created = await waitForCreatedInstance(beforeIds)

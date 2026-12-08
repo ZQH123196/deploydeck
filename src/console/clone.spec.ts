@@ -28,6 +28,7 @@ import {
   parseCloneHostPageSnapshot,
   parseCloneQuota,
   parseFreeGpu,
+  parseProCloneModelLabel,
   parseRenameInputValue,
   parseUnitPriceYuanPerHour,
   readCloneHostSourceId,
@@ -1324,5 +1325,33 @@ describe('isProInstanceListPath：抓取的是哪一个列表页', () => {
 
   it('不是合法 URL 时抛 ConfigError，不猜成某一页', () => {
     expect(() => isProInstanceListPath('not-a-url')).toThrow('不是合法 URL')
+  })
+})
+
+describe('parseProCloneModelLabel：Pro 克隆面板的型号文字', () => {
+  it('读出名字、空闲数与总数', () => {
+    expect(parseProCloneModelLabel('5090-32G (0/1128)')).toEqual({
+      name: '5090-32G',
+      free: 0,
+      total: 1128,
+    })
+    expect(parseProCloneModelLabel('PRO6000-96G (30/396)')).toEqual({
+      name: 'PRO6000-96G',
+      free: 30,
+      total: 396,
+    })
+  })
+
+  it('名字里带括号也能切开：括号前的部分是名字', () => {
+    expect(parseProCloneModelLabel('4080(S)-32G (0/320)')).toEqual({
+      name: '4080(S)-32G',
+      free: 0,
+      total: 320,
+    })
+  })
+
+  it('没有库存括号时返回 undefined，不猜成有库存', () => {
+    expect(parseProCloneModelLabel('5090-32G')).toBeUndefined()
+    expect(parseProCloneModelLabel('')).toBeUndefined()
   })
 })
