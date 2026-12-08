@@ -10,6 +10,7 @@ import {
   resolveConfigDir,
   resolveKnownHostsPath,
   resolveMcpEnabled,
+  resolveConsoleInstanceListUrl,
   resolveProfilesDir,
   resolveProjectsDir,
   resolveStateDir,
@@ -22,7 +23,6 @@ import {
   type InstanceStatusProbe,
 } from '../console/instance-list.js'
 import type { ConsoleRuntimeContext } from '../console/ports.js'
-import { CONSOLE_INSTANCE_LIST_URL } from '../console/selectors.js'
 import type { Profile } from '../domain/profile.js'
 import type { Project } from '../domain/project.js'
 import { ConfigError } from '../errors.js'
@@ -263,6 +263,8 @@ export function createRealCliDependencies(
   }
   // 启动期校验：非法取值在这里崩，不等到第一次开浏览器。
   const backgroundLaunch = resolveChromeBackgroundLaunch(env)
+  // 启动期校验并固定列表页地址：Pro 与容器实例是两个页面，同一个进程只能操作其中一个。
+  const consoleInstanceListUrl = resolveConsoleInstanceListUrl(env)
   const mcpEnabled = resolveMcpEnabled(env)
 
   /**
@@ -288,7 +290,7 @@ export function createRealCliDependencies(
       logDir: string,
     ): Promise<{ readonly context: ConsoleRuntimeContext; close(): Promise<void> }> => {
       const session = await openConsoleSession({
-        consoleUrl: CONSOLE_INSTANCE_LIST_URL,
+        consoleUrl: consoleInstanceListUrl,
         port: resolveCdpPort(env),
         chromeProfileDir: await resolveChromeProfileDir(),
         backgroundLaunch,
@@ -300,6 +302,7 @@ export function createRealCliDependencies(
       await session.ensureLoggedIn()
       const context: ConsoleRuntimeContext = {
         channel: session.channel,
+        consoleUrl: consoleInstanceListUrl,
         logDir,
         timeoutMs: CONSOLE_ACTION_TIMEOUT_MS,
         pollIntervalMs: CONSOLE_POLL_INTERVAL_MS,
@@ -307,6 +310,7 @@ export function createRealCliDependencies(
         logger,
         instances: createInstanceListActions({
           channel: session.channel,
+          consoleUrl: consoleInstanceListUrl,
           logDir,
           timeoutMs: CONSOLE_ACTION_TIMEOUT_MS,
           pollIntervalMs: CONSOLE_POLL_INTERVAL_MS,
@@ -325,7 +329,7 @@ export function createRealCliDependencies(
     const realOpenProvider = async (logDir: string): Promise<ProviderSession> => {
       const runtime = await openAutodlProvider({
         pageBinding: options.pageBinding,
-        consoleUrl: CONSOLE_INSTANCE_LIST_URL,
+        consoleUrl: consoleInstanceListUrl,
         cdpPort: resolveCdpPort(env),
         chromeProfileDir: await resolveChromeProfileDir(),
         backgroundLaunch,
@@ -349,7 +353,7 @@ export function createRealCliDependencies(
   return {
     configDir,
     stateDir,
-    consoleUrl: CONSOLE_INSTANCE_LIST_URL,
+    consoleUrl: consoleInstanceListUrl,
     clock,
     logger,
     stdout,
@@ -360,7 +364,7 @@ export function createRealCliDependencies(
 
     openConsoleSession: async () => {
       return await openConsoleSession({
-        consoleUrl: CONSOLE_INSTANCE_LIST_URL,
+        consoleUrl: consoleInstanceListUrl,
         port: resolveCdpPort(env),
         chromeProfileDir: await resolveChromeProfileDir(),
         backgroundLaunch,

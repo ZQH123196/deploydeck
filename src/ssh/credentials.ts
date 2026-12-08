@@ -70,7 +70,7 @@ export async function readSshCredentials(
   instanceId: string,
 ): Promise<SshCredentials> {
   const channel = context.channel
-  await channel.goto(CONSOLE_INSTANCE_LIST_URL)
+  await channel.goto(context.consoleUrl ?? CONSOLE_INSTANCE_LIST_URL)
   await channel.waitFor(INSTANCE_LIST.row, context.timeoutMs)
   await channel.screenshot(join(context.logDir, BEFORE_SCREENSHOT_NAME))
 

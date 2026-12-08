@@ -40,6 +40,7 @@ deploydeck status --json
 | `DEPLOYDECK_CHROME_LAUNCH_BACKGROUND` | `0` | 后台启动 Chrome：窗口最小化、不抢前台。只支持 WSL 调 Windows Chrome；其他平台置 `1` 会直接报错 |
 | `DEPLOYDECK_CHROME_EXECUTABLE` | 按平台查找 | 专用 Chrome 可执行文件绝对路径 |
 | `DEPLOYDECK_WINDOWS_PROFILE_ROOT` | `%LOCALAPPDATA%` | WSL 下 Chrome profile 的 Windows 根目录 |
+| `DEPLOYDECK_CONSOLE_INSTANCE_LIST_URL` | `https://www.autodl.com/console/instance/list` | 控制台实例列表页地址。操作容器实例Pro 时置 `https://www.autodl.com/console/instance/pro/list`；一个进程只操作一个列表页 |
 | `DEPLOYDECK_BALANCE_WARN_BELOW_YUAN` | 无 | 余额告警阈值（元）。`guard` 必填，不配则启动报错 |
 | `DEPLOYDECK_NO_DAEMON` | 无 | 排障开关：置 `1` 时本进程直接执行，不经常驻服务。服务在跑时该开关被拒绝 |
 

@@ -458,7 +458,7 @@ export function createPriceActions(context: ConsoleRuntimeContext): PricePort {
     instanceId: string,
     label: string,
   ): Promise<TimedShutdownDialogSnapshot> {
-    await channel.goto(CONSOLE_INSTANCE_LIST_URL)
+    await channel.goto(context.consoleUrl ?? CONSOLE_INSTANCE_LIST_URL)
     const snapshots = await context.instances.listInstances()
     if (!snapshots.some((snapshot) => snapshot.instanceId === instanceId)) {
       throw new InstanceNotFoundError(instanceId)
@@ -673,7 +673,7 @@ export function createPriceActions(context: ConsoleRuntimeContext): PricePort {
    * 有记录却找不到「关闭」按钮时报错，不静默跳过：那是页面结构变了。
    */
   async function clearTimedShutdown(instanceId: string): Promise<void> {
-    await channel.goto(CONSOLE_INSTANCE_LIST_URL)
+    await channel.goto(context.consoleUrl ?? CONSOLE_INSTANCE_LIST_URL)
     const snapshots = await context.instances.listInstances({ refresh: true })
     const snapshot = snapshots.find((candidate) => candidate.instanceId === instanceId)
     if (snapshot === undefined) {

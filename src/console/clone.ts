@@ -984,7 +984,7 @@ export function createCloneActions(context: ConsoleRuntimeContext): ClonePort {
    * 先落到实例列表页，再关掉可能残留的对话框（遮罩会挡住整页点击）。
    */
   async function openCloneDialog(sourceInstanceId: string): Promise<CloneDialogSnapshot> {
-    await channel.goto(CONSOLE_INSTANCE_LIST_URL)
+    await channel.goto(context.consoleUrl ?? CONSOLE_INSTANCE_LIST_URL)
     await closeVisibleDialog('打开克隆对话框前清理残留弹层')
     const rowSelector = await locateInstanceRow(sourceInstanceId)
     const menuItemSelector = await locateCloneMenuItem(rowSelector)
@@ -1437,11 +1437,11 @@ export function createCloneActions(context: ConsoleRuntimeContext): ClonePort {
       ...pollOptions(),
       probe: async () => {
         await assertNoCreateFailureNotice()
-        return (await channel.currentUrl()).startsWith(CONSOLE_INSTANCE_LIST_URL) ? true : undefined
+        return (await channel.currentUrl()).startsWith(context.consoleUrl ?? CONSOLE_INSTANCE_LIST_URL) ? true : undefined
       },
     })
     if (outcome.status === 'timeout') {
-      await channel.goto(CONSOLE_INSTANCE_LIST_URL)
+      await channel.goto(context.consoleUrl ?? CONSOLE_INSTANCE_LIST_URL)
     }
   }
 

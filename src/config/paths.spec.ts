@@ -10,6 +10,7 @@ import {
   probeWindowsProfileRoot,
   resolveCdpPort,
   resolveConfigDir,
+  resolveConsoleInstanceListUrl,
   resolveStateDir,
   resolveWslDistroName,
 } from './paths.js'
@@ -171,6 +172,32 @@ describe('后台启动开关', () => {
     expect(resolveChromeBackgroundLaunch({ DEPLOYDECK_CHROME_LAUNCH_BACKGROUND: '0' })).toBe(false)
     expect(() =>
       resolveChromeBackgroundLaunch({ DEPLOYDECK_CHROME_LAUNCH_BACKGROUND: 'yes' }),
+    ).toThrow(ConfigError)
+  })
+})
+
+describe('resolveConsoleInstanceListUrl：控制台列表页地址', () => {
+  it('缺省指向容器实例列表页', () => {
+    expect(resolveConsoleInstanceListUrl({})).toBe('https://www.autodl.com/console/instance/list')
+  })
+
+  it('覆盖值原样生效', () => {
+    expect(
+      resolveConsoleInstanceListUrl({
+        DEPLOYDECK_CONSOLE_INSTANCE_LIST_URL: 'https://www.autodl.com/console/instance/pro/list',
+      }),
+    ).toBe('https://www.autodl.com/console/instance/pro/list')
+  })
+
+  it('不是合法 URL 时抛 ConfigError，不静默回退到默认值', () => {
+    expect(() =>
+      resolveConsoleInstanceListUrl({ DEPLOYDECK_CONSOLE_INSTANCE_LIST_URL: 'not-a-url' }),
+    ).toThrow(ConfigError)
+  })
+
+  it('协议不是 http 或 https 时抛 ConfigError', () => {
+    expect(() =>
+      resolveConsoleInstanceListUrl({ DEPLOYDECK_CONSOLE_INSTANCE_LIST_URL: 'file:///tmp/x' }),
     ).toThrow(ConfigError)
   })
 })

@@ -44,6 +44,13 @@ export interface ConsoleChannel {
  */
 export interface ConsoleActionContext {
   readonly channel: ConsoleChannel
+  /**
+   * 控制台实例列表页地址。
+   *
+   * 容器实例与容器实例Pro 是两个列表页。缺省取容器实例列表页；
+   * 操作 Pro 实例时必须显式传 Pro 的列表页，否则整表读不到目标行。
+   */
+  readonly consoleUrl?: string
   /** 本步日志目录。动作前后的截图落在这里。 */
   readonly logDir: string
   /** 单次动作的默认超时。 */

@@ -537,7 +537,7 @@ export function createTeardownActions(context: ConsoleRuntimeContext): TeardownP
       )
       const run: TeardownRun = { context, logger, clock: readClock(context), instanceId }
       logger.info('teardown.start', { instanceId })
-      await context.channel.goto(CONSOLE_INSTANCE_LIST_URL)
+      await context.channel.goto(context.consoleUrl ?? CONSOLE_INSTANCE_LIST_URL)
       await recordScreenshot(run, '01-list-before')
 
       const initial = await readInstance(context.instances, instanceId)

@@ -4,6 +4,7 @@ import { ConfigError, ConsoleParseError, InstanceNotFoundError } from '../errors
 import type { Clock } from '../util/clock.js'
 import type { ParseInstanceListOptions, RawInstanceRow } from './instance-list.js'
 import {
+  buildIdentityTextsExpression,
   createInstanceListActions,
   detectNoGpuMode,
   INSTANCE_STATUS_MISS_REFRESH_ATTEMPTS,
@@ -348,6 +349,14 @@ describe('释放倒计时', () => {
     const snapshots = parseInstanceList([makeRow({ releaseText: '11小时57分后释放' })], OPTIONS)
 
     expect(snapshots[0]?.autoReleaseAt).toBe('2026-11-25T12:57:00.000+08:00')
+  })
+
+  it('带月时按月换算成 30 天', () => {
+    // 实测原文来自容器实例Pro 的已关机实例（2026-12-07）：平台对 Pro 的释放规则是连续关机 60 天。
+    // 1 月 + 29 天 21 小时 = 59 天 21 小时，与 30 天/月吻合。
+    const snapshots = parseInstanceList([makeRow({ releaseText: '1月29天21小时后释放' })], OPTIONS)
+
+    expect(snapshots[0]?.autoReleaseAt).toBe('2027-01-23T22:00:00.000+08:00')
   })
 
   it('没有倒计时时为空', () => {
@@ -792,5 +801,64 @@ describe('数据盘拷贝状态', () => {
     const [snapshot] = parseInstanceList([buildRow(['系统盘 37.98%', '数据盘 57.66%'])], OPTIONS)
 
     expect(snapshot?.dataDiskCopyInProgress).toBe(false)
+  })
+})
+
+describe('buildIdentityTextsExpression：第 0 列的身份字段', () => {
+  interface FakeDiv {
+    readonly text: string
+    readonly classes: readonly string[]
+  }
+
+  // 片段是页内脚本，这里用最小假 DOM 执行它：只实现片段用到的那两个方法。
+  const runSnippet = (cell: unknown): readonly string[] => {
+    const snippet = buildIdentityTextsExpression({
+      cellTextDivs: '.cell > div > div',
+      region: '.region, .region-name',
+    })
+    const evaluate = new Function('cell', `${snippet}\nreturn identityTextsOf(cell)`) as (
+      input: unknown,
+    ) => readonly string[]
+    return evaluate(cell)
+  }
+
+  const cellOf = (divs: readonly FakeDiv[]) => ({
+    querySelectorAll: () =>
+      divs.map((div) => ({
+        innerText: div.text,
+        matches: (selector: string) => div.classes.some((name) => selector.includes(`.${name}`)),
+      })),
+  })
+
+  it('容器实例布局：地区、空占位、ID、名称', () => {
+    const cell = cellOf([
+      { text: '西北B区 / E82机', classes: ['region'] },
+      { text: '', classes: [] },
+      { text: '5maemnq54w-e9c0608f', classes: [] },
+      { text: 'fa-alignserver-v3', classes: [] },
+    ])
+
+    expect(runSnippet(cell)).toEqual(['5maemnq54w-e9c0608f', 'fa-alignserver-v3'])
+  })
+
+  it('容器实例Pro 布局：地区、ID、名称为空', () => {
+    // 实测（2026-12-07）：Pro 的第 0 列少一个空占位 div，按序号取会整体错一格。
+    const cell = cellOf([
+      { text: '北京B区', classes: ['region-name'] },
+      { text: 'pro-79669fe33fa8', classes: [] },
+      { text: '', classes: [] },
+    ])
+
+    expect(runSnippet(cell)).toEqual(['pro-79669fe33fa8'])
+  })
+
+  it('取不到单元格时返回空数组', () => {
+    expect(runSnippet(null)).toEqual([])
+  })
+
+  it('文本里的连续空白折叠成一个空格', () => {
+    const cell = cellOf([{ text: '  ab   cd  ', classes: [] }])
+
+    expect(runSnippet(cell)).toEqual(['ab cd'])
   })
 })

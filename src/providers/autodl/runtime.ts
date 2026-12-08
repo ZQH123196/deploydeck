@@ -140,6 +140,7 @@ export async function openAutodlProvider(options: AutodlProviderOptions): Promis
 
   const provider = createAutodlProvider({
     channel: session.channel,
+    consoleUrl: options.consoleUrl,
     logDir: options.logDir,
     timeoutMs: options.timeoutMs,
     pollIntervalMs: options.pollIntervalMs,
@@ -150,6 +151,7 @@ export async function openAutodlProvider(options: AutodlProviderOptions): Promis
 
   const shellContext: ConsoleActionContext = {
     channel: session.channel,
+    consoleUrl: options.consoleUrl,
     logDir: options.logDir,
     timeoutMs: options.timeoutMs,
     pollIntervalMs: options.pollIntervalMs,
@@ -175,6 +177,8 @@ export async function openAutodlProvider(options: AutodlProviderOptions): Promis
 /** 装配 AutoDL provider 所需的边界。全部可替换，测试用假通道即可。 */
 export interface AutodlProviderInput {
   readonly channel: ConsoleChannel
+  /** 控制台实例列表页地址。操作容器实例Pro 时必须传 Pro 的列表页。 */
+  readonly consoleUrl?: string
   readonly logDir: string
   readonly timeoutMs: number
   readonly pollIntervalMs: number
@@ -192,6 +196,7 @@ export interface AutodlProviderInput {
 export function createAutodlProvider(input: AutodlProviderInput): Provider {
   const actionContext: ConsoleActionContext = {
     channel: input.channel,
+    ...(input.consoleUrl === undefined ? {} : { consoleUrl: input.consoleUrl }),
     logDir: input.logDir,
     timeoutMs: input.timeoutMs,
     pollIntervalMs: input.pollIntervalMs,
@@ -298,4 +303,3 @@ function assertAbsolutePath(value: string, label: string): void {
     throw new ConfigError(`${label} 必须是绝对路径，当前值：${value}。`)
   }
 }
-

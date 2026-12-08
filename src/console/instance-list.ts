@@ -143,6 +143,40 @@ const MINUTES_PER_DAY = 24 * 60
 const MINUTES_PER_HOUR = 60
 
 /**
+ * 倒计时的「月」按 30 天换算。
+ *
+ * 实测样本取自容器实例Pro 的已关机实例（2026-12-07）：「1月29天23小时后释放」。
+ * 平台对 Pro 实例的释放规则是「连续关机 60 天」，1 月 + 29 天 23 小时 ≈ 59 天 23 小时，
+ * 与 30 天/月吻合。这边界不是精确日历月，只是把平台的展示口径还原成天数。
+ */
+const DAYS_PER_COUNTDOWN_MONTH = 30
+
+/**
+ * 页内片段：从第 0 列取出「实例 ID、实例名」这两项文本。
+ *
+ * 两个列表页的第 0 列 div 数量不同，不能按序号取：
+ * - 容器实例：`[.region, 空占位, 实例 ID, 实例名]`
+ * - 容器实例Pro：`[.region-name, 实例 ID, 实例名]`
+ *
+ * 规则：去掉地区 div 与空 div 之后，第一个是实例 ID，第二个是实例名。
+ * 无名实例的第二项不存在，由调用方读成空串。
+ *
+ * 选择器由调用方传入，不在片段里另写一份。
+ */
+export function buildIdentityTextsExpression(input: {
+  readonly cellTextDivs: string
+  readonly region: string
+}): string {
+  return `  const identityTextsOf = (cell) => {
+    if (cell === null) return []
+    return [...cell.querySelectorAll(${JSON.stringify(input.cellTextDivs)})]
+      .filter((div) => div.matches(${JSON.stringify(input.region)}) === false)
+      .map((div) => (div.innerText === null || div.innerText === undefined ? '' : div.innerText.replace(/\\s+/g, ' ').trim()))
+      .filter((text) => text.length > 0)
+  }`
+}
+
+/**
  * 构造页内求值脚本。
  *
  * 只做取值与定位，不做业务判断。选择器全部来自 selectors.ts。
@@ -161,6 +195,7 @@ function buildReadInstanceRowsScript(): string {
     billingWarning: INSTANCE_BILLING_CELL.warningText,
     releaseText: INSTANCE_RELEASE_CELL.releaseText,
     timedShutdown: INSTANCE_RELEASE_CELL.timedShutdown,
+    region: INSTANCE_IDENTITY_CELL.regionText,
   }
   const columns = {
     identity: INSTANCE_LIST_COLUMN.identity,
@@ -169,14 +204,16 @@ function buildReadInstanceRowsScript(): string {
     disk: INSTANCE_LIST_COLUMN.disk,
     billing: INSTANCE_LIST_COLUMN.billing,
     release: INSTANCE_LIST_COLUMN.release,
-    instanceIdDivIndex: INSTANCE_IDENTITY_CELL.instanceIdDivIndex,
-    instanceNameDivIndex: INSTANCE_IDENTITY_CELL.instanceNameDivIndex,
   }
   return `(() => {
   const selectors = ${JSON.stringify(selectors)}
   const columns = ${JSON.stringify(columns)}
   const clean = (text) => (text === null || text === undefined ? '' : text.replace(/\\s+/g, ' ').trim())
   const textOf = (element) => (element === null || element === undefined ? '' : clean(element.innerText))
+${buildIdentityTextsExpression({
+  cellTextDivs: INSTANCE_CELL_TEXT_DIVS,
+  region: INSTANCE_IDENTITY_CELL.regionText,
+})}
   const statusOf = (cell) => {
     if (cell === null) return { text: '', progress: null }
     const plain = cell.querySelector(selectors.statusText)
@@ -194,7 +231,7 @@ function buildReadInstanceRowsScript(): string {
       const cell = cellAt(column)
       return cell === null ? [] : [...cell.querySelectorAll(selectors.cellTextDivs)]
     }
-    const identityDivs = textDivsOf(columns.identity)
+    const identityTexts = identityTextsOf(cellAt(columns.identity))
     const specDivs = textDivsOf(columns.gpuSpec)
     const diskDivs = textDivsOf(columns.disk)
     const statusCell = cellAt(columns.status)
@@ -206,8 +243,8 @@ function buildReadInstanceRowsScript(): string {
     return {
       rowIndex,
       cellTexts,
-      instanceId: textOf(identityDivs[columns.instanceIdDivIndex]),
-      instanceName: textOf(identityDivs[columns.instanceNameDivIndex]),
+      instanceId: identityTexts[0] === undefined ? '' : identityTexts[0],
+      instanceName: identityTexts[1] === undefined ? '' : identityTexts[1],
       statusText: statusOf(statusCell).text,
       statusProgressText: statusOf(statusCell).progress,
       gpuSpecText: textOf(specDivs[0]),
@@ -373,14 +410,16 @@ function parseReleaseCountdown(
     return null
   }
   const durationText = trimmed.slice(0, trimmed.lastIndexOf(RELEASE_COUNTDOWN_SUFFIX)).trim()
-  const match = /^(?:(\d+)\s*天)?(?:(\d+)\s*小时)?(?:(\d+)\s*分)?$/.exec(durationText)
-  const days = match === null ? undefined : match[1]
-  const hours = match === null ? undefined : match[2]
-  const minutes = match === null ? undefined : match[3]
-  if (days === undefined && hours === undefined && minutes === undefined) {
+  const match = /^(?:(\d+)\s*月)?(?:(\d+)\s*天)?(?:(\d+)\s*小时)?(?:(\d+)\s*分)?$/.exec(durationText)
+  const months = match === null ? undefined : match[1]
+  const days = match === null ? undefined : match[2]
+  const hours = match === null ? undefined : match[3]
+  const minutes = match === null ? undefined : match[4]
+  if (months === undefined && days === undefined && hours === undefined && minutes === undefined) {
     throw new ConsoleParseError(`无法解析释放倒计时：「${releaseText}」。`)
   }
   const totalMinutes =
+    Number(months ?? 0) * DAYS_PER_COUNTDOWN_MONTH * MINUTES_PER_DAY +
     Number(days ?? 0) * MINUTES_PER_DAY +
     Number(hours ?? 0) * MINUTES_PER_HOUR +
     Number(minutes ?? 0)
@@ -576,7 +615,7 @@ export function createInstanceListActions(context: ConsoleActionContext): Instan
   const clock = context.clock ?? systemClock
   return {
     async listInstances(options?: ListInstancesOptions): Promise<readonly ConsoleInstanceSnapshot[]> {
-      await context.channel.goto(CONSOLE_INSTANCE_LIST_URL)
+      await context.channel.goto(context.consoleUrl ?? CONSOLE_INSTANCE_LIST_URL)
       await context.channel.waitFor(INSTANCE_LIST.row, context.timeoutMs)
       if (options?.refresh === true) {
         await refreshInstanceList(context.channel, clock, REFRESH_SETTLE_MS)
@@ -618,21 +657,21 @@ function buildReadInstanceStatusScript(instanceId: string): string {
   const columns = {
     identity: INSTANCE_LIST_COLUMN.identity,
     status: INSTANCE_LIST_COLUMN.status,
-    instanceIdDivIndex: INSTANCE_IDENTITY_CELL.instanceIdDivIndex,
   }
   return `(() => {
   const selectors = ${JSON.stringify(selectors)}
   const columns = ${JSON.stringify(columns)}
   const clean = (text) => (text === null || text === undefined ? '' : text.replace(/\\s+/g, ' ').trim())
   const textOf = (element) => (element === null || element === undefined ? '' : clean(element.innerText))
+${buildIdentityTextsExpression({
+  cellTextDivs: INSTANCE_CELL_TEXT_DIVS,
+  region: INSTANCE_IDENTITY_CELL.regionText,
+})}
   const targetInstanceId = ${JSON.stringify(instanceId)}
   const rows = [...document.querySelectorAll(selectors.row)]
   for (const row of rows) {
     const cells = [...row.querySelectorAll(selectors.cell)]
-    const identityDivs = cells.length > columns.identity
-      ? [...cells[columns.identity].querySelectorAll(selectors.cellTextDivs)]
-      : []
-    const rowInstanceId = textOf(identityDivs[columns.instanceIdDivIndex])
+    const rowInstanceId = identityTextsOf(cells.length > columns.identity ? cells[columns.identity] : null)[0]
     if (rowInstanceId !== targetInstanceId) continue
     const statusCell = columns.status < cells.length ? cells[columns.status] : null
     if (statusCell === null) return { found: true, statusText: '', progressText: '' }

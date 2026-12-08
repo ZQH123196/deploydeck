@@ -3,6 +3,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { ConfigError } from '../errors.js'
+import { CONSOLE_INSTANCE_LIST_URL } from '../console/selectors.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -44,6 +45,31 @@ export function resolveProfilesDir(configDir: string): string {
 /** 项目清单目录。存放 projects。人写，机器只读。 */
 export function resolveProjectsDir(configDir: string): string {
   return join(configDir, 'projects')
+}
+
+/**
+ * 控制台实例列表页地址。
+ *
+ * 容器实例与容器实例Pro 是两个列表页：URL 不同、第 0 列 DOM 不同，列结构与操作按钮一致。
+ * 判据：缺省指向容器实例列表页；要操作容器实例Pro 时显式覆盖。
+ */
+export function resolveConsoleInstanceListUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const override = (env['DEPLOYDECK_CONSOLE_INSTANCE_LIST_URL'] ?? '').trim()
+  if (override.length === 0) {
+    return CONSOLE_INSTANCE_LIST_URL
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(override)
+  } catch {
+    throw new ConfigError(`DEPLOYDECK_CONSOLE_INSTANCE_LIST_URL 不是合法 URL：${override}。`)
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new ConfigError(
+      `DEPLOYDECK_CONSOLE_INSTANCE_LIST_URL 必须是 http 或 https 地址，当前协议：${parsed.protocol}。`,
+    )
+  }
+  return override
 }
 
 /**

@@ -42,13 +42,21 @@ export const INSTANCE_LIST_COLUMN = {
   actions: 9,
 } as const
 
-/** 第 0 列内部结构：地区、实例 ID、实例名三个 div，按出现顺序。 */
+/**
+ * 第 0 列内部结构：地区、实例 ID、实例名。
+ *
+ * 两个列表页的 div 数量不同，所以不按序号取，按结构筛：去掉地区 div 与空 div 之后，
+ * 第一个非空 div 是实例 ID，第二个是实例名。
+ *
+ * 实测（2026-12-07）：
+ * - 容器实例：`[.region, 空占位, 实例ID, 实例名]`
+ * - 容器实例Pro：`[.region-name, 实例ID, 实例名]`
+ *
+ * 按序号取的旧写法在 Pro 上整体错一格，实例 ID 读成空串。
+ */
 export const INSTANCE_IDENTITY_CELL = {
-  regionText: '.region',
-  /** 实例 ID 所在 div 的序号，0 基，按 `.cell` 内直接子 div 计数。 */
-  instanceIdDivIndex: 2,
-  /** 实例名所在 div 的序号，0 基。 */
-  instanceNameDivIndex: 3,
+  /** 地区 div。两个页面的类名不同，用逗号选择器一次覆盖。 */
+  regionText: '.region, .region-name',
   /** 无名实例的行内按钮文字。点它进入改名编辑态。 */
   renameButtonText: '设置名称',
   /**
