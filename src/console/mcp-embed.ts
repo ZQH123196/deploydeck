@@ -27,8 +27,12 @@ import { buildMcpCallRecord, toJsonLine } from './mcp-call-log.js'
  * 本文件不改它、也不 fork 上游，改为「包一层」：
  *
  * 1. 建完之后从它身上取到 `tools/list` 与 `tools/call` 这两个处理器，原样保存。
- * 2. 新建一个外层 `Server`，注册自己的处理器：先记录，再转调保存下来的那份。
+ * 2. 新建一个外层 `Server`，注册自己的处理器：`tools/call` 先记录再转调，
+ *    `tools/list` 只转调不记录。
  * 3. 对外只交出外层 `Server`。参数校验、错误文案、动态工具清单仍由内层决定。
+ *
+ * 判据：只记 `tools/call`。`tools/list` 是能力查询，不产生动作；客户端可能反复拉取，
+ * 记下来只会把动作记录冲淡。需要知道 agent 做过什么，看的是 call 那一行。
  *
  * 对 SDK 内部结构的这次读取集中在本文件一处。读不到即抛错，不兜底。
 
