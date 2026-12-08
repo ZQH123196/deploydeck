@@ -678,7 +678,7 @@ async function runOnce(
       exitCodeOf: () => 0,
       summaryOf: (value) => ({ remaining: value }),
     })
-    if (remaining <= 0) {
+    if (remaining !== null && remaining <= 0) {
       throw new CloneQuotaExhaustedError(remaining)
     }
 

@@ -5,6 +5,7 @@ import {
   CloneSourceUnavailableError,
   CloneTargetUnavailableError,
   CloneTimeoutError,
+  ConfigError,
   ConsoleParseError,
   DeploydeckError,
   HumanRequiredError,
@@ -18,6 +19,7 @@ import { pollUntil } from '../util/poll.js'
 import { jsString } from './dom.js'
 import { buildVerifiedSelectorExpression } from './locate.js'
 import { resolveGpuModelPageName, stripGpuAvailability } from './gpu-models.js'
+import { resolveProCloneGpuLabel } from './gpu-models.js'
 import type { CloneOutcome, ClonePort, CloneRequest, ConsoleRuntimeContext } from './ports.js'
 import { buildLocateButtonScript, buildLocateRowScript, parseLocatedSelector } from './power.js'
 import { buildLocateVisibleMenuItemScript, parseVisibleMenuItemProbe } from './release.js'
@@ -783,6 +785,76 @@ function requireSelector(selector: string | null, description: string): string {
     throw new ConsoleParseError(`${description}在页面上无法转成可点击选择器，控制台结构可能已改版。`)
   }
   return selector
+}
+
+/**
+ * 这个列表页是不是容器实例Pro。
+ *
+ * 两个列表页的克隆入口不是同一个形态：
+ * - 容器实例：`.el-dialog` 对话框 + 「继续」跳到选主机页。
+ * - 容器实例Pro：列表下方一块 `el-overlay` 内联面板，没有配额、没有实例名、没有数据盘。
+ *
+ * 判据只看路径，不看页面内容：内容要等页面加载完才读得到，而调用方在打开页面之前
+ * 就需要知道该走哪条路。
+ */
+export function isProInstanceListPath(consoleUrl: string): boolean {
+  let parsed: URL
+  try {
+    parsed = new URL(consoleUrl)
+  } catch {
+    throw new ConfigError(`控制台列表页地址不是合法 URL：${consoleUrl}。`)
+  }
+  return parsed.pathname.replace(/\/+$/, '') === '/console/instance/pro/list'
+}
+
+/** 容器实例Pro 克隆面板的一次读数。 */
+export interface ProClonePanelSnapshot {
+  /** 型号单选项。`label` 是页面原文，含「(空闲/总数)」。 */
+  readonly models: readonly {
+    readonly label: string
+    readonly checked: boolean
+    readonly disabled: boolean
+    readonly selector: string | null
+  }[]
+  readonly confirmSelector: string | null
+}
+
+/** 页内读取：容器实例Pro 的克隆面板。只读，不改页面。 */
+export function buildReadProClonePanelScript(): string {
+  return `(() => {
+  const clean = (text) => (text || '').replace(/\\s+/g, ' ').trim()
+${buildVerifiedSelectorExpression()}
+  const isVisible = (element) => {
+    const style = getComputedStyle(element)
+    if (style.display === 'none' || style.visibility === 'hidden') return false
+    return element.getAttribute('aria-hidden') !== 'true'
+  }
+  const panels = [...document.querySelectorAll('.el-overlay')].filter((overlay) => {
+    if (!isVisible(overlay)) return false
+    const text = clean(overlay.innerText)
+    return text.includes('克隆实例') && text.includes('源实例')
+  })
+  if (panels.length === 0) return { kind: 'no-panel' }
+  if (panels.length > 1) return { kind: 'ambiguous', count: panels.length }
+  const panel = panels[0]
+  const models = []
+  for (const radio of panel.querySelectorAll('.el-radio')) {
+    const label = clean(radio.innerText)
+    if (label.length === 0) continue
+    models.push({
+      label,
+      checked: radio.classList.contains('is-checked'),
+      disabled: radio.classList.contains('is-disabled'),
+      selector: toVerifiedSelector(radio),
+    })
+  }
+  const confirm = [...panel.querySelectorAll('button')].find((button) => clean(button.innerText) === '确定')
+  return {
+    kind: 'panel',
+    models,
+    confirmSelector: confirm === undefined ? null : toVerifiedSelector(confirm),
+  }
+})()`
 }
 
 /** 错误转统一形态：分类只读 code 字段，这里只保证拿到一个 `DeploydeckError`。 */
@@ -1697,7 +1769,139 @@ export function createCloneActions(context: ConsoleRuntimeContext): ClonePort {
     logger.info('clone.renamed', { instanceId, name, previousName: current.name })
   }
 
-  async function readCloneQuota(sourceInstanceId: string): Promise<number> {
+  /** 本会话是否在操作容器实例Pro 的列表页。 */
+  function onProListPage(): boolean {
+    return isProInstanceListPath(context.consoleUrl ?? CONSOLE_INSTANCE_LIST_URL)
+  }
+
+  /**
+   * 读源实例并判它能不能当克隆源。
+   *
+   * 列表不自动刷新，所以状态判定前显式刷新一次，避免拿旧状态去克隆。
+   * 新实例靠「点击前不存在的 ID」识别，这份集合必须在这里取：
+   * 打开克隆入口之后再回列表会丢掉已选的型号与主机。
+   */
+  async function readCloneSource(
+    sourceInstanceId: string,
+  ): Promise<{ readonly source: ConsoleInstanceSnapshot; readonly beforeIds: ReadonlySet<string> }> {
+    const before = await context.instances.listInstances({ refresh: true })
+    const source = before.find((instance) => instance.instanceId === sourceInstanceId)
+    if (source === undefined) {
+      throw new InstanceNotFoundError(sourceInstanceId)
+    }
+    if (source.status !== 'stopped') {
+      throw new CloneSourceUnavailableError(
+        `源实例 ${sourceInstanceId} 当前状态为「${source.statusRaw}」，克隆前必须先关机。`,
+      )
+    }
+    const beforeIds: ReadonlySet<string> = new Set(before.map((instance) => instance.instanceId))
+    return { source, beforeIds }
+  }
+
+  /** 打开 Pro 的克隆面板：定位源实例所在行 → 「更多」→「克隆实例新」。 */
+  async function openProClonePanel(sourceInstanceId: string): Promise<ProClonePanelSnapshot> {
+    await channel.goto(context.consoleUrl ?? CONSOLE_INSTANCE_LIST_URL)
+    await closeVisibleDialog('打开克隆面板前清理残留弹层')
+    const rowSelector = await locateInstanceRow(sourceInstanceId)
+    const menuItemSelector = await locateCloneMenuItem(rowSelector)
+    await channel.click(menuItemSelector)
+
+    const startedAt = clock.now()
+    const outcome = await pollUntil<ProClonePanelSnapshot>({
+      description: '等待容器实例Pro 克隆面板出现',
+      timeoutMs: context.timeoutMs,
+      ...pollOptions(),
+      probe: async () => {
+        const panel = await readProClonePanel()
+        // 面板骨架先出现、型号后渲染。没有型号就没有可点的东西，算没就绪。
+        if (panel === undefined || panel.models.length === 0) {
+          return undefined
+        }
+        return panel
+      },
+    })
+    if (outcome.status === 'timeout') {
+      throw new ConsoleParseError(
+        `「${DROPDOWN_ITEM_TEXT.clone}」面板在 ${String(elapsedSeconds(startedAt))} 秒内没有出现。`,
+      )
+    }
+    return outcome.value
+  }
+
+  /** 读一次克隆面板。面板未出现返回 undefined，出现多块即报错。 */
+  async function readProClonePanel(): Promise<ProClonePanelSnapshot | undefined> {
+    const raw = await channel.evaluate<unknown>(buildReadProClonePanelScript())
+    if (typeof raw !== 'object' || raw === null) {
+      throw new ConsoleParseError('读取容器实例Pro 克隆面板失败：页内求值没有返回对象。')
+    }
+    const probe = raw as { readonly kind?: unknown; readonly count?: unknown }
+    if (probe.kind === 'no-panel') {
+      return undefined
+    }
+    if (probe.kind === 'ambiguous') {
+      throw new ConsoleParseError(
+        `页面同时有 ${String(probe.count)} 块可见的克隆面板，无法判定操作哪一块。`,
+      )
+    }
+    if (probe.kind !== 'panel') {
+      throw new ConsoleParseError(`读取容器实例Pro 克隆面板失败：未知读数 ${JSON.stringify(raw)}。`)
+    }
+    return raw as ProClonePanelSnapshot
+  }
+
+  /**
+   * 容器实例Pro 的克隆：选 GPU 型号 → 点「确定」→ 等新实例 → 改名。
+   *
+   * 与容器实例的四处差异，全部来自平台页面的既有形态，不是本文件的取舍：
+   * 1. 没有配额行，`readCloneQuota` 返回 `null`。
+   * 2. 没有实例名输入框，名字由克隆后按「设置名称」写入。
+   * 3. 没有选主机页，型号即主机：`gpuPreference` 按顺序找第一个可选项。
+   * 4. 没有数据盘与稀疏优化，`cloneDataDisk` 在 Pro 上不适用。
+   */
+  async function cloneOnPro(request: CloneRequest): Promise<CloneOutcome> {
+    logger.info('clone.pro.start', {
+      sourceInstanceId: request.sourceInstanceId,
+      gpuPreference: [...request.gpuPreference],
+    })
+    const { source, beforeIds } = await readCloneSource(request.sourceInstanceId)
+    logger.info('clone.pro.precheck', { sourceInstanceId: source.instanceId, status: source.status })
+    if (request.cloneDataDisk) {
+      // Pro 没有数据盘。Profile 的默认值是 true，这里不因此失败，但必须留下痕迹。
+      logger.info('clone.pro.cloneDataDisk.ignored', { reason: '容器实例Pro 没有数据盘' })
+    }
+
+    await screenshot(SCREENSHOT.listBeforeOpen)
+    const panel = await openProClonePanel(request.sourceInstanceId)
+    await screenshot(SCREENSHOT.dialogOpened)
+
+    const wanted = request.gpuPreference.map(resolveProCloneGpuLabel)
+    const available = panel.models.map((model) => stripGpuAvailability(model.label))
+    const chosen = panel.models.find(
+      (model) => !model.disabled && wanted.includes(stripGpuAvailability(model.label)),
+    )
+    if (chosen === undefined) {
+      throw new CloneTargetUnavailableError(
+        `容器实例Pro 的克隆面板没有可选的目标型号：期望 ${wanted.join('、')}；` +
+          `页面可选 ${available.join('、')}。`,
+      )
+    }
+    await channel.click(requireSelector(chosen.selector, `型号「${chosen.label}」的单选项`))
+    await screenshot(SCREENSHOT.dialogOptions)
+    logger.info('clone.pro.model', { label: stripGpuAvailability(chosen.label) })
+
+    await channel.click(requireSelector(panel.confirmSelector, '克隆面板的「确定」按钮'))
+    const created = await waitForCreatedInstance(beforeIds)
+    await renameCreatedInstance(created.instanceId, request.instanceName)
+    logger.info('clone.pro.done', { instanceId: created.instanceId })
+    return { instanceId: created.instanceId, sourceInstanceId: request.sourceInstanceId }
+  }
+
+  async function readCloneQuota(sourceInstanceId: string): Promise<number | null> {
+    if (onProListPage()) {
+      // 容器实例Pro 的克隆面板没有配额这一项。null 表示平台不限额。
+      logger.info('clone.quota.not-applicable', { sourceInstanceId, reason: '容器实例Pro 不限额' })
+      return null
+    }
     logger.info('clone.quota.start', { sourceInstanceId })
     const dialog = await openCloneDialog(sourceInstanceId)
     await screenshot(SCREENSHOT.quotaOpen)
@@ -1719,21 +1923,12 @@ export function createCloneActions(context: ConsoleRuntimeContext): ClonePort {
       cloneDataDisk: request.cloneDataDisk,
     })
 
+    if (onProListPage()) {
+      return await cloneOnPro(request)
+    }
+
     // 1. 前置校验：源实例存在且已关机。任一不满足即失败，不打开对话框。
-    // 列表不自动刷新，所以状态判定前显式刷新一次，避免拿旧状态去克隆。
-    const before = await context.instances.listInstances({ refresh: true })
-    const source = before.find((instance) => instance.instanceId === request.sourceInstanceId)
-    if (source === undefined) {
-      throw new InstanceNotFoundError(request.sourceInstanceId)
-    }
-    if (source.status !== 'stopped') {
-      throw new CloneSourceUnavailableError(
-        `源实例 ${request.sourceInstanceId} 当前状态为「${source.statusRaw}」，克隆前必须先关机。`,
-      )
-    }
-    // 新实例靠「点击前不存在的 ID」识别。这份集合必须在本步取：打开选主机页后
-    // 再回列表会丢掉已选的型号与主机。
-    const beforeIds: ReadonlySet<string> = new Set(before.map((instance) => instance.instanceId))
+    const { source, beforeIds } = await readCloneSource(request.sourceInstanceId)
     logger.info('clone.precheck', { sourceInstanceId: source.instanceId, status: source.status })
 
     // 2. 打开对话框，显式设置数据盘与稀疏优化。

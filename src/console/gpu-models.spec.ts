@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { GPU_SPEC_ID_TO_PAGE_MODEL, resolveGpuModelPageName, stripGpuAvailability } from './gpu-models.js'
+import {
+  GPU_SPEC_ID_TO_PAGE_MODEL,
+  resolveGpuModelPageName,
+  resolveProCloneGpuLabel,
+  stripGpuAvailability,
+} from './gpu-models.js'
 
 describe('GPU 型号映射', () => {
   it('把 Profile 的规格 id 映射成选主机页的型号名', () => {
@@ -30,5 +35,19 @@ describe('GPU 型号映射', () => {
     expect(stripGpuAvailability('vGPU-32GB (128/2510)')).toBe('vGPU-32GB')
     expect(stripGpuAvailability('PRO 6000 Max-Q (0/8)')).toBe('PRO 6000 Max-Q')
     expect(stripGpuAvailability('全部')).toBe('全部')
+  })
+})
+
+describe('resolveProCloneGpuLabel：创建实例Pro 页的型号文字', () => {
+  it('四个规格 id 映射到 Pro 页的单选文字', () => {
+    expect(resolveProCloneGpuLabel('pro6000-p')).toBe('PRO6000-96G')
+    expect(resolveProCloneGpuLabel('5090-p')).toBe('5090-32G')
+    expect(resolveProCloneGpuLabel('v-32g-p')).toBe('4080(S)-32G')
+    expect(resolveProCloneGpuLabel('4090D')).toBe('4090D-24G')
+  })
+
+  it('表外的取值原样返回，交给页面匹配裁决', () => {
+    expect(resolveProCloneGpuLabel('PRO6000-96G')).toBe('PRO6000-96G')
+    expect(resolveProCloneGpuLabel('  v-48g  ')).toBe('v-48g')
   })
 })

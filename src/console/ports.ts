@@ -143,8 +143,11 @@ export interface ClonePort {
    *
    * 次数显示在「克隆实例」对话框里，所以必须先给一台源实例。
    * 为 0 时调用方不得尝试克隆。
+   *
+   * 容器实例Pro 的克隆面板没有配额这一项（2026-12-08 实测），此时返回 `null`。
+   * `null` 表示平台不限额，不是「次数未知」：调用方照常克隆，不拿它做任何判断。
    */
-  readCloneQuota(sourceInstanceId: string): Promise<number>
+  readCloneQuota(sourceInstanceId: string): Promise<number | null>
   /** 克隆并等待完成。超时抛 CloneTimeoutError。 */
   clone(request: CloneRequest): Promise<CloneOutcome>
 }

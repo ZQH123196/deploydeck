@@ -53,3 +53,32 @@ export function resolveGpuModelPageName(preference: string): string {
   const trimmed = preference.trim()
   return GPU_SPEC_ID_TO_PAGE_MODEL[trimmed] ?? trimmed
 }
+
+/**
+ * 算力规格 id 到「创建实例Pro」页 GPU 型号单选按钮文字的映射。
+ *
+ * 同一个规格在三个页面上有三种写法：
+ *
+ * ```text
+ * 规格 id     创建实例Pro 单选   选主机页（容器实例）   容器实例列表
+ * pro6000-p   PRO6000-96G       RTX PRO 6000          RTX PRO 6000
+ * 5090-p      5090-32G          RTX 5090              RTX 5090
+ * v-32g-p     4080(S)-32G       vGPU-32GB             vGPU-32GB
+ * 4090D       4090D-24G          RTX 4090D             RTX 4090D
+ * ```
+ *
+ * 只收 Pro 页实测存在的四档（2026-12-08）。Pro 页没有 4090-48G 与 H800，
+ * 所以表外取值一律不猜，按原样返回交给页面匹配裁决；匹配失败时把页面可选型号报出来。
+ */
+export const GPU_SPEC_ID_TO_PRO_CLONE_LABEL: Readonly<Record<string, string>> = {
+  'pro6000-p': 'PRO6000-96G',
+  '5090-p': '5090-32G',
+  'v-32g-p': '4080(S)-32G',
+  '4090D': '4090D-24G',
+}
+
+/** 把 Profile 的优先级项解析成「创建实例Pro」页的 GPU 型号文字。 */
+export function resolveProCloneGpuLabel(preference: string): string {
+  const trimmed = preference.trim()
+  return GPU_SPEC_ID_TO_PRO_CLONE_LABEL[trimmed] ?? trimmed
+}

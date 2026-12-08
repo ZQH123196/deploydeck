@@ -22,6 +22,7 @@ import {
   buildRenameBlurScript,
   createCloneActions,
   hostPageSnapshotSignature,
+  isProInstanceListPath,
   hostRowMatchesGpuModel,
   parseCloneDialogProbe,
   parseCloneHostPageSnapshot,
@@ -1304,5 +1305,24 @@ describe('动作模块的运行日志出口', () => {
     expect(events).toContain('clone.quota.read')
     const stepLog = await readStepLog(fixture.logDir)
     expect(stepLog).toContain('clone.quota.read')
+  })
+})
+
+describe('isProInstanceListPath：抓取的是哪一个列表页', () => {
+  it('Pro 列表页判定为真', () => {
+    expect(isProInstanceListPath('https://www.autodl.com/console/instance/pro/list')).toBe(true)
+    expect(isProInstanceListPath('https://www.autodl.com/console/instance/pro/list/')).toBe(true)
+    expect(isProInstanceListPath('https://www.autodl.com/console/instance/pro/list?_random_=1')).toBe(
+      true,
+    )
+  })
+
+  it('容器实例列表页判定为假', () => {
+    expect(isProInstanceListPath('https://www.autodl.com/console/instance/list')).toBe(false)
+    expect(isProInstanceListPath('https://www.autodl.com/console/instance/list?tab=pro')).toBe(false)
+  })
+
+  it('不是合法 URL 时抛 ConfigError，不猜成某一页', () => {
+    expect(() => isProInstanceListPath('not-a-url')).toThrow('不是合法 URL')
   })
 })
