@@ -101,11 +101,12 @@ export async function resolveScopes(
   const profileById = new Map(loadedProfiles.profiles.map((profile) => [profile.id, profile]))
 
   const stores = createCommandStores(context)
-  const plans = await stores.planStore.listAll()
+  // 只算仍有授权的计划：过期计划绑的实例不该由闲置判据再管。
+  const plans = await stores.planStore.listActive(new Date(context.deps.clock.now()))
 
   const byInstance = new Map<string, Set<Project>>()
   for (const plan of plans) {
-    if (plan.state !== 'active' || plan.instanceId === null) continue
+    if (plan.instanceId === null) continue
     const profile = profileById.get(plan.profileId)
     if (profile === undefined) continue
     const project = projectById.get(profile.project)
