@@ -43,10 +43,6 @@ describe('常驻服务', () => {
       cwd: process.cwd(),
       stdout: { write: (text) => { stdout += text } },
       stderr: { write: (text) => { stderr += text } },
-      startDaemon: async () => {
-        throw new Error('服务已就绪，不该拉起')
-      },
-      connectTimeoutMs: 2_000,
     })
 
     expect(code).toBe(3)
@@ -77,10 +73,6 @@ describe('常驻服务', () => {
       cwd: process.cwd(),
       stdout: { write: () => undefined },
       stderr: { write: () => undefined },
-      startDaemon: async () => {
-        throw new Error('服务已就绪，不该拉起')
-      },
-      connectTimeoutMs: 2_000,
     })
 
     const codes = await Promise.all([runOne('a'), runOne('b'), runOne('c')])

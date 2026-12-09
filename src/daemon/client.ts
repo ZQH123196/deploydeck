@@ -1,16 +1,15 @@
 import { connect, type Socket } from 'node:net'
 import { DaemonUnavailableError } from '../errors.js'
-import { DAEMON_CONNECT_TIMEOUT_MS } from './constants.js'
 import { decodeServerFrames, encodeFrame, type CommandRequest } from './protocol.js'
 import { waitUntilSocketReady } from './socket.js'
 
 /**
- * 常驻服务客户端（ADR-0048）。
+ * 常驻服务客户端（ADR-0050）。
  *
  * 判据：
  * - CLI 不自己执行命令，把 argv 交给服务，边收边打印，退出码透传。
- * - 服务不在就拉起；拉不起来抛 `DaemonUnavailableError`（退出码 2），
- *   不退化成本地执行 —— 本地执行会重新出现两个进程抢同一个浏览器页面。
+ * - 服务不在就报错（退出码 2），不拉起、不退化成本地执行。
+ *   进程生命周期归 pm2；deploydeck 自己 spawn 会让 pm2 的视图与实际脱节。
  * - 退出码没收到就断线，一律按失败处理，不当成 0。
  */
 
@@ -22,11 +21,8 @@ export interface RunViaDaemonOptions extends CommandRequest {
   readonly socketPath: string
   readonly stdout: OutputSink
   readonly stderr: OutputSink
-  /** 服务没起时拉起它。由调用方注入，测试不真起进程。 */
-  readonly startDaemon: () => Promise<void>
   /** 请求 id。缺省用随机值；测试可固定。 */
   readonly requestId?: string
-  readonly connectTimeoutMs?: number
 }
 
 export async function runViaDaemon(options: RunViaDaemonOptions): Promise<number> {
@@ -36,15 +32,11 @@ export async function runViaDaemon(options: RunViaDaemonOptions): Promise<number
 }
 
 async function connectToDaemon(options: RunViaDaemonOptions): Promise<Socket> {
-  const timeoutMs = options.connectTimeoutMs ?? DAEMON_CONNECT_TIMEOUT_MS
-  // 先试着连；连不上才拉起，拉起后再等一次。
-  const first = await waitUntilSocketReady(options.socketPath, { timeoutMs: 0 })
-  if (!first) {
-    await options.startDaemon()
-    const started = await waitUntilSocketReady(options.socketPath, { timeoutMs })
-    if (!started) {
-      throw new DaemonUnavailableError(`服务在 ${String(timeoutMs)}ms 内没有就绪：${options.socketPath}`)
-    }
+  const ready = await waitUntilSocketReady(options.socketPath, { timeoutMs: 0 })
+  if (!ready) {
+    throw new DaemonUnavailableError(
+      `常驻服务未运行：${options.socketPath}。先执行 pm2 start deploydeck-daemon。`,
+    )
   }
   return await openSocket(options.socketPath)
 }

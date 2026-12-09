@@ -10,7 +10,7 @@ import { DaemonUnavailableError } from '../errors.js'
  *
  * 判据（ADR-0048）：
  * - 一个进程长期持有状态目录与控制台会话，CLI 只是客户端。
- * - 命令**串行**执行。同一时刻只跑一条：浏览器只有一个页面，并发就是互相踩。
+ * - 命令**并发**执行。每条命令独占一个控制台标签页，互不共用页面。
  * - 输出与退出码逐帧转发给发起命令的客户端，客户端按原样打印。
  *
  * 本模块只负责进程形态与串行调度，不实现任何命令语义：
@@ -41,7 +41,7 @@ export interface DaemonHandle {
 
 export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHandle> {
   await mkdir(dirname(options.socketPath), { recursive: true })
-  // 先问一句：已经有服务在监听就拒绝起第二份（ADR-0048 决策 4）。
+  // 先问一句：已经有服务在监听就拒绝起第二份（ADR-0048 决策 3）。
   if (await isSocketConnectable(options.socketPath)) {
     throw new DaemonUnavailableError(
       `已有 deploydeck 服务在监听 ${options.socketPath}。同时只能运行一个服务。`,

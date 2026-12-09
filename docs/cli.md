@@ -51,9 +51,7 @@ deploydeck status --json
 
 | 命令 | 作用 |
 |---|---|
-| `daemon start` | 启动常驻服务；已在运行则不再起第二份 |
-| `daemon status` | 查看常驻服务是否运行、pid 与 socket 落点 |
-| `daemon stop` | 停止常驻服务 |
+| `daemon status` | 查看常驻服务是否运行、pid、socket 与加载的构建 |
 | `profile list` | 列出配置目录里的全部部署配置 |
 | `plan create` | 创建一份计划（授权窗口） |
 | `plan show [planId]` | 列出全部生效计划，或显示单份 |
@@ -698,21 +696,21 @@ deploydeck addresses <instanceId> [--json]
 ### 2.16 `daemon`
 
 常驻服务的运维面。deploydeck 是一个常驻进程：它持有状态目录，是控制台的唯一入口；
-CLI 只是它的客户端（ADR-0048）。
+CLI 只是它的客户端（ADR-0048）。进程生命周期由 pm2 管理（ADR-0050）。
 
 | 子命令 | 作用 |
 |---|---|
-| `daemon start` | 启动服务并等 socket 就绪。已有服务在监听时不再起第二份 |
-| `daemon status` | 输出是否运行、pid、socket 与 pid 落点。`--json` 给四个字段 |
-| `daemon stop` | 按 pid 发 `SIGTERM`，等到 socket 消失才算停 |
+| `daemon status` | 输出是否运行、pid、socket、pid 落点与所加载构建的时间。`--json` 给五个字段 |
 
 判据：
 
-1. 同时只能有一个服务。第二份启动请求直接失败（退出码 2），不接管 socket。
-2. 命令在同一个服务进程里执行，可以并行。每条命令用自己的控制台标签页，互不干扰。
-3. 服务把输出与退出码逐帧回传，重定向与管道行为与本地执行一致。
-4. 连不上服务且拉起失败时抛 `DAEMON_UNAVAILABLE`（退出码 2），不退化成让 CLI 自己执行。
-5. `DEPLOYDECK_NO_DAEMON=1` 只用于排障；服务在跑时置它会被拒绝。
+1. 启停不归 deploydeck。用 `pm2 start|stop|restart deploydeck-daemon`。
+2. 同时只能有一个服务。第二个进程会被拒绝（退出码 2），不接管 socket。
+3. 命令在同一个服务进程里执行，可以并行。每条命令用自己的控制台标签页，互不干扰。
+4. 服务把输出与退出码逐帧回传，重定向与管道行为与本地执行一致。
+5. 连不上服务时抛 `DAEMON_UNAVAILABLE`（退出码 2），不拉起，不退化成让 CLI 自己执行。
+6. `DEPLOYDECK_NO_DAEMON=1` 只用于排障；服务在跑时置它会被拒绝。
+7. 服务加载的构建比磁盘上的旧时，命令失败（退出码 2）。先 `pm2 restart deploydeck-daemon`。
 
 ## 3. 例行操作
 

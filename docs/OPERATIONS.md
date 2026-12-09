@@ -124,8 +124,8 @@ deploydeck idle-guard            # 常驻，缺省每 5 分钟一轮
 巡检间隔是 5 分钟，所以实际停机时刻会晚于「刚好 15 分钟」，最晚约 20 分钟。
 要更准就把 `--interval-minutes` 调小，代价是更频繁地读控制台与实例。
 
-改动 CLI 之后必须重启常驻服务，否则跑的还是旧代码：`deploydeck daemon stop`，
-下一次命令会自动拉起新进程。
+改动 CLI 之后必须重启常驻服务：`pm2 restart deploydeck-daemon`。
+不重启的话命令会因构建过期而失败，不会静默跑旧代码。
 
 ### 2.3 部署配置 `profiles/<id>.jsonc`
 
@@ -293,16 +293,23 @@ alias deploydeck='node /path/to/deploydeck/dist/cli/main.js'
 
 ## 3.1 常驻服务
 
-deploydeck 是常驻进程：第一次执行任意命令时它会自动拉起，之后命令都交给它执行。多条命令可以同时进行，各自独占一个控制台标签页。
-不需要手动管理，但要会看它：
+deploydeck 的常驻进程由 pm2 托管，不再自己拉起。多条命令可以同时进行，各自独占一个控制台标签页。
+启停都用 pm2：
 
 ```bash
-deploydeck daemon status    # 是否运行、pid、socket 落点
-deploydeck daemon stop      # 停止（必要时重启）
+pm2 start ecosystem.config.cjs    # 第一次：起 daemon、guard、idle-guard
+pm2 restart deploydeck-daemon     # 重新 build 之后必须重启 daemon
+pm2 stop deploydeck-daemon
+deploydeck daemon status          # 是否运行、pid、socket、加载的构建
 ```
 
-判据：同时只能有一个服务。第二个进程会被拒绝，不会接管 socket。
-细节见 [CLI 命令面](cli.md) 第 2.16 节与 [ADR-0048](../docs/adr/0048-deploydeck-daemon-server.md)。
+判据：
+
+1. 同时只能有一个服务。第二个进程会被拒绝，不会接管 socket。
+2. 重新 build 之后不重启 daemon，命令会因构建过期而失败。
+3. `guard` 与 `idle-guard` 是客户端，连不上 daemon 就退出，pm2 按 `restart_delay` 重试。
+
+细节见 [CLI 命令面](cli.md) 第 2.16 节与 [ADR-0050](../docs/adr/0050-deploydeck-managed-by-pm2.md)。
 
 ## 4. 首次使用
 

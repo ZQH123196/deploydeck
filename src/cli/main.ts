@@ -44,7 +44,6 @@ import { acquireCliLock, isProcessAlive, type CliLockHandle } from '../state/cli
 import {
   isDaemonControlCommand,
   runDaemonCommand,
-  spawnDaemonProcess,
 } from './commands/daemon.js'
 import { runViaDaemon } from '../daemon/client.js'
 import { daemonSocketPath } from '../daemon/paths.js'
@@ -478,16 +477,17 @@ export function buildProgram(deps: CliDependencies): Command {
   return program
 }
 
-/** `daemon start|status|stop`：常驻服务的运维面（ADR-0048）。 */
+/** `daemon status`：常驻服务的运维面（ADR-0050）。启停归 pm2。 */
 function registerDaemonCommand(program: Command, deps: CliDependencies): void {
-  const daemonCommand = program.command('daemon').description('常驻服务的启停与状态')
-  for (const action of ['start', 'status', 'stop'] as const) {
-    withJsonOption(daemonCommand.command(action).description(`常驻服务：${action}`)).action(
-      async (_options: unknown, command: Command) => {
-        await runDaemonCommand(contextOf(deps, command), action)
-      },
-    )
-  }
+  withJsonOption(
+    program
+      .command('daemon')
+      .description('常驻服务：启停归 pm2，这里只查状态')
+      .command('status')
+      .description('常驻服务：运行状态与加载的构建'),
+  ).action(async (_options: unknown, command: Command) => {
+    await runDaemonCommand(contextOf(deps, command), 'status')
+  })
 }
 
 /**
@@ -673,8 +673,8 @@ if (isEntryPoint()) {
  * 判据：
  * - `daemon` 子命令、帮助、版本、以及 `DEPLOYDECK_NO_DAEMON=1` 在本进程执行。
  * - 其余命令一律交给常驻服务：CLI 只是客户端，不自己碰浏览器。
- * - 服务连不上就拉起一个；拉不起来就报错，不退化成本地执行
- *   —— 本地执行会重新出现两个进程共用一个浏览器页面的老问题。
+ * - 服务连不上就报错（ADR-0050）：进程生命周期归 pm2，不自己 spawn。
+ *   本地执行会重新出现两个进程共用一个浏览器页面的老问题。
  */
 async function runEntryPoint(argv: readonly string[]): Promise<ExitCode> {
   // 入口只做一次形态判断与输出转发，不自己开控制台，所以用共享页。
@@ -692,7 +692,7 @@ async function runEntryPoint(argv: readonly string[]): Promise<ExitCode> {
       return reportError(
         deps,
         new DaemonUnavailableError(
-          '常驻服务正在运行，不能再以本地直连模式执行（会与它抢同一个浏览器页面）。先执行 daemon stop。',
+          '常驻服务正在运行，不能再以本地直连模式执行（会与它抢同一个浏览器页面）。先执行 pm2 stop deploydeck-daemon。',
         ),
       )
     }
@@ -705,9 +705,6 @@ async function runEntryPoint(argv: readonly string[]): Promise<ExitCode> {
       cwd: process.cwd(),
       stdout: { write: (text: string) => deps.stdout.write(text) },
       stderr: { write: (text: string) => deps.stderr.write(text) },
-      startDaemon: async () => {
-        await spawnDaemonProcess(socketPath)
-      },
     })
     return toExitCode(code)
   } catch (error: unknown) {
