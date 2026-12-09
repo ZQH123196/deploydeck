@@ -10,6 +10,7 @@ import {
   newestLogAtMs,
   parsePm2Jlist,
   parseStatLogs,
+  resolveProjectInstanceScopes,
   runIdleShutdownRound,
   type Pm2AppLogPaths,
 } from './idle-shutdown.js'
@@ -350,5 +351,64 @@ describe('runIdleShutdownRound', () => {
     const report = await runIdleShutdownRound(deps, [{ instanceId: 'inst-1', projects: [TTS_PROJECT] }])
     expect(poweredOff).toEqual([])
     expect(report.instances[0]?.outcome.kind).toBe('skipped-not-gpu-running')
+  })
+})
+
+describe('resolveProjectInstanceScopes', () => {
+  const TTS_PROFILE = { project: TTS_PROJECT.id, instanceNamePattern: 'tts-ws-20261209' }
+  const FA_PROFILE = { project: FA_PROJECT.id, instanceNamePattern: 'fa-alignserver-v3' }
+
+  it('实例名等于部署配置的实例名即归属', () => {
+    const scopes = resolveProjectInstanceScopes(
+      [createSnapshot({ instanceId: 'inst-1', name: 'tts-ws-20261209' })],
+      [TTS_PROFILE, FA_PROFILE],
+      [TTS_PROJECT, FA_PROJECT],
+    )
+    expect(scopes).toHaveLength(1)
+    expect(scopes[0]?.projects.map((project) => project.id)).toEqual([TTS_PROJECT.id])
+  })
+
+  it('实例名为空时不归属', () => {
+    const scopes = resolveProjectInstanceScopes(
+      [createSnapshot({ instanceId: 'inst-1', name: '' })],
+      [TTS_PROFILE],
+      [TTS_PROJECT],
+    )
+    expect(scopes).toEqual([])
+  })
+
+  it('项目没声明 idleShutdown 时不归属', () => {
+    const plainProject: Project = { id: 'plain-project' }
+    const scopes = resolveProjectInstanceScopes(
+      [createSnapshot({ instanceId: 'inst-1', name: 'plain-machine' })],
+      [{ project: 'plain-project', instanceNamePattern: 'plain-machine' }],
+      [plainProject],
+    )
+    expect(scopes).toEqual([])
+  })
+
+  it('两个配置同名时合并项目', () => {
+    const scopes = resolveProjectInstanceScopes(
+      [createSnapshot({ instanceId: 'inst-1', name: 'shared-machine' })],
+      [
+        { project: TTS_PROJECT.id, instanceNamePattern: 'shared-machine' },
+        { project: FA_PROJECT.id, instanceNamePattern: 'shared-machine' },
+      ],
+      [TTS_PROJECT, FA_PROJECT],
+    )
+    expect(scopes).toHaveLength(1)
+    expect(scopes[0]?.projects.map((project) => project.id).sort()).toEqual([
+      FA_PROJECT.id,
+      TTS_PROJECT.id,
+    ])
+  })
+
+  it('名字不匹配的实例不归属', () => {
+    const scopes = resolveProjectInstanceScopes(
+      [createSnapshot({ instanceId: 'inst-1', name: 'someone-else' })],
+      [TTS_PROFILE],
+      [TTS_PROJECT],
+    )
+    expect(scopes).toEqual([])
   })
 })

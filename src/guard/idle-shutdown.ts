@@ -250,12 +250,62 @@ export interface IdleShutdownDependencies {
 /**
  * 一台实例归属哪些项目。
  *
- * 归属由计划决定：计划绑定实例，计划挂部署配置，配置写项目。没有计划的实例
- * 不在归属里，watcher 既不连它也不判它。
+ * 归属由部署配置决定：控制台实例名等于某个部署配置的 `instanceNamePattern`，
+ * 该配置又指向声明了 `idleShutdown` 的项目，这台实例才归这里管。
+ * 名字对不上的实例一律不碰：不连 SSH、不读 pm2、不停机。
  */
 export interface InstanceProjectScope {
   readonly instanceId: string
   readonly projects: readonly Project[]
+}
+
+/** 归属判定只需要部署配置的这两项。用最小形状，测试不必造完整 Profile。 */
+export interface ProjectInstanceOwner {
+  /** 部署配置指向的项目 id。 */
+  readonly project: string
+  /** 实例命名，也是控制台里的实例名。 */
+  readonly instanceNamePattern: string
+}
+
+/**
+ * 按实例名算归属表：实例名等于部署配置的 `instanceNamePattern` 即命中。
+ *
+ * 判据：
+ * - 只看声明了 `idleShutdown` 的项目；其余项目的实例不进表。
+ * - 实例名为空的（克隆中）不匹配。不拿 ID 猜名字。
+ * - 多个配置同一个名字时合并项目，按各自限制分别判。
+ * - 不用计划推算归属：计划会过期、会关闭，实例还能继续开机运行。
+ */
+export function resolveProjectInstanceScopes(
+  instances: readonly ConsoleInstanceSnapshot[],
+  profiles: readonly ProjectInstanceOwner[],
+  projects: readonly Project[],
+): readonly InstanceProjectScope[] {
+  const watchedById = new Map(
+    projects
+      .filter((project) => project.idleShutdown !== undefined)
+      .map((project) => [project.id, project] as const),
+  )
+  const projectsByInstanceName = new Map<string, Set<Project>>()
+  for (const profile of profiles) {
+    const project = watchedById.get(profile.project)
+    if (project === undefined) continue
+    const existing = projectsByInstanceName.get(profile.instanceNamePattern)
+    if (existing === undefined) {
+      projectsByInstanceName.set(profile.instanceNamePattern, new Set([project]))
+    } else {
+      existing.add(project)
+    }
+  }
+
+  const scopes: InstanceProjectScope[] = []
+  for (const instance of instances) {
+    if (instance.name === '') continue
+    const projectsForInstance = projectsByInstanceName.get(instance.name)
+    if (projectsForInstance === undefined) continue
+    scopes.push({ instanceId: instance.instanceId, projects: [...projectsForInstance] })
+  }
+  return scopes
 }
 
 /**
@@ -264,7 +314,7 @@ export interface InstanceProjectScope {
  *
  * 范围判据（要防的就是「误伤无关实例」）：
  * - 只碰 `scopes` 里列出的实例。不在里面的实例连 SSH 都不开，更不会判它。
- * - 归属表由调用方从生效计划算出来，本函数不认识计划，也不自己去列实例猜。
+ * - 归属表由调用方按实例名算出来，本函数不认识部署配置，也不自己去列实例猜。
  * - 单台实例的任何失败只影响它自己：记一条报告继续下一台，不中断整轮。
  */
 export async function runIdleShutdownRound(
