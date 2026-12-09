@@ -289,7 +289,7 @@ describe('runIdleShutdownRound', () => {
 
   it('日志停够的实例会被停机', async () => {
     const { deps, poweredOff } = baseDeps([createSnapshot()])
-    const report = await runIdleShutdownRound(deps, [TTS_PROJECT])
+    const report = await runIdleShutdownRound(deps, [{ instanceId: 'inst-1', projects: [TTS_PROJECT] }])
     expect(poweredOff).toEqual(['inst-1'])
     expect(report.poweredOffInstanceIds).toEqual(['inst-1'])
   })
@@ -314,7 +314,7 @@ describe('runIdleShutdownRound', () => {
         ["stat -c '%n %Y'", `/root/.pm2/logs/sglang-omni-out.log ${String(Math.floor((now - 60_000) / 1000))}\n`],
       ]),
     )
-    const report = await runIdleShutdownRound(deps, [TTS_PROJECT])
+    const report = await runIdleShutdownRound(deps, [{ instanceId: 'inst-1', projects: [TTS_PROJECT] }])
     expect(poweredOff).toEqual([])
     expect(report.instances[0]?.outcome.kind).toBe('kept')
   })
@@ -324,14 +324,30 @@ describe('runIdleShutdownRound', () => {
     deps.exec = async () => {
       throw new Error('SSH 连不上')
     }
-    const report = await runIdleShutdownRound(deps, [TTS_PROJECT])
+    const report = await runIdleShutdownRound(deps, [{ instanceId: 'inst-1', projects: [TTS_PROJECT] }])
     expect(poweredOff).toEqual([])
     expect(report.instances[0]?.outcome.kind).toBe('skipped-unreadable')
   })
 
+  it('不在归属表里的实例连 SSH 都不开', async () => {
+    const { deps } = baseDeps([createSnapshot({ instanceId: 'other-machine' })])
+    let execCalls = 0
+    const originalExec = deps.exec
+    deps.exec = async (...args) => {
+      execCalls += 1
+      return await originalExec(...args)
+    }
+    const report = await runIdleShutdownRound(deps, [
+      { instanceId: 'inst-1', projects: [TTS_PROJECT] },
+    ])
+    expect(execCalls).toBe(0)
+    expect(report.instances).toEqual([])
+    expect(report.poweredOffInstanceIds).toEqual([])
+  })
+
   it('无卡运行中的实例不碰', async () => {
     const { deps, poweredOff } = baseDeps([createSnapshot({ noGpuMode: true })])
-    const report = await runIdleShutdownRound(deps, [TTS_PROJECT])
+    const report = await runIdleShutdownRound(deps, [{ instanceId: 'inst-1', projects: [TTS_PROJECT] }])
     expect(poweredOff).toEqual([])
     expect(report.instances[0]?.outcome.kind).toBe('skipped-not-gpu-running')
   })

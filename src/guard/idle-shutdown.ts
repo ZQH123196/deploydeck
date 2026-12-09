@@ -248,21 +248,42 @@ export interface IdleShutdownDependencies {
 }
 
 /**
- * 跑一轮：找出有卡运行中、且本项目的 pm2 应用日志停了足够久的实例，逐个停机。
+ * 一台实例归属哪些项目。
  *
- * 单台实例的任何失败只影响它自己：记一条报告继续下一台，不中断整轮。
+ * 归属由计划决定：计划绑定实例，计划挂部署配置，配置写项目。没有计划的实例
+ * 不在归属里，watcher 既不连它也不判它。
+ */
+export interface InstanceProjectScope {
+  readonly instanceId: string
+  readonly projects: readonly Project[]
+}
+
+/**
+ * 跑一轮：只看归属明确的实例，找出有卡运行中、且本项目 pm2 日志停了足够久的，
+ * 逐个停机。
+ *
+ * 范围判据（要防的就是「误伤无关实例」）：
+ * - 只碰 `scopes` 里列出的实例。不在里面的实例连 SSH 都不开，更不会判它。
+ * - 归属表由调用方从生效计划算出来，本函数不认识计划，也不自己去列实例猜。
+ * - 单台实例的任何失败只影响它自己：记一条报告继续下一台，不中断整轮。
  */
 export async function runIdleShutdownRound(
   deps: IdleShutdownDependencies,
-  projects: readonly Project[],
+  scopes: readonly InstanceProjectScope[],
 ): Promise<IdleShutdownRoundReport> {
   const startedAtMs = deps.clock.now()
-  const watchedProjects = projects.filter((project) => project.idleShutdown !== undefined)
+  const scopeByInstance = new Map(scopes.map((scope) => [scope.instanceId, scope.projects]))
   const instances = await deps.listInstances()
   const reports: InstanceIdleReport[] = []
   const poweredOffInstanceIds: string[] = []
 
   for (const instance of instances) {
+    const projects = scopeByInstance.get(instance.instanceId)
+    if (projects === undefined) {
+      // 不属于任何生效计划的实例一律不碰：不连 SSH、不判日志、不停机。
+      continue
+    }
+    const watchedProjects = projects.filter((project) => project.idleShutdown !== undefined)
     if (instance.status !== 'running' || instance.noGpuMode !== false) {
       reports.push({
         instanceId: instance.instanceId,

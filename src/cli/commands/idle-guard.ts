@@ -1,23 +1,27 @@
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { loadProfiles } from '../../config/loader.js'
 import { loadProjects } from '../../config/project-loader.js'
-import { resolveProjectsDir } from '../../config/paths.js'
+import { resolveProfilesDir, resolveProjectsDir } from '../../config/paths.js'
+import type { Project } from '../../domain/project.js'
 import { ConfigError } from '../../errors.js'
 import {
   runIdleShutdownRound,
   type IdleShutdownRoundReport,
   type InstanceIdleOutcome,
+  type InstanceProjectScope,
 } from '../../guard/idle-shutdown.js'
-import { emitProgress, emitResult, type CommandContext } from './shared.js'
+import { createCommandStores, emitProgress, emitResult, type CommandContext } from './shared.js'
 
 /**
  * `idle-guard`：有卡机闲置停机。
  *
  * 判据：
+ * - **只看归属明确的实例**。归属链：生效计划绑定实例 → 计划的部署配置 → 配置的
+ *   项目 → 项目的 `idleShutdown`。链上任何一环缺失，这台实例就不归这里管：
+ *   不连 SSH、不读 pm2、不停机。要防的就是误伤别人的机器。
  * - 只处理有卡运行中的实例。无卡机单价可忽略，不归这里管。
- * - 管哪些应用、闲置几分钟，由项目清单的 `idleShutdown` 决定。TTS 与 FA 各写
- *   一份，两套限制互不覆盖。
- * - 「在不在干活」只看 pm2 日志的更新时间。日志停了就是停了。
+ * - 「在不在干活」只看 pm2 日志的更新时间。管哪些应用、闲置几分钟，由项目写。
  * - 证明不了就不动：读不到 pm2、读不到日志时间、实例上没有本项目应用，
  *   一律不停机，只记报告。
  * - 常驻模式没有最终结果，进度走 stderr；`--json` 只与 `--once` 一起用。
@@ -45,11 +49,12 @@ export async function runIdleGuardCommand(
       'idle-guard --json 只能与 --once 一起用：常驻守护没有最终结果，stdout 不能输出 JSON。',
     )
   }
-  const projects = await loadProjects(resolveProjectsDir(context.deps.configDir))
-  const watched = projects.filter((project) => project.idleShutdown !== undefined)
-  if (watched.length === 0) {
+  const projectsDir = resolveProjectsDir(context.deps.configDir)
+  const projects = await loadProjects(projectsDir)
+  const watchedProjects = projects.filter((project) => project.idleShutdown !== undefined)
+  if (watchedProjects.length === 0) {
     throw new ConfigError(
-      `没有任何项目声明 idleShutdown（目录：${resolveProjectsDir(context.deps.configDir)}）。` +
+      `没有任何项目声明 idleShutdown（目录：${projectsDir}）。` +
         '闲置停机按项目生效，先给要管的应用写上 apps 与 idleMinutes。',
     )
   }
@@ -58,7 +63,8 @@ export async function runIdleGuardCommand(
   let round = 0
   for (;;) {
     round += 1
-    const report = await runOneRound(context, watched, logDir)
+    const scopes = await resolveScopes(context, watchedProjects)
+    const report = scopes.length === 0 ? emptyReport(context) : await runOneRound(context, scopes, logDir)
     if (options.once) {
       emitResult(context, report, formatRoundLines(report))
       return
@@ -66,15 +72,61 @@ export async function runIdleGuardCommand(
     emitProgress(context, formatRoundLines(report).join('\n'))
     context.deps.logger.info('idle-guard.round', {
       round,
+      scopedInstanceCount: scopes.length,
       poweredOffInstanceIds: report.poweredOffInstanceIds,
     })
     await delay(options.intervalMinutes * 60_000)
   }
 }
 
+/**
+ * 算本轮的归属表：生效计划 → 部署配置 → 项目。
+ *
+ * 只看生效计划。已关闭、已过期、停机待结算的计划绑的实例不归这里管：
+ * 那些实例要么已经不在，要么正等销毁，不该由闲置判据再插手。
+ * 链上缺环只跳过这台实例，不报错：配置可能正在改，不该让整轮停摆。
+ */
+export async function resolveScopes(
+  context: CommandContext,
+  watchedProjects: readonly Project[],
+): Promise<readonly InstanceProjectScope[]> {
+  const projectById = new Map(watchedProjects.map((project) => [project.id, project]))
+  const loadedProfiles = await loadProfiles(resolveProfilesDir(context.deps.configDir))
+  for (const issue of loadedProfiles.issues) {
+    context.deps.logger.warn('idle-guard.profile-invalid', {
+      file: issue.file,
+      problems: issue.problems,
+    })
+  }
+  const profileById = new Map(loadedProfiles.profiles.map((profile) => [profile.id, profile]))
+
+  const stores = createCommandStores(context)
+  const plans = await stores.planStore.listAll()
+
+  const byInstance = new Map<string, Set<Project>>()
+  for (const plan of plans) {
+    if (plan.state !== 'active' || plan.instanceId === null) continue
+    const profile = profileById.get(plan.profileId)
+    if (profile === undefined) continue
+    const project = projectById.get(profile.project)
+    if (project === undefined) continue
+    const existing = byInstance.get(plan.instanceId)
+    if (existing === undefined) {
+      byInstance.set(plan.instanceId, new Set([project]))
+    } else {
+      existing.add(project)
+    }
+  }
+
+  return [...byInstance.entries()].map(([instanceId, projects]) => ({
+    instanceId,
+    projects: [...projects],
+  }))
+}
+
 async function runOneRound(
   context: CommandContext,
-  projects: Awaited<ReturnType<typeof loadProjects>>,
+  scopes: readonly InstanceProjectScope[],
   logDir: string,
 ): Promise<IdleShutdownRoundReport> {
   return await context.deps.withProvider(logDir, async (provider) => {
@@ -93,9 +145,17 @@ async function runOneRound(
         clock: context.deps.clock,
         logger: context.deps.logger,
       },
-      projects,
+      scopes,
     )
   })
+}
+
+function emptyReport(context: CommandContext): IdleShutdownRoundReport {
+  return {
+    startedAt: new Date(context.deps.clock.now()).toISOString(),
+    instances: [],
+    poweredOffInstanceIds: [],
+  }
 }
 
 function describeOutcome(outcome: InstanceIdleOutcome): string {
@@ -126,7 +186,12 @@ function describeOutcome(outcome: InstanceIdleOutcome): string {
 }
 
 function formatRoundLines(report: IdleShutdownRoundReport): readonly string[] {
-  const lines = [`巡检 ${report.startedAt}：${String(report.instances.length)} 台实例`]
+  if (report.instances.length === 0) {
+    return [
+      `巡检 ${report.startedAt}：没有归属实例（生效计划绑定的实例都不带 idleShutdown 项目），本轮没有动作`,
+    ]
+  }
+  const lines = [`巡检 ${report.startedAt}：${String(report.instances.length)} 台归属实例`]
   for (const instance of report.instances) {
     lines.push(`  ${instance.instanceId}（${instance.name || '无名'}）${describeOutcome(instance.outcome)}`)
   }

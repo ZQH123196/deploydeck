@@ -61,6 +61,7 @@ Phase 2 命令面已接通，真机全链路已实测通过（2026-11-25，AutoD
 | `tunnel`：把实例的远端端口转发到本机回环 | 可用 |
 | 无卡模式开机（`powerOnMode: no-gpu`） | 可用；真机未验证 |
 | `guard`：计划层守护（过期计划销毁、预算熔断、余额告警） | 可用；系统级自启动未实现 |
+| `idle-guard`：有卡机闲置停机（项目清单给 `apps` 与 `idleMinutes`） | 可用；只动生效计划绑定的实例 |
 | AutoDL provider：控制台动作 + SSH 数据面 | 已接入 |
 | 首批接入样例：asyncProxyServer | 配置就绪；真机未验证 |
 | `plan extend` / `ledger` | 未实现 |

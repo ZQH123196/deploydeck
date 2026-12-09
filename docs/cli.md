@@ -370,6 +370,10 @@ deploydeck idle-guard [--interval-minutes <n>] [--once] [--json]
 
 判据：
 
+- **只碰归属明确的实例。** 归属链：生效计划绑定实例 → 计划的部署配置 → 配置的
+  `project` → 项目清单的 `idleShutdown`。链上缺一环，这台实例就不归它管：不连 SSH、
+  不读 pm2、不停机，报告里也不出现。别人的机器、手工开机没建计划的机器、计划已关闭
+  的机器全部不碰。
 - 只处理**有卡运行中**的实例（`status=running` 且 `noGpuMode=false`）。无卡机单价可忽略，不归这里管。
 - 「在不在干活」只读 pm2 的日志更新时间：应用名命中项目声明，且该应用 out/err 日志
   中最新的一条距今超过 `idleMinutes`，即判为本项目闲置。
