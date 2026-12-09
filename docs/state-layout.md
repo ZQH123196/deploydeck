@@ -39,9 +39,6 @@
 ├── actions.jsonl              动作记录，一行一个 power / switch / shell --，只追加
 ├── ssh-known-hosts.txt        SSH 主机密钥指纹，一行一个端点，可手工删行
 ├── chrome-profile/            非 WSL 时的专用 Chrome user-data-dir（WSL 下改落 Windows 本地磁盘）
-├── daemon.sock                常驻服务的 Unix socket（ADR-0048）
-├── daemon.pid                 常驻服务的进程号
-├── daemon.build.json          服务启动时加载的构建记录（ADR-0050）
 └── locks/                     锁文件，短生命周期，正常释放后消失
     ├── <name>.lock            状态存储的锁（重试到超时）
     └── cli.lock               本地直连模式的单实例锁（即时拒绝）
@@ -61,11 +58,8 @@
 | `actions.jsonl` | 动作记录：`power`、`switch`、`shell --` 的起止时刻、耗时、形态与退出码 | `power` / `switch` / `shell` 命令 |
 | `ssh-known-hosts.txt` | SSH 主机密钥指纹 | SSH 通道（工单 07） |
 | `chrome-profile/` | 专用 Chrome 的 user-data-dir：控制台登录态与浏览器缓存。仅非 WSL 时使用 | 专用 Chrome 进程 |
-| `daemon.sock` | 常驻服务 socket。命令经它下发，输出与退出码原样回传 | 常驻服务进程 |
-| `daemon.pid` | 常驻服务进程号 | 常驻服务进程 |
-| `daemon.build.json` | 服务启动时加载的构建 mtime 与启动时刻。命令执行前用它比对磁盘上的构建 | 常驻服务进程 |
 | `locks/<name>.lock` | 锁 | 状态存储（工单 11） |
-| `locks/cli.lock` | 本地直连模式的单实例锁：写 pid、启动时刻与命令行 | CLI（仅 `DEPLOYDECK_NO_DAEMON=1`） |
+| `locks/cli.lock` | 本进程内执行命令的单实例锁：写 pid、启动时刻与命令行。经服务执行的命令不取它 | CLI（`mcp`） |
 
 判据：状态存储只接受相对路径。任何相对路径都落在状态目录内。上表是 Phase 2 的约定落点，新增落点必须在本表登记。
 

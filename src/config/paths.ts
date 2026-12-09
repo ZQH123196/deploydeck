@@ -26,6 +26,17 @@ export function readProcessEnv(): NodeJS.ProcessEnv {
   return process.env
 }
 
+/**
+ * pm2 注入的真实入口路径。
+ *
+ * pm2 用 `ProcessContainerFork.js` 启动脚本，`process.argv[1]` 是容器而不是本模块。
+ * 判断「本模块是不是被当脚本启动」时要认这个变量。
+ */
+export function readPm2ExecPath(env: NodeJS.ProcessEnv = process.env): string | null {
+  const value = (env['pm_exec_path'] ?? '').trim()
+  return value.length > 0 ? value : null
+}
+
 /** 配置目录。存放 profiles。 */
 export function resolveConfigDir(env: NodeJS.ProcessEnv = process.env): string {
   const override = env['DEPLOYDECK_CONFIG_DIR'] ?? ''
@@ -161,14 +172,53 @@ export function isE2eProcess(env: NodeJS.ProcessEnv = process.env): boolean {
   return (env['DEPLOYDECK_E2E'] ?? '').trim() === '1'
 }
 
+/** 服务默认监听地址。只绑回环：端口即等于「能操作实例」的权限。 */
+const DEFAULT_SERVICE_HOST = '127.0.0.1'
+
+/** 服务默认监听端口。 */
+const DEFAULT_SERVICE_PORT = 8787
+
 /**
- * 是否禁止常驻服务、改由本进程直接执行（排障开关）。
+ * 常驻服务的监听地址。
  *
- * 只认 `DEPLOYDECK_NO_DAEMON=1`。它是排障入口，不是第二种运行形态：
- * 服务在跑时置它会被拒绝，否则两个进程又会抢同一个浏览器页面。
+ * 只认 `DEPLOYDECK_SERVICE_HOST`。要给别的机器访问时显式改成 `0.0.0.0`，
+ * 不做「自动判断该不该对外开放」这种猜测。
  */
-export function readNoDaemonFlag(env: NodeJS.ProcessEnv = process.env): boolean {
-  return (env['DEPLOYDECK_NO_DAEMON'] ?? '').trim() === '1'
+export function resolveServiceHost(env: NodeJS.ProcessEnv = process.env): string {
+  const override = (env['DEPLOYDECK_SERVICE_HOST'] ?? '').trim()
+  return override.length > 0 ? override : DEFAULT_SERVICE_HOST
+}
+
+/**
+ * 常驻服务的监听端口。
+ *
+ * 只认 `DEPLOYDECK_SERVICE_PORT`。端口非法即抛错，不猜一个默认值。
+ */
+export function resolveServicePort(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = (env['DEPLOYDECK_SERVICE_PORT'] ?? '').trim()
+  if (raw.length === 0) {
+    return DEFAULT_SERVICE_PORT
+  }
+  if (!/^\d+$/.test(raw)) {
+    throw new ConfigError(`DEPLOYDECK_SERVICE_PORT 必须是整数端口号，当前值：${raw}`)
+  }
+  const port = Number(raw)
+  if (port < 1 || port > 65535) {
+    throw new ConfigError(`DEPLOYDECK_SERVICE_PORT 超出 1-65535 范围，当前值：${raw}`)
+  }
+  return port
+}
+
+/**
+ * 客户端访问服务用的地址。
+ *
+ * 服务绑 `0.0.0.0` 或 `::` 时，客户端连回环：那两种地址不是可连接的目标。
+ */
+export function resolveServiceUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const host = resolveServiceHost(env)
+  const connectHost = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host
+  const bracketed = connectHost.includes(':') ? `[${connectHost}]` : connectHost
+  return `http://${bracketed}:${String(resolveServicePort(env))}`
 }
 
 /**

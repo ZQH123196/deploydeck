@@ -42,7 +42,8 @@ deploydeck status --json
 | `DEPLOYDECK_WINDOWS_PROFILE_ROOT` | `%LOCALAPPDATA%` | WSL 下 Chrome profile 的 Windows 根目录 |
 | `DEPLOYDECK_CONSOLE_INSTANCE_LIST_URL` | `https://www.autodl.com/console/instance/list` | 控制台实例列表页地址。操作容器实例Pro 时置 `https://www.autodl.com/console/instance/pro/list`；一个进程只操作一个列表页 |
 | `DEPLOYDECK_BALANCE_WARN_BELOW_YUAN` | 无 | 余额告警阈值（元）。`guard` 必填，不配则启动报错 |
-| `DEPLOYDECK_NO_DAEMON` | 无 | 排障开关：置 `1` 时本进程直接执行，不经常驻服务。服务在跑时该开关被拒绝 |
+| `DEPLOYDECK_SERVICE_HOST` | `127.0.0.1` | 服务监听地址 |
+| `DEPLOYDECK_SERVICE_PORT` | `8787` | 服务监听端口 |
 
 配置目录下 `profiles/<id>.jsonc` 与 `projects/<id>.jsonc` 分别放部署配置与项目清单。
 完整布局见 [状态目录布局](state-layout.md)。
@@ -51,7 +52,7 @@ deploydeck status --json
 
 | 命令 | 作用 |
 |---|---|
-| `daemon status` | 查看常驻服务是否运行、pid、socket 与加载的构建 |
+| `service status` | 查看常驻服务是否运行、地址、pid、版本与启动时刻 |
 | `profile list` | 列出配置目录里的全部部署配置 |
 | `plan create` | 创建一份计划（授权窗口） |
 | `plan show [planId]` | 列出全部生效计划，或显示单份 |
@@ -418,8 +419,8 @@ deploydeck shell <instanceId> -- <command...>
 **连接前置校验**（任一步不过都不建立 SSH 连接）：
 
 1. 交互形态先查本地 tty。不是 tty 抛 `INTERACTIVE_TERMINAL_REQUIRED`（退出码 2）。
-   常驻服务跑的进程没有 tty，所以交互形态目前只在排障直连（`DEPLOYDECK_NO_DAEMON=1`）下可用；
-   服务在跑时用 `shell <instanceId> -- <command>`，长任务用 `nohup` 拉。
+   命令在常驻服务里执行，服务进程没有 tty，所以交互形态经服务不可用；
+   用 `shell <instanceId> -- <command>`，长任务用 `nohup` 拉。
 2. 打开控制台通道并判登录态。未登录抛 `LOGIN_REQUIRED`（退出码 2）。
 3. 读实例列表。页面里读不到该实例时先点列表刷新按钮重读，读满上限仍读不到才抛
    `INSTANCE_NOT_FOUND`（退出码 1）。判据：`switch` 返回后页面停在旧 DOM，不刷新会误报实例不存在。
@@ -693,24 +694,42 @@ deploydeck addresses <instanceId> [--json]
 
 判据：`services` 按端口升序，至少一条。`containerUuid` 与 `region` 读不到时为 `null`。
 
-### 2.16 `daemon`
+### 2.16 `service`
 
 常驻服务的运维面。deploydeck 是一个常驻进程：它持有状态目录，是控制台的唯一入口；
-CLI 只是它的客户端（ADR-0048）。进程生命周期由 pm2 管理（ADR-0050）。
+CLI 只是它的 HTTP 客户端。进程生命周期由 pm2 管理。
 
 | 子命令 | 作用 |
 |---|---|
-| `daemon status` | 输出是否运行、pid、socket、pid 落点与所加载构建的时间。`--json` 给五个字段 |
+| `service status` | 输出是否运行、地址、pid、版本与启动时刻。`--json` 给五个字段 |
 
 判据：
 
-1. 启停不归 deploydeck。用 `pm2 start|stop|restart deploydeck-daemon`。
-2. 同时只能有一个服务。第二个进程会被拒绝（退出码 2），不接管 socket。
+1. 启停不归 deploydeck。用 `pm2 start|stop|restart deploydeck-service`。
+2. 同时只能有一个服务。第二个进程因端口被占用而拒绝启动（退出码 2）。
 3. 命令在同一个服务进程里执行，可以并行。每条命令用自己的控制台标签页，互不干扰。
 4. 服务把输出与退出码逐帧回传，重定向与管道行为与本地执行一致。
-5. 连不上服务时抛 `DAEMON_UNAVAILABLE`（退出码 2），不拉起，不退化成让 CLI 自己执行。
-6. `DEPLOYDECK_NO_DAEMON=1` 只用于排障；服务在跑时置它会被拒绝。
-7. 服务加载的构建比磁盘上的旧时，命令失败（退出码 2）。先 `pm2 restart deploydeck-daemon`。
+5. 连不上服务时抛 `SERVICE_UNAVAILABLE`（退出码 2），不拉起，不退化成让 CLI 自己执行。
+6. 交互式 `shell` 经服务不可用：服务进程没有 tty。用 `shell <instanceId> -- <command>`。
+
+### 2.17 HTTP 接口
+
+服务只监听 TCP 端口，不写 socket。默认 `http://127.0.0.1:8787`。
+
+| 方法 | 路径 | 作用 |
+|---|---|---|
+| `GET` | `/v1/health` | 服务状态：`pid`、`version`、`startedAt` |
+| `POST` | `/v1/exec` | 执行一条命令。请求体 `{"argv":["status","--json"],"cwd":"."}` |
+
+`/v1/exec` 的响应是 NDJSON，每行一个 JSON 对象：
+
+```text
+{"type":"stream","stream":"stdout","text":"..."}
+{"type":"exit","code":0}
+```
+
+`exit` 帧是最后一帧，`code` 取值 0、1、2，与本地执行的退出码一致。
+请求体不合法时返回 HTTP 400 与 `{"error":{"code":"CONFIG_INVALID","message":"..."}}`。
 
 ## 3. 例行操作
 

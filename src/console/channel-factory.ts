@@ -45,7 +45,7 @@ export interface ConsoleSessionOptions {
    *
    * `shared`：复用已有的控制台标签页（单进程单命令时用）。
    * `dedicated`：本次会话新建一个标签页，结束即关（并发命令时用，页面互不干扰）。
-   * 没有默认值：并发形态是显式选择，不靠猜（ADR-0048 决策 4）。
+   * 没有默认值：并发形态是显式选择，不靠猜。
    */
   readonly pageBinding: 'shared' | 'dedicated'
   /**

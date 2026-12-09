@@ -232,7 +232,7 @@ class PlaywrightConsoleChannel implements PlaywrightChannel {
   /**
    * 截图。超时一次就把页面带到前台再截一次。
    *
-   * 实测（2026-12-08，真机）：daemon 的 `dedicated` 标签页在列表刷新之后偶发截图超时，
+   * 实测（2026-12-08，真机）：服务的 `dedicated` 标签页在列表刷新之后偶发截图超时，
    * 同一条命令换成 `shared` 标签页不出现。两种绑定下页面都报可见，差别在于新标签页
    * 不是窗口里的前台标签页时，Chrome 可能不出帧。
    *

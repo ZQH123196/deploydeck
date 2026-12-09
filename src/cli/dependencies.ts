@@ -225,7 +225,7 @@ export interface RealCliDependenciesOptions {
   readonly terminalStreams?: TerminalStreams
   readonly logger?: Logger
   /**
-   * 控制台标签页归属（ADR-0048 决策 4）。
+   * 控制台标签页归属。
    *
    * `dedicated` = 每条命令一个标签页，命令之间互不干扰；常驻服务用它。
    * `shared` = 复用同一页；只有单命令进程（排障直连）才安全。

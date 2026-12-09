@@ -128,7 +128,7 @@ deploydeck idle-guard            # 常驻，缺省每 5 分钟一轮
 巡检间隔是 5 分钟，所以实际停机时刻会晚于「刚好 15 分钟」，最晚约 20 分钟。
 要更准就把 `--interval-minutes` 调小，代价是更频繁地读控制台与实例。
 
-改动 CLI 之后必须重启常驻服务：`pm2 restart deploydeck-daemon`。
+改动 CLI 之后必须重启常驻服务：`pm2 restart deploydeck-service`。
 不重启的话命令会因构建过期而失败，不会静默跑旧代码。
 
 ### 2.3 部署配置 `profiles/<id>.jsonc`
@@ -297,23 +297,24 @@ alias deploydeck='node /path/to/deploydeck/dist/cli/main.js'
 
 ## 3.1 常驻服务
 
-deploydeck 的常驻进程由 pm2 托管，不再自己拉起。多条命令可以同时进行，各自独占一个控制台标签页。
-启停都用 pm2：
+deploydeck 的常驻进程由 pm2 托管，监听 `127.0.0.1:8787`。多条命令可以同时进行，
+各自独占一个控制台标签页。启停都用 pm2：
 
 ```bash
-pm2 start ecosystem.config.cjs    # 第一次：起 daemon、guard、idle-guard
-pm2 restart deploydeck-daemon     # 重新 build 之后必须重启 daemon
-pm2 stop deploydeck-daemon
-deploydeck daemon status          # 是否运行、pid、socket、加载的构建
+pm2 start ecosystem.config.cjs    # 第一次：起 service、guard、idle-guard
+pm2 restart deploydeck-service    # 重新 build 之后必须重启服务
+pm2 stop deploydeck-service
+deploydeck service status         # 是否运行、地址、pid、版本
 ```
 
 判据：
 
-1. 同时只能有一个服务。第二个进程会被拒绝，不会接管 socket。
-2. 重新 build 之后不重启 daemon，命令会因构建过期而失败。
-3. `guard` 与 `idle-guard` 是客户端，连不上 daemon 就退出，pm2 按 `restart_delay` 重试。
+1. 同时只能有一个服务。第二个进程因端口被占用而拒绝启动。
+2. 重新 build 之后不重启服务，跑的还是旧构建。
+3. `guard` 与 `idle-guard` 是服务的客户端，连不上就退出，pm2 按 `restart_delay` 重试。
+4. `guard` 需要 `DEPLOYDECK_BALANCE_WARN_BELOW_YUAN`；不配置时它启动即退出，pm2 会反复重启。
 
-细节见 [CLI 命令面](cli.md) 第 2.16 节与 [ADR-0050](../docs/adr/0050-deploydeck-managed-by-pm2.md)。
+细节见 [CLI 命令面](cli.md) 第 2.16 节。
 
 ## 4. 首次使用
 
@@ -345,7 +346,8 @@ deploydeck login
 | `DEPLOYDECK_CHROME_LAUNCH_BACKGROUND` | `0` | 后台启动 Chrome（最小化、不抢前台）。只支持 WSL 调 Windows Chrome | 需要控制台的命令 |
 | `DEPLOYDECK_CHROME_EXECUTABLE` | 按平台自动查找 | 专用 Chrome 的绝对路径 | 需要控制台的命令 |
 | `DEPLOYDECK_BALANCE_WARN_BELOW_YUAN` | 无 | 余额告警阈值，元 | 只有 `guard` |
-| `DEPLOYDECK_NO_DAEMON` | 无 | 排障：本进程直接执行，不经常驻服务。服务在跑时被拒绝 | 排障时手工设置 |
+| `DEPLOYDECK_SERVICE_HOST` | `127.0.0.1` | 服务监听地址 | 服务进程 |
+| `DEPLOYDECK_SERVICE_PORT` | `8787` | 服务监听端口 | 服务进程与客户端 |
 
 判据：`DEPLOYDECK_BALANCE_WARN_BELOW_YUAN` 没有默认值。不配置时 `guard` 启动即报错（退出码 2）。
 

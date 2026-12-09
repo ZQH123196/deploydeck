@@ -90,13 +90,38 @@ Phase 2 命令面已接通，真机全链路已实测通过（2026-11-25，AutoD
 ```bash
 pnpm install
 pnpm build
-node dist/cli/main.js --help
+pm2 start ecosystem.config.cjs --only deploydeck-service
+node dist/cli/main.js service status
 ```
 
 开发期直接跑 TypeScript：
 
 ```bash
 pnpm dev -- --help
+```
+
+### 常驻服务
+
+deploydeck 常驻一个服务进程，监听 `127.0.0.1:8787`。CLI 只是 HTTP 客户端：
+它把 argv 发给服务，把输出与退出码收回。命令在服务里并行执行，各自独占一个控制台标签页。
+
+```bash
+pm2 start ecosystem.config.cjs    # service、guard、idle-guard
+pm2 restart deploydeck-service    # 重新 build 之后必须重启
+deploydeck service status         # 在不在、地址、pid、版本
+```
+
+服务只有两个入口：
+
+| 方法 | 路径 | 作用 |
+|---|---|---|
+| `GET` | `/v1/health` | 服务状态 |
+| `POST` | `/v1/exec` | 执行命令，响应 NDJSON：`stream` 帧与 `exit` 帧 |
+
+```bash
+curl -sS http://127.0.0.1:8787/v1/exec \
+  -H 'content-type: application/json' \
+  -d '{"argv":["status","--json"],"cwd":"."}'
 ```
 
 配置目录默认是 `~/.config/deploydeck`。你可以用环境变量覆盖：
@@ -111,6 +136,8 @@ pnpm dev -- --help
 | `DEPLOYDECK_WINDOWS_PROFILE_ROOT` | `%LOCALAPPDATA%` | WSL 下 Chrome profile 的 Windows 根目录 |
 | `DEPLOYDECK_CHROME_EXECUTABLE` | 按平台自动查找 | 专用 Chrome 可执行文件绝对路径。自动查找失败时用它指定 |
 | `DEPLOYDECK_BALANCE_WARN_BELOW_YUAN` | 无默认值 | 余额告警阈值，元。只有 `guard` 需要；不配置时 `guard` 启动即报错 |
+| `DEPLOYDECK_SERVICE_HOST` | `127.0.0.1` | 服务监听地址 |
+| `DEPLOYDECK_SERVICE_PORT` | `8787` | 服务监听端口 |
 
 仓库里的 `examples/` 是一份配置样例。把 `examples/profiles/` 与 `examples/projects/`
 复制到配置目录后即可被识别（目录名必须分别是 `profiles` 与 `projects`）。

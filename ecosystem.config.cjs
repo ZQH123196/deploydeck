@@ -3,25 +3,25 @@
 const path = require('node:path')
 
 /**
- * pm2 托管的三个常驻体（ADR-0050）。
+ * pm2 托管的三个常驻体。
  *
  * 用法：
  *   pm2 start ecosystem.config.cjs
- *   pm2 restart deploydeck-daemon      # 重新 build 之后，必须先重启 daemon
- *   pm2 stop deploydeck-daemon
+ *   pm2 restart deploydeck-service     # 重新 build 之后，必须先重启服务
+ *   pm2 stop deploydeck-service
  *
  * 判据：
- * - daemon 只跑一份。单实例的保证是 socket 独占，instances 1 只是第二层。
- * - guard 与 idle-guard 是 CLI 客户端。连不上 daemon 就退出，靠 restart_delay 重试。
- * - 重新 build 之后必须重启 daemon。否则命令会因构建过期而失败（ADR-0050 决策 5）。
+ * - service 只跑一份。单实例的保证是端口独占，instances 1 只是第二层。
+ * - guard 与 idle-guard 是 CLI 客户端，经端口连服务；连不上就退出，靠 restart_delay 重试。
+ * - 重新 build 之后必须重启 service，否则跑的仍是旧构建。
  */
 const repoRoot = __dirname
 
 module.exports = {
   apps: [
     {
-      name: 'deploydeck-daemon',
-      script: path.join(repoRoot, 'dist/cli/daemon-entry.js'),
+      name: 'deploydeck-service',
+      script: path.join(repoRoot, 'dist/service/main.js'),
       cwd: repoRoot,
       exec_mode: 'fork',
       instances: 1,

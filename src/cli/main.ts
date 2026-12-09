@@ -1,11 +1,10 @@
 #!/usr/bin/env node
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { Command, CommanderError } from 'commander'
 import {
   ConfigError,
-  DaemonUnavailableError,
   DeploydeckError,
   EXIT_BUSINESS_FAILURE,
   EXIT_HUMAN_REQUIRED,
@@ -41,14 +40,10 @@ import { runStatusCommand } from './commands/status.js'
 import { runTeardownCommand } from './commands/teardown.js'
 import { writeLine } from './output.js'
 import { acquireCliLock, isProcessAlive, type CliLockHandle } from '../state/cli-lock.js'
-import {
-  isDaemonControlCommand,
-  runDaemonCommand,
-} from './commands/daemon.js'
-import { runViaDaemon } from '../daemon/client.js'
-import { daemonSocketPath } from '../daemon/paths.js'
-import { isSocketConnectable } from '../daemon/socket.js'
-import { readNoDaemonFlag } from '../config/paths.js'
+import { runServiceStatusCommand } from './commands/service.js'
+import { runViaService } from './service-client.js'
+import { readPm2ExecPath, resolveServiceUrl } from '../config/paths.js'
+import { isMainModule } from './entry-point.js'
 
 const require = createRequire(import.meta.url)
 const pkg = require('../../package.json') as { version: string }
@@ -472,21 +467,21 @@ export function buildProgram(deps: CliDependencies): Command {
   registerTunnelCommand(program, deps)
   registerLoginCommand(program, deps)
   registerMcpCommand(program, deps)
-  registerDaemonCommand(program, deps)
+  registerServiceCommand(program, deps)
 
   return program
 }
 
-/** `daemon status`：常驻服务的运维面（ADR-0050）。启停归 pm2。 */
-function registerDaemonCommand(program: Command, deps: CliDependencies): void {
+/** `service status`：常驻服务的运维面。启停归 pm2。 */
+function registerServiceCommand(program: Command, deps: CliDependencies): void {
   withJsonOption(
     program
-      .command('daemon')
+      .command('service')
       .description('常驻服务：启停归 pm2，这里只查状态')
       .command('status')
-      .description('常驻服务：运行状态与加载的构建'),
+      .description('常驻服务：运行状态、地址与版本'),
   ).action(async (_options: unknown, command: Command) => {
-    await runDaemonCommand(contextOf(deps, command), 'status')
+    await runServiceStatusCommand(contextOf(deps, command), resolveServiceUrl())
   })
 }
 
@@ -638,8 +633,8 @@ export async function runCli(
 /**
  * 执行一条命令并返回退出码。不取锁、不管进程形态。
  *
- * 两种调用方：本进程直接执行（`runCli`）与常驻服务（ADR-0048）。
- * 服务的串行队列已经保证同一时刻只有一条命令，它不需要再取一次单实例锁。
+ * 两种调用方：本进程直接执行（`runCli`）与常驻服务。
+ * 服务可以并发执行命令，每一条都有自己的控制台标签页，不需要再取一次单实例锁。
  */
 export async function executeCommand(
   argv: readonly string[],
@@ -656,51 +651,47 @@ export async function executeCommand(
 
 /** 模块被当脚本执行时才启动。被测试 import 时不执行。 */
 function isEntryPoint(): boolean {
-  const entryPath = process.argv[1]
-  if (entryPath === undefined) {
-    return false
-  }
-  return resolve(entryPath) === fileURLToPath(import.meta.url)
+  return isMainModule(fileURLToPath(import.meta.url), process.argv[1], readPm2ExecPath())
 }
 
 if (isEntryPoint()) {
-  process.exitCode = await runEntryPoint(process.argv.slice(2))
+  const exitCode = await runEntryPoint(process.argv.slice(2))
+  process.exitCode = exitCode
+  // pm2 的容器脚本会吊住 IPC 通道：只设 exitCode 进程不退，退出码与重启都不会发生。
+  if (readPm2ExecPath() !== null) {
+    await Promise.all([flushStream(process.stdout), flushStream(process.stderr)])
+    process.exit(exitCode)
+  }
+}
+
+/** 等一段输出写完。 */
+async function flushStream(stream: NodeJS.WriteStream): Promise<void> {
+  await new Promise<void>((resolve) => {
+    stream.write('', () => resolve())
+  })
 }
 
 /**
- * 可执行入口的进程形态选择（ADR-0048）。
+ * 可执行入口的进程形态选择。
  *
  * 判据：
- * - `daemon` 子命令、帮助、版本、以及 `DEPLOYDECK_NO_DAEMON=1` 在本进程执行。
+ * - `service`、帮助与版本只读，在本进程执行，不取单实例锁。
+ * - `mcp` 是 stdio 服务端，不能经 HTTP；它在本进程执行并取单实例锁。
  * - 其余命令一律交给常驻服务：CLI 只是客户端，不自己碰浏览器。
- * - 服务连不上就报错（ADR-0050）：进程生命周期归 pm2，不自己 spawn。
+ * - 服务连不上就报错：进程生命周期归 pm2，不自己 spawn。
  *   本地执行会重新出现两个进程共用一个浏览器页面的老问题。
  */
 async function runEntryPoint(argv: readonly string[]): Promise<ExitCode> {
-  // 入口只做一次形态判断与输出转发，不自己开控制台，所以用共享页。
   const deps = createRealCliDependencies({ pageBinding: 'shared' })
-  const socketPath = daemonSocketPath(deps.stateDir)
-  const daemonControl = isDaemonControlCommand(argv)
-  const localOnly =
-    argv.length === 0
-    || daemonControl
-    || readNoDaemonFlag()
-    || isPassThroughOnly(argv)
-  if (localOnly) {
-    // 排障开关不能变成第二个运行形态：服务在跑时，本地直连会抢同一个浏览器页面。
-    if (!daemonControl && readNoDaemonFlag() && await isSocketConnectable(socketPath)) {
-      return reportError(
-        deps,
-        new DaemonUnavailableError(
-          '常驻服务正在运行，不能再以本地直连模式执行（会与它抢同一个浏览器页面）。先执行 pm2 stop deploydeck-daemon。',
-        ),
-      )
-    }
+  if (argv.length === 0 || isPassThroughOnly(argv) || argv[0] === 'service') {
+    return await executeCommand(argv, deps)
+  }
+  if (argv[0] === 'mcp') {
     return await runCli(argv, deps)
   }
   try {
-    const code = await runViaDaemon({
-      socketPath,
+    const code = await runViaService({
+      baseUrl: resolveServiceUrl(),
       argv,
       cwd: process.cwd(),
       stdout: { write: (text: string) => deps.stdout.write(text) },

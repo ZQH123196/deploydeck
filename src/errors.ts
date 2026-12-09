@@ -14,7 +14,7 @@ export type DeploydeckErrorCode =
   | 'NOT_IMPLEMENTED'
   | 'HUMAN_REQUIRED'
   | 'CLI_ALREADY_RUNNING'
-  | 'DAEMON_UNAVAILABLE'
+  | 'SERVICE_UNAVAILABLE'
   | 'LOGIN_REQUIRED'
   | 'CONSOLE_PARSE_FAILED'
   | 'CLONE_QUOTA_EXHAUSTED'
@@ -121,15 +121,15 @@ export class LoginRequiredError extends DeploydeckError {
 }
 
 /**
- * 常驻服务不可用：连不上、拉起失败、或中途断线（ADR-0048）。
+ * 常驻服务不可用：连不上、或中途断线。
  *
  * 判据：命令的执行权在服务手里。服务不在，命令就不执行，绝不退化成本地执行 ——
  * 本地执行会重新出现两个进程抢同一个浏览器页面。
  */
-export class DaemonUnavailableError extends DeploydeckError {
+export class ServiceUnavailableError extends DeploydeckError {
   constructor(message: string, options?: { readonly cause?: unknown }) {
-    super('DAEMON_UNAVAILABLE', message, EXIT_HUMAN_REQUIRED)
-    this.name = 'DaemonUnavailableError'
+    super('SERVICE_UNAVAILABLE', message, EXIT_HUMAN_REQUIRED)
+    this.name = 'ServiceUnavailableError'
     if (options?.cause !== undefined) {
       this.cause = options.cause
     }
