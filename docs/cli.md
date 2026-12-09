@@ -62,6 +62,7 @@ deploydeck status --json
 | `teardown <planId>` | 销毁计划绑定的实例，确认消失后写账本并关闭计划 |
 | `login` | 打开专用 Chrome，等人登录完成 |
 | `guard` | 前台常驻守护：过期计划销毁、预算熔断、余额告警 |
+| `idle-guard` | 前台常驻守护：有卡机 pm2 日志停了就停机，限制由项目清单给出 |
 | `shell <instanceId>` | 连到运行中实例的交互式终端 |
 | `shell <instanceId> -- <command>` | 用登录 shell 跑一条命令并返回远端退出码 |
 | `power <instanceId>` | 开机或关机，并核实终态 |
@@ -342,6 +343,42 @@ deploydeck guard [--interval-minutes <n>] [--once] [--json]
 - 余额告警阈值必须显式配置。没有 `DEPLOYDECK_BALANCE_WARN_BELOW_YUAN` 时启动期报错（退出码 2），
   信息说明要配哪个变量。
 - 系统级自启动（pm2 / systemd）属 Phase 3，本期不做。
+
+### 2.8.1 `idle-guard`
+
+```bash
+deploydeck idle-guard [--interval-minutes <n>] [--once] [--json]
+```
+
+有卡机闲置停机。它解决的问题：机器开着但应用没在干活，按小时计费照走。
+
+管哪些应用、闲置几分钟，由项目清单的 `idleShutdown` 给出。TTS 与 FA 是两套限制，
+各写各的一份：
+
+```jsonc
+{
+  "id": "trans-app",
+  "idleShutdown": { "apps": ["sglang-omni"], "idleMinutes": 15 }
+}
+```
+
+| 参数 | 含义 |
+|---|---|
+| `--interval-minutes <n>` | 巡检间隔分钟数。**默认 5** |
+| `--once` | 只巡一轮就退出。测试与人工排查用 |
+| `--json` | 只与 `--once` 一起用；输出一轮巡检报告 |
+
+判据：
+
+- 只处理**有卡运行中**的实例（`status=running` 且 `noGpuMode=false`）。无卡机单价可忽略，不归这里管。
+- 「在不在干活」只读 pm2 的日志更新时间：应用名命中项目声明，且该应用 out/err 日志
+  中最新的一条距今超过 `idleMinutes`，即判为本项目闲置。
+- 一台机命中多个项目时，**每个项目都超过自己的限制**才停机。任何一项还在写日志就不动。
+  宁可少关一次，不能把正在干活的机器关掉。
+- 证明不了就不动：读不到 pm2 列表、读不到日志时间、实例上没有本项目应用，
+  一律不停机，只记 `skipped-unreadable` / `skipped-no-project-app` 报告。
+- 单台实例失败不影响整轮；整轮失败不退出进程，下一轮继续。
+- 没有任何项目声明 `idleShutdown` 时启动期报错（退出码 2）：按项目生效，缺配置不猜。
 
 `--once --json` 输出形状：
 

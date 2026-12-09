@@ -15,6 +15,10 @@ import {
 } from '../errors.js'
 import { createRealCliDependencies, type CliDependencies } from './dependencies.js'
 import { DEFAULT_GUARD_INTERVAL_MINUTES, runGuardCommand } from './commands/guard.js'
+import {
+  DEFAULT_IDLE_GUARD_INTERVAL_MINUTES,
+  runIdleGuardCommand,
+} from './commands/idle-guard.js'
 import type { CommandContext } from './commands/shared.js'
 import { runLoginCommandWithDependencies } from './commands/login.js'
 import { runMcpCommand } from './commands/mcp.js'
@@ -198,6 +202,32 @@ function registerRunCommands(program: Command, deps: CliDependencies): void {
         '--interval-minutes',
       )
       await runGuardCommand(contextOf(deps, command), {
+        intervalMinutes,
+        once: commandOptions.once === true,
+      })
+    },
+  )
+
+  withJsonOption(
+    program
+      .command('idle-guard')
+      .description('前台常驻守护：有卡机 pm2 日志停了就停机，限制由项目清单给出')
+      .option(
+        '--interval-minutes <n>',
+        '巡检间隔分钟数',
+        String(DEFAULT_IDLE_GUARD_INTERVAL_MINUTES),
+      )
+      .option('--once', '只巡一轮就退出，供测试与人工排查用'),
+  ).action(
+    async (
+      commandOptions: { readonly intervalMinutes?: string; readonly once?: boolean },
+      command: Command,
+    ) => {
+      const intervalMinutes = readPositiveIntegerOption(
+        commandOptions.intervalMinutes ?? String(DEFAULT_IDLE_GUARD_INTERVAL_MINUTES),
+        '--interval-minutes',
+      )
+      await runIdleGuardCommand(contextOf(deps, command), {
         intervalMinutes,
         once: commandOptions.once === true,
       })

@@ -1,6 +1,13 @@
 // 项目清单：trans_app。
 // 它随被部署的项目走，不进 deploydeck 仓库。
-// 这里只有项目标识：引擎不在实例里执行任何使用者的命令。
+// 这里只有项目标识与闲置停机限制：引擎不在实例里执行任何使用者的命令。
+//
+// idleShutdown 管的是「这台机上的本项目应用多久没有新日志就停机」。
+// apps 写 pm2 的应用名；idleMinutes 写分钟数。
 {
-  "id": "trans-app"
+  "id": "trans-app",
+  "idleShutdown": {
+    "apps": ["sglang-omni"],
+    "idleMinutes": 15
+  }
 }

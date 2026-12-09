@@ -1,6 +1,12 @@
 // 项目清单：asyncProxyServer。
 // 它随被部署的项目走，不进 deploydeck 仓库。
-// 这里只有项目标识：引擎不在实例里执行任何使用者的命令。
+// 这里只有项目标识与闲置停机限制：引擎不在实例里执行任何使用者的命令。
+//
+// TTS 与 FA 是两套限制：值现在相同，但要能各自改，所以各写一份。
 {
-  "id": "asyncproxy-server"
+  "id": "asyncproxy-server",
+  "idleShutdown": {
+    "apps": ["asyncProxyServer"],
+    "idleMinutes": 15
+  }
 }
