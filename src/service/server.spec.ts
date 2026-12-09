@@ -121,6 +121,40 @@ describe('deploydeck 服务：端口入口', () => {
     expect(response.status).toBe(404)
   })
 
+  it('客户端中途断开不会打挂服务，命令继续收尾', async () => {
+    let releaseCommand: () => void = () => {}
+    const commandGate = new Promise<void>((resolve) => {
+      releaseCommand = resolve
+    })
+    let markStarted: () => void = () => {}
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve
+    })
+    const handle = await start(async ({ write }) => {
+      markStarted()
+      await commandGate
+      write('stdout', '收尾输出\n')
+      return 0
+    })
+    const controller = new AbortController()
+    const request = fetch(`${handle.url}/v1/exec`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ argv: ['run'], cwd: '/tmp' }),
+      signal: controller.signal,
+    }).catch(() => null)
+
+    await started
+    controller.abort()
+    releaseCommand()
+    await request
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    const health = await fetch(`${handle.url}/v1/health`)
+
+    expect(health.status).toBe(200)
+  })
+
   it('端口已被占用时拒绝启动第二份', async () => {
     const first = await start(async () => 0)
     const port = Number(new URL(first.url).port)

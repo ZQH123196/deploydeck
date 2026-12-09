@@ -2,6 +2,7 @@ import { createRequire } from 'node:module'
 import { createRealCliDependencies } from '../cli/dependencies.js'
 import { executeCommand } from '../cli/main.js'
 import { resolveServiceHost, resolveServicePort } from '../config/paths.js'
+import { DeploydeckError } from '../errors.js'
 import { beijingNowIso } from '../util/time.js'
 import { startHttpService } from './server.js'
 
@@ -51,6 +52,12 @@ const handle = await startHttpService({
     })
     return await executeCommand(argv, deps)
   },
+}).catch((error: unknown) => {
+  if (error instanceof DeploydeckError) {
+    console.error(`[${error.code}] ${error.message}`)
+    process.exit(error.exitCode)
+  }
+  throw error
 })
 
 console.log(`deploydeck 服务监听 ${handle.url}，pid ${String(process.pid)}`)

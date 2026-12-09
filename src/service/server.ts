@@ -137,8 +137,17 @@ async function handleExec(
     'cache-control': 'no-store',
   })
 
+  // 客户端断开后继续写会触发未处理的 error 事件，把服务打挂。
+  // 命令本身继续跑：它的收尾逻辑（关机、写账本）不能因为人关了终端而停。
+  let clientGone = false
+  response.on('close', () => {
+    clientGone = true
+  })
+  response.on('error', () => {
+    clientGone = true
+  })
   const write = (stream: 'stdout' | 'stderr', text: string): void => {
-    if (response.writableEnded) {
+    if (clientGone || response.writableEnded || response.destroyed) {
       return
     }
     response.write(`${JSON.stringify({ type: 'stream', stream, text })}\n`)
@@ -152,7 +161,7 @@ async function handleExec(
     code = 1
   }
 
-  if (!response.writableEnded) {
+  if (!clientGone && !response.writableEnded) {
     response.end(`${JSON.stringify({ type: 'exit', code })}\n`)
   }
 }
