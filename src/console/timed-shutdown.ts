@@ -178,8 +178,21 @@ function releaseCellButtonSelector(rowSelector: string): string {
 /** 控制台日期时间文本的前缀。列表与对话框都只显示到分钟，允许带秒。 */
 const CONSOLE_DATETIME_PATTERN = /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)/
 
-/** 金额文本。实测形如 `￥ 1.58`。允许千位分隔符，不做四舍五入。 */
-const MONEY_TEXT_PATTERN = /^[￥¥]\s*([0-9][0-9,]*(?:\.[0-9]+)?)$/
+/**
+ * 金额文本。实测形如 `￥ 1.58`。允许千位分隔符，不做四舍五入。
+ *
+ * 只锚行首，不锚行尾：余额不足时控制台在同一行追加提示，
+ * 整行读成 `￥ 74.90您的账户余额和代金券可能不足`（2026-12-10 实测，D37 机报价）。
+ * 行尾提示由 `readMoneyText` 单独返回，不参与数值。
+ */
+const MONEY_TEXT_PATTERN = /^[￥¥]\s*([0-9][0-9,]*(?:\.[0-9]+)?)/
+
+/** 一次金额读取的结果：行首金额与行尾提示文本。 */
+interface MoneyRead {
+  readonly yuan: number
+  /** 金额后面的提示。没有提示时为空串。 */
+  readonly note: string
+}
 
 function toErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -240,13 +253,21 @@ function parseDialogDateTimeText(text: string, field: string): string {
   }
 }
 
-function parseYuanText(text: string, field: string): number {
-  const matched = MONEY_TEXT_PATTERN.exec(text.trim())
-  const digits = matched === null ? undefined : matched[1]
-  if (digits === undefined) {
+function readMoneyText(text: string, field: string): MoneyRead {
+  const trimmed = text.trim()
+  const matched = MONEY_TEXT_PATTERN.exec(trimmed)
+  const digits = matched?.[1]
+  if (matched === null || digits === undefined) {
     throw new ConsoleParseError(`「${field}」不是金额文本：「${text}」。`)
   }
-  return Number(digits.replaceAll(',', ''))
+  return {
+    yuan: Number(digits.replaceAll(',', '')),
+    note: trimmed.slice(matched[0].length).trim(),
+  }
+}
+
+function parseYuanText(text: string, field: string): number {
+  return readMoneyText(text, field).yuan
 }
 
 /** 把页内原始结构归一成对话框字段。字段缺失或形状不符即抛错，不猜。 */
@@ -574,13 +595,23 @@ export function createPriceActions(context: ConsoleRuntimeContext): PricePort {
           `时长 ${durationMinutes} 分钟，无法反推单价。`,
       )
     }
-    const estimatedCostYuan = parseYuanText(snapshot.estimatedCostText, '预计消费')
+    const estimatedCost = readMoneyText(snapshot.estimatedCostText, '预计消费')
+    const estimatedCostYuan = estimatedCost.yuan
     const unitPriceYuanPerHour = roundTo(
       estimatedCostYuan / (durationMinutes / 60),
       UNIT_PRICE_DECIMAL_PLACES,
     )
     const balanceYuan = parseYuanText(snapshot.balanceText, '账户余额')
     const couponYuan = parseYuanText(snapshot.couponText, '账户代金券')
+    // 行尾提示是控制台的余额预警。它是判断停机理由的依据，必须留痕。
+    if (estimatedCost.note !== '') {
+      logger.warn('timed_shutdown.quote_note', {
+        instanceId,
+        note: estimatedCost.note,
+        estimatedCostYuan,
+        balanceYuan,
+      })
+    }
     logger.info('timed_shutdown.quote_read', {
       instanceId,
       serverTime: snapshot.serverTime,

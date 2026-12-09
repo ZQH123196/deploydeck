@@ -426,6 +426,43 @@ describe('readPriceQuote', () => {
     expect(channel.screenshots.every((path) => path.startsWith(LOG_DIR))).toBe(true)
   })
 
+  it('余额不足时预计消费行带预警文本，仍能反推单价', async () => {
+    // 2026-12-10 真机实测：余额不足时控制台把预警拼在同一行，
+    // 整行读成「￥ 74.90您的账户余额和代金券可能不足」。金额仍要读得出来。
+    const { channel, actions } = createFixture()
+    channel.dialogFixture = {
+      visibleDialogCount: 1,
+      dialogSelector: DIALOG_SELECTOR,
+      title: TIMED_SHUTDOWN_DIALOG.title,
+      items: [
+        {
+          label: '当前服务器时间：',
+          text: '2026-11-25 01:34 如和您本地时间有差异，以下定时关机时间请以服务器时间为准',
+          inputValue: null,
+        },
+        { label: '定时关机时间：', text: '', inputValue: '2026-11-25 10:32' },
+        {
+          label: '预计消费：',
+          text: '￥ 74.90您的账户余额和代金券可能不足',
+          inputValue: null,
+        },
+        { label: '账户余额：', text: '￥ 28.85', inputValue: null },
+        { label: '账户代金券：', text: '￥ 0.00', inputValue: null },
+      ],
+      footerButtons: ['取消', '确定'],
+      formErrors: [],
+      activeElementTag: 'body',
+    }
+
+    const quote = await actions.readPriceQuote(INSTANCE_ID, 538)
+
+    expect(quote.ttlMinutes).toBe(538)
+    expect(quote.estimatedCostYuan).toBe(74.9)
+    expect(quote.unitPriceYuanPerHour).toBeCloseTo(8.35, 2)
+    expect(quote.balanceYuan).toBe(28.85)
+    expect(channel.dialog).toBeNull()
+  })
+
   it('59 分钟 ￥1.55 能反推回 1.58', async () => {
     const { channel, actions } = createFixture()
     // 失焦时服务器时间已走过一分钟，实际时长是 59 分钟，预计消费按 59 分钟重算。

@@ -8,7 +8,6 @@ import type { Profile } from '../domain/profile.js'
 import type { Project } from '../domain/project.js'
 import type { Run, RunMode, RunState, StepResult } from '../domain/run.js'
 import {
-  BalanceInsufficientError,
   CloneQuotaExhaustedError,
   ConfigError,
   DeploydeckError,
@@ -151,7 +150,8 @@ export interface RunSummary {
   readonly instanceId: string
   readonly commitSha: string | null
   readonly state: RunState
-  readonly unitPriceYuanPerHour: number
+  /** 观测到的单价。读数失败时为 null：读价只是观测，不影响执行结论。 */
+  readonly unitPriceYuanPerHour: number | null
   readonly timedShutdownAt: string
   /** 只含已执行的步骤。任一步失败后，后续步骤不出现在这里。 */
   readonly steps: readonly StepResult[]
@@ -452,33 +452,6 @@ async function runOnce(
       (powerOffFailure === null
         ? ''
         : '本次未写账本行：账要等 teardown 按实际停机时刻封口，现在封口会把之后烧的钱漏掉。')
-    )
-  }
-
-  /**
-   * 实例已到手但不能再继续（余额、单价漂移、计划窗口不足、预算超限）：先停机，再抛原错误。
-   *
-   * 这与 `onDeployFailure` 无关。那条策略回答「部署失败后容器怎么办」，
-   * 而这些情况是「没有合法窗口继续跑」：继续运行就是无授权计费，但不销毁实例。
-   * 停机失败时改为抛 `HumanRequiredError`：实例状态未知，原错误不再是主要问题。
-   *
-   * 判据：本函数只负责停机与抛错，不落 Run 状态、不转计划状态、不写账本。
-   * 这三件事全归 `finishWithFailure` 一处，否则「停机成功」这个事实会有两个判断点。
-   */
-  async function abortForMoneySafety(error: DeploydeckError): Promise<never> {
-    const powerOffFailure = await tryPowerOffForMoneySafety(error.message)
-    if (powerOffFailure !== null) {
-      // 现场指引不在这里拼：外层 `finishWithFailure` 会在本消息后统一追加一次。
-      // 两处都拼会让人在同一条报错里读到两遍「进容器查现场」，反而怀疑是不是两台机器。
-      throw new HumanRequiredError(
-        `${error.message}\n停机失败：${powerOffFailure}。` +
-          `实例 ${instanceId} 已保留且可能仍在计费。` +
-          `立即到控制台确认并关机，或执行 deploydeck teardown ${currentPlan.id} 销毁它。`,
-      )
-    }
-    throw withFailureOutcome(
-      error,
-      `实例 ${instanceId} 已停机并保留。执行 deploydeck teardown ${currentPlan.id} 销毁它并封口这笔账。`,
     )
   }
 
@@ -834,134 +807,173 @@ async function runOnce(
     })
 
     // ── 8. 读单价 ──
+    // 判据（2026-12-10 修订）：读价是只读观测，不是部署关口。
+    // 读不出来就打警告继续跑。不允许因为读一个数把执行判失败，更不允许因此停机。
     const remainingMinutes = Math.max(
       1,
       Math.floor(minutesBetweenIso(clockIso(), currentPlan.expiresAt)),
     )
-    const quote = await runEngineStep<PriceQuote>({
+    const quote = await runEngineStep<PriceQuote | null>({
       stepId: ENGINE_STEP_ID.priceQuote,
       kind: 'console',
       command: `readPriceQuote(${instanceId}, ${String(remainingMinutes)} 分钟)`,
-      action: () => provider.readPriceQuote(instanceId, remainingMinutes),
-      exitCodeOf: () => 0,
-      summaryOf: (value) => ({
-        serverTime: value.serverTime,
-        unitPriceYuanPerHour: value.unitPriceYuanPerHour,
-        ttlMinutes: value.ttlMinutes,
-        balanceYuan: value.balanceYuan,
-      }),
-    })
-    unitPriceYuanPerHour = quote.unitPriceYuanPerHour
-    await updateRecord({ unitPriceYuanPerHour })
-
-    // ── 9. 单价漂移 ──
-    // 先比较再写缓存：漂移时不能把新价写进缓存，否则「清掉缓存再重试」这个方法就失效了。
-    // 缓存按开机形态分槽：有无卡单价不同源，同一个槽比较必然被判成漂移。
-    const priceSlot = resolvePriceSlot({
-      powerOnMode: profile.powerOnMode,
-      instanceNoGpuMode: acquired.snapshot.noGpuMode,
-    })
-    const drift = await runEngineStep({
-      stepId: ENGINE_STEP_ID.priceDrift,
-      kind: 'builtin',
-      command:
-        `detectPriceDrift(prices/${profile.id}-${priceSlot}.jsonc, ` +
-        `阈值 ${String(PRICE_DRIFT_THRESHOLD_RATIO)})`,
       action: async () => {
-        const cached = await readObservedPrice(runs.stateStore, profile.id, priceSlot)
-        if (cached === null) {
+        try {
+          return await provider.readPriceQuote(instanceId, remainingMinutes)
+        } catch (error: unknown) {
+          logger.warn('run.price_quote.unreadable', {
+            runId,
+            planId: currentPlan.id,
+            instanceId,
+            error: describeError(error),
+          })
           return null
         }
-        return {
-          cachedYuanPerHour: cached.unitPriceYuanPerHour,
-          result: detectPriceDrift({
-            cachedYuanPerHour: cached.unitPriceYuanPerHour,
-            observedYuanPerHour: quote.unitPriceYuanPerHour,
-            thresholdRatio: PRICE_DRIFT_THRESHOLD_RATIO,
-          }),
-        }
       },
-      exitCodeOf: (value) => (value !== null && value.result.drifted ? 1 : 0),
+      exitCodeOf: () => 0,
       summaryOf: (value) =>
         value === null
-          ? { cached: false }
-          : { cached: true, cachedYuanPerHour: value.cachedYuanPerHour, drifted: value.result.drifted },
+          ? { read: false }
+          : {
+              serverTime: value.serverTime,
+              unitPriceYuanPerHour: value.unitPriceYuanPerHour,
+              ttlMinutes: value.ttlMinutes,
+              balanceYuan: value.balanceYuan,
+            },
     })
-    if (drift !== null && drift.result.drifted) {
-      await abortForMoneySafety(new HumanRequiredError(`单价漂移：${drift.result.message}`))
+    if (quote === null) {
+      // 预算与余额都基于报价。报价缺失时无从计算，跳过并留一条记录。
+      logger.warn('run.price_checks.skipped', {
+        runId,
+        planId: currentPlan.id,
+        instanceId,
+        reason: '读不到单价，预算与余额告警跳过',
+      })
+    } else {
+      unitPriceYuanPerHour = quote.unitPriceYuanPerHour
+      await updateRecord({ unitPriceYuanPerHour })
     }
 
-    await runEngineStep({
-      stepId: ENGINE_STEP_ID.priceCache,
-      kind: 'builtin',
-      command: `recordObservedPrice(prices/${profile.id}-${priceSlot}.jsonc)`,
-      action: async () =>
-        await recordObservedPrice(runs.stateStore, profile.id, priceSlot, {
+    if (quote !== null) {
+      // ── 9. 单价漂移（只告警）──
+      // 缓存按开机形态分槽：有无卡单价不同源，同一个槽比较必然被判成漂移。
+      const priceSlot = resolvePriceSlot({
+        powerOnMode: profile.powerOnMode,
+        instanceNoGpuMode: acquired.snapshot.noGpuMode,
+      })
+      const drift = await runEngineStep({
+        stepId: ENGINE_STEP_ID.priceDrift,
+        kind: 'builtin',
+        command:
+          `detectPriceDrift(prices/${profile.id}-${priceSlot}.jsonc, ` +
+          `阈值 ${String(PRICE_DRIFT_THRESHOLD_RATIO)})`,
+        action: async () => {
+          const cached = await readObservedPrice(runs.stateStore, profile.id, priceSlot)
+          if (cached === null) {
+            return null
+          }
+          return {
+            cachedYuanPerHour: cached.unitPriceYuanPerHour,
+            result: detectPriceDrift({
+              cachedYuanPerHour: cached.unitPriceYuanPerHour,
+              observedYuanPerHour: quote.unitPriceYuanPerHour,
+              thresholdRatio: PRICE_DRIFT_THRESHOLD_RATIO,
+            }),
+          }
+        },
+        exitCodeOf: () => 0,
+        summaryOf: (value) =>
+          value === null
+            ? { cached: false }
+            : { cached: true, cachedYuanPerHour: value.cachedYuanPerHour, drifted: value.result.drifted },
+      })
+      if (drift !== null && drift.result.drifted) {
+        logger.warn('run.price_drift.warn', {
+          runId,
+          planId: currentPlan.id,
+          instanceId,
+          message: drift.result.message,
+        })
+      }
+
+      await runEngineStep({
+        stepId: ENGINE_STEP_ID.priceCache,
+        kind: 'builtin',
+        command: `recordObservedPrice(prices/${profile.id}-${priceSlot}.jsonc)`,
+        action: async () =>
+          await recordObservedPrice(runs.stateStore, profile.id, priceSlot, {
+            unitPriceYuanPerHour: quote.unitPriceYuanPerHour,
+            observedAt: quote.serverTime,
+            gpuSpec,
+          }),
+        exitCodeOf: () => 0,
+        summaryOf: () => ({
           unitPriceYuanPerHour: quote.unitPriceYuanPerHour,
           observedAt: quote.serverTime,
           gpuSpec,
         }),
-      exitCodeOf: () => 0,
-      summaryOf: () => ({
-        unitPriceYuanPerHour: quote.unitPriceYuanPerHour,
-        observedAt: quote.serverTime,
-        gpuSpec,
-      }),
-    })
-
-    // ── 10. 预算复核 ──
-    // 超预算时它只抛 BudgetExceededError，不销毁实例（spec 第 9.2 节）；
-    // 停机保留由本函数的外层 catch 统一做。
-    await runEngineStep({
-      stepId: ENGINE_STEP_ID.budgetRecheck,
-      kind: 'builtin',
-      command:
-        `recheckAfterInstanceReady(plan=${currentPlan.id}, run=${runId}, ` +
-        `单价 ${String(quote.unitPriceYuanPerHour)} 元/时 × ${String(quote.ttlMinutes)} 分钟)`,
-      action: async () =>
-        await budget.recheckAfterInstanceReady({
-          planId: currentPlan.id,
-          runId,
-          quote,
-        }),
-      exitCodeOf: () => 0,
-      summaryOf: () => ({
-        projectedCostYuan: estimateRunCostYuan(quote.unitPriceYuanPerHour, quote.ttlMinutes),
-      }),
-    })
-
-    // ── 11. 余额熔断 ──
-    const projectedCostYuan = estimateRunCostYuan(quote.unitPriceYuanPerHour, quote.ttlMinutes)
-    const balanceDecision = await runEngineStep({
-      stepId: ENGINE_STEP_ID.balanceRecheck,
-      kind: 'builtin',
-      command: `decideBalance(余额 ${String(quote.balanceYuan)} 元，预计 ${String(projectedCostYuan)} 元)`,
-      action: async () =>
-        decideBalance({
-          balanceYuan: quote.balanceYuan,
-          projectedCostYuan,
-          warnBelowYuan: BALANCE_WARN_BELOW_YUAN,
-        }),
-      exitCodeOf: (decision) => (decision === 'deny' ? 1 : 0),
-      summaryOf: (decision) => ({ decision, balanceYuan: quote.balanceYuan, projectedCostYuan }),
-    })
-    if (balanceDecision === 'warn') {
-      logger.warn('run.balance.warn', {
-        runId,
-        planId: currentPlan.id,
-        instanceId,
-        balanceYuan: quote.balanceYuan,
-        projectedCostYuan,
       })
     }
-    if (balanceDecision === 'deny') {
-      await abortForMoneySafety(
-        new BalanceInsufficientError(
-          `账户余额 ${String(quote.balanceYuan)} 元不足以支撑本次预计花费 ${String(projectedCostYuan)} 元` +
-            `（单价 ${String(quote.unitPriceYuanPerHour)} 元/时 × ${String(quote.ttlMinutes)} 分钟）。` +
-            '请充值后重新创建计划。',
-        ),
-      )
+
+    if (quote !== null) {
+      // ── 10. 预算复核（只告警）──
+      // 判据（2026-12-10 修订）：预算只出告警，不停机、不抛错、不阻止后续步骤。
+      const budgetCheck = await runEngineStep({
+        stepId: ENGINE_STEP_ID.budgetRecheck,
+        kind: 'builtin',
+        command:
+          `recheckAfterInstanceReady(plan=${currentPlan.id}, run=${runId}, ` +
+          `单价 ${String(quote.unitPriceYuanPerHour)} 元/时 × ${String(quote.ttlMinutes)} 分钟)`,
+        action: async () =>
+          await budget.recheckAfterInstanceReady({
+            planId: currentPlan.id,
+            runId,
+            quote,
+          }),
+        exitCodeOf: () => 0,
+        summaryOf: (value) => ({
+          projectedCostYuan: value.projectedCostYuan,
+          spentYuan: value.spentYuan,
+          budgetCapYuan: value.budgetCapYuan,
+          decision: value.decision,
+        }),
+      })
+      if (budgetCheck.decision === 'deny') {
+        logger.warn('run.budget.exceeded', {
+          runId,
+          planId: currentPlan.id,
+          instanceId,
+          spentYuan: budgetCheck.spentYuan,
+          projectedCostYuan: budgetCheck.projectedCostYuan,
+          budgetCapYuan: budgetCheck.budgetCapYuan,
+        })
+      }
+
+      // ── 11. 余额读数（只告警）──
+      const projectedCostYuan = budgetCheck.projectedCostYuan
+      const balanceDecision = await runEngineStep({
+        stepId: ENGINE_STEP_ID.balanceRecheck,
+        kind: 'builtin',
+        command: `decideBalance(余额 ${String(quote.balanceYuan)} 元，预计 ${String(projectedCostYuan)} 元)`,
+        action: async () =>
+          decideBalance({
+            balanceYuan: quote.balanceYuan,
+            projectedCostYuan,
+            warnBelowYuan: BALANCE_WARN_BELOW_YUAN,
+          }),
+        exitCodeOf: () => 0,
+        summaryOf: (decision) => ({ decision, balanceYuan: quote.balanceYuan, projectedCostYuan }),
+      })
+      if (balanceDecision !== 'ok') {
+        logger.warn('run.balance.warn', {
+          runId,
+          planId: currentPlan.id,
+          instanceId,
+          decision: balanceDecision,
+          balanceYuan: quote.balanceYuan,
+          projectedCostYuan,
+        })
+      }
     }
 
     // ── 12. 设置平台定时关机 ──
@@ -971,7 +983,11 @@ async function runOnce(
       kind: 'console',
       command: `setTimedShutdown(${instanceId}, ${timedShutdownAt})`,
       action: async () => {
-        if (parseIso(timedShutdownAt).getTime() <= parseIso(quote.serverTime).getTime()) {
+        // 服务器时间来自报价读数。报价读不到时不做这条预判，交给端口自己按对话框时钟校验。
+        if (
+          quote !== null &&
+          parseIso(timedShutdownAt).getTime() <= parseIso(quote.serverTime).getTime()
+        ) {
           throw new PlanInvalidError(
             `计划 ${currentPlan.id} 剩余时长不足 ${String(SHUTDOWN_SAFETY_MARGIN_MINUTES)} 分钟：` +
               `控制台服务器时间 ${quote.serverTime}，` +
@@ -1000,7 +1016,7 @@ async function runOnce(
     })
 
     // ── 13. 收尾 ──
-    // 到这里实例已到手、SSH 已就绪、单价与预算已复核、定时关机已设上。
+    // 到这里实例已到手、SSH 已就绪、单价与预算已记录（读不到就跳过）、定时关机已设上。
     // 不在这里跑任何远端命令：服务是否可用由使用者自己判断。
     await updateRecord({ state: 'succeeded', finishedAt: clockIso() })
     logger.info('run.succeeded', {
@@ -1008,7 +1024,7 @@ async function runOnce(
       planId: currentPlan.id,
       instanceId,
       mode: acquired.mode,
-      unitPriceYuanPerHour: quote.unitPriceYuanPerHour,
+      unitPriceYuanPerHour,
       timedShutdownAt,
       stepCount: tracker.record.steps.length,
     })
@@ -1019,7 +1035,7 @@ async function runOnce(
       instanceId,
       commitSha: null,
       state: 'succeeded',
-      unitPriceYuanPerHour: quote.unitPriceYuanPerHour,
+      unitPriceYuanPerHour,
       timedShutdownAt,
       steps: tracker.record.steps,
     }

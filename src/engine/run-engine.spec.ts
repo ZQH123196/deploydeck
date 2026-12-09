@@ -17,8 +17,6 @@ import type { Project } from '../domain/project.js'
 import type { Run } from '../domain/run.js'
 import {
   AmbiguousInstanceNameError,
-  BalanceInsufficientError,
-  BudgetExceededError,
   CloneQuotaExhaustedError,
   CloneSourceMissingError,
   CloneTimeoutError,
@@ -912,9 +910,8 @@ describe('run：失败分叉', () => {
     expect(countOccurrences(error.message, '进容器查现场')).toBe(1)
   })
 
-  it('停机失败会经 abortForMoneySafety 时，报错里的现场指引也只出现一次', async () => {
-    // 判据（S2）：`abortForMoneySafety` 停机失败分支抛 HumanRequiredError，
-    // 外层 finishWithFailure 还会追加一次 hint。两处都拼就重复了。
+  it('单价漂移只告警：既不判失败，也不停机', async () => {
+    // 判据（2026-12-10）：钱相关的观测只出告警。漂移事实写日志，执行照常成功。
     const fixture = await createFixture({
       seedUnitPriceYuanPerHour: 1,
       behavior: {
@@ -926,17 +923,16 @@ describe('run：失败分叉', () => {
           ttlMinutes,
           balanceYuan: 100,
         }),
-        powerOff: async () => {
-          throw new Error('控制台关机按钮没响应')
-        },
       },
     })
 
-    const error = (await fixture.run().catch((caught: unknown) => caught)) as Error
+    const summary = await fixture.run()
 
-    expect(error).toBeInstanceOf(HumanRequiredError)
-    expect(countOccurrences(error.message, '进容器查现场')).toBe(1)
-    expect((await fixture.readPlan()).state).toBe('escalated')
+    expect(summary.state).toBe('succeeded')
+    expect(fixture.provider.actions()).not.toContain('powerOff')
+    expect(instanceStatusIn(fixture)).toBe('running')
+    expect((await fixture.readPlan()).state).toBe('active')
+    expect(fixture.logs.some((event) => event.event === 'run.price_drift.warn')).toBe(true)
   })
 
   it('实例到手后失败且 destroy-container：仍不销毁，只停机保留', async () => {
@@ -991,81 +987,36 @@ describe('run：失败分叉', () => {
   })
 })
 
-describe('run：金钱止损', () => {
-  it('预算超限时停机保留并抛 BudgetExceededError，实例仍在列表里', async () => {
+describe('run：钱只告警，不阻断', () => {
+  it('预算超限只告警：执行成功，不停机，不改计划状态', async () => {
     const fixture = await createFixture({
       planBudgetCapYuan: 0.5,
       behavior: { instances: [makeInstance()] },
     })
 
-    await expect(fixture.run()).rejects.toBeInstanceOf(BudgetExceededError)
-    // 判据：预算超限只停机，不销毁。
+    const summary = await fixture.run()
+
+    expect(summary.state).toBe('succeeded')
+    expect(fixture.provider.actions()).not.toContain('powerOff')
     expect(fixture.provider.actions()).not.toContain('destroy')
-    expect(fixture.provider.actions()).toContain('powerOff')
-    expect(instanceStatusIn(fixture)).toBe('stopped')
-    expect((await onlyRunRecord(fixture)).state).toBe('stray')
-    expect((await fixture.readPlan()).state).toBe('stopped-pending-settlement')
+    expect(instanceStatusIn(fixture)).toBe('running')
+    expect((await fixture.readPlan()).state).toBe('active')
+    expect((await onlyRunRecord(fixture)).state).toBe('succeeded')
+    expect(fixture.logs.some((event) => event.event === 'run.budget.exceeded')).toBe(true)
   })
 
-  it('预算超限只停机一次：预算复核自己不停机，停机只发生在失败收尾', async () => {
-    // 判据（S1）：停机若有两处，账本封口判据就得同时看两处。这里锁死只有一处。
+  it('预算超限也不写账本：执行没停，账要等 teardown 封口', async () => {
     const fixture = await createFixture({
       planBudgetCapYuan: 0.5,
       behavior: { instances: [makeInstance()] },
     })
 
-    await fixture.run().catch(() => undefined)
+    await fixture.run()
 
-    const powerOffCalls = fixture.provider.calls.filter((call) => call.action === 'powerOff')
-    expect(powerOffCalls).toHaveLength(1)
-    // 停机成功就该封口，且只封一行。
-    expect(await fixture.ledger.readAll()).toHaveLength(1)
-  })
-
-  it('预算超限停机失败时计划转 escalated，不写账本', async () => {
-    // 判据（M2 的另一半）：停机失败 = 钱可能还在烧，与停机成功必须落到不同状态。
-    const fixture = await createFixture({
-      planBudgetCapYuan: 0.5,
-      behavior: {
-        instances: [makeInstance()],
-        powerOff: async () => {
-          throw new Error('控制台关机按钮没响应')
-        },
-      },
-    })
-
-    await fixture.run().catch(() => undefined)
-
-    expect((await onlyRunRecord(fixture)).state).toBe('stray')
-    expect((await fixture.readPlan()).state).toBe('escalated')
     await expect(fixture.ledger.readAll()).rejects.toBeInstanceOf(StateFileMissingError)
   })
 
-  it('单价漂移超过阈值时停机保留并抛 HumanRequiredError，缓存不被新价覆盖', async () => {
-    const fixture = await createFixture({
-      seedUnitPriceYuanPerHour: 1,
-      behavior: {
-        instances: [makeInstance()],
-        // 假时钟没有前进，服务器时间就是执行开始时刻。
-        readPriceQuote: async (_instanceId, ttlMinutes) => ({
-          serverTime: START_ISO,
-          unitPriceYuanPerHour: 1 + PRICE_DRIFT_THRESHOLD_RATIO * 2,
-          estimatedCostYuan: 1,
-          ttlMinutes,
-          balanceYuan: 100,
-        }),
-      },
-    })
-
-    await expect(fixture.run()).rejects.toBeInstanceOf(HumanRequiredError)
-    expect(fixture.provider.actions()).not.toContain('destroy')
-    expect(instanceStatusIn(fixture)).toBe('stopped')
-    expect((await onlyRunRecord(fixture)).state).toBe('stray')
-    const cached = await readObservedPrice(fixture.store, fixture.profile.id, 'gpu')
-    expect(cached?.unitPriceYuanPerHour).toBe(1)
-  })
-
-  it('余额不足以支撑预计花费时停机保留并抛 BalanceInsufficientError', async () => {
+  it('余额不足以支撑预计花费时只告警，不停机', async () => {
     const fixture = await createFixture({
       planBudgetCapYuan: 100,
       behavior: {
@@ -1080,10 +1031,35 @@ describe('run：金钱止损', () => {
       },
     })
 
-    await expect(fixture.run()).rejects.toBeInstanceOf(BalanceInsufficientError)
-    expect(fixture.provider.actions()).not.toContain('destroy')
-    expect(fixture.provider.actions()).toContain('powerOff')
-    expect(instanceStatusIn(fixture)).toBe('stopped')
+    const summary = await fixture.run()
+
+    expect(summary.state).toBe('succeeded')
+    expect(fixture.provider.actions()).not.toContain('powerOff')
+    expect(instanceStatusIn(fixture)).toBe('running')
+    const warning = fixture.logs.find((event) => event.event === 'run.balance.warn')
+    expect(warning?.fields?.['decision']).toBe('deny')
+  })
+
+  it('读价失败只告警：执行照常成功，不停机', async () => {
+    // 这是 2026-12-10 事故的回归用例：报价行带余额预警，解析抛错，
+    // 旧行为把整轮判失败并停机。现在读价只是观测，读不出来就跳过预算与余额。
+    const fixture = await createFixture({
+      behavior: {
+        instances: [makeInstance()],
+        readPriceQuote: async () => {
+          throw new Error('「预计消费」不是金额文本：「￥ 74.90您的账户余额和代金券可能不足」。')
+        },
+      },
+    })
+
+    const summary = await fixture.run()
+
+    expect(summary.state).toBe('succeeded')
+    expect(summary.unitPriceYuanPerHour).toBeNull()
+    expect(fixture.provider.actions()).not.toContain('powerOff')
+    expect(instanceStatusIn(fixture)).toBe('running')
+    expect(fixture.logs.some((event) => event.event === 'run.price_quote.unreadable')).toBe(true)
+    expect(fixture.logs.some((event) => event.event === 'run.price_checks.skipped')).toBe(true)
   })
 })
 

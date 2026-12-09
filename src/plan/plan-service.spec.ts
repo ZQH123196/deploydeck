@@ -5,7 +5,6 @@ import type { PriceQuote } from '../console/ports.js'
 import type { Plan } from '../domain/plan.js'
 import type { Profile } from '../domain/profile.js'
 import {
-  BudgetExceededError,
   PlanInvalidError,
 } from '../errors.js'
 import type { ProviderCapabilities } from '../providers/provider.js'
@@ -369,7 +368,7 @@ describe('showPlan', () => {
 })
 
 describe('recheckAfterInstanceReady', () => {
-  it('预计花费超上限时抛 BudgetExceededError，退出码 1', async () => {
+  it('预计花费超上限时只返回 deny 读数，不抛错', async () => {
     // Arrange
     const fixture = await createFixture()
     const created = await fixture.service.createPlan({
@@ -379,53 +378,44 @@ describe('recheckAfterInstanceReady', () => {
     const enforcement = createBudgetEnforcement({ plans: fixture.plans })
 
     // Act
-    let caught: unknown
-    try {
-      await enforcement.recheckAfterInstanceReady({
-        planId: created.id,
-        runId: 'run-1',
-        quote: makeQuote({ unitPriceYuanPerHour: 10, estimatedCostYuan: 10 }),
-      })
-    } catch (error: unknown) {
-      caught = error
-    }
+    const result = await enforcement.recheckAfterInstanceReady({
+      planId: created.id,
+      runId: 'run-1',
+      quote: makeQuote({ unitPriceYuanPerHour: 10, estimatedCostYuan: 10 }),
+    })
+
+    // Assert：只报事实，不拒绝、不停机、不改计划状态。
+    expect(result.decision).toBe('deny')
+    expect(result.projectedCostYuan).toBe(10)
+    expect(result.budgetCapYuan).toBe(6)
+    expect(result.spentYuan).toBe(0)
+    expect((await fixture.service.showPlan(created.id)).state).toBe('active')
+  })
+
+  it('超预算不做任何动作：端口只收计划存储，连停机端口都拿不到', async () => {
+    // 判据（2026-12-10）：预算只出告警。本函数没有停机端口，也没有实例端口，
+    // 所以它无法阻止任何行为 —— 这条用例把「只报数」钉死在构造参数上。
+    // Arrange
+    const fixture = await createFixture()
+    const created = await fixture.service.createPlan({
+      profile: makeProfile(),
+      provider: { id: 'autodl', capabilities: makeCapabilities() },
+    })
+    const enforcement = createBudgetEnforcement({ plans: fixture.plans })
+
+    // Act
+    const result = await enforcement.recheckAfterInstanceReady({
+      planId: created.id,
+      runId: 'run-1',
+      quote: makeQuote({ unitPriceYuanPerHour: 10, estimatedCostYuan: 10 }),
+    })
 
     // Assert
-    expect(caught).toBeInstanceOf(BudgetExceededError)
-    if (!(caught instanceof BudgetExceededError)) {
-      throw new Error('期望抛出 BudgetExceededError')
-    }
-    expect(caught.code).toBe('BUDGET_EXCEEDED')
-    expect(caught.exitCode).toBe(1)
+    expect(result.decision).toBe('deny')
+    expect(Object.keys(enforcement)).toEqual(['recheckAfterInstanceReady'])
   })
 
-  it('超预算时不停机：停机只有失败收尾一处出口', async () => {
-    // 判据（S1）：本函数若自己停机，账本封口判据就得同时看两处。
-    // 本函数只收计划存储，没有停机端口可用 —— 这条用例锁住「抛错就够了」。
-    // Arrange
-    const fixture = await createFixture()
-    const created = await fixture.service.createPlan({
-      profile: makeProfile(),
-      provider: { id: 'autodl', capabilities: makeCapabilities() },
-    })
-    const enforcement = createBudgetEnforcement({ plans: fixture.plans })
-
-    // Act
-    const caught = await enforcement
-      .recheckAfterInstanceReady({
-        planId: created.id,
-        runId: 'run-1',
-        quote: makeQuote({ unitPriceYuanPerHour: 10, estimatedCostYuan: 10 }),
-      })
-      .catch((error: unknown) => error)
-
-    // Assert：只报预算，不宣称已停机 —— 它根本不知道实例停没停。
-    expect(caught).toBeInstanceOf(BudgetExceededError)
-    expect((caught as Error).message).not.toContain('已停机')
-    expect((caught as Error).message).toContain('超预算')
-  })
-
-  it('预算足够时不抛错', async () => {
+  it('预算足够时返回 allow', async () => {
     // Arrange
     const fixture = await createFixture()
     const created = await fixture.service.createPlan({
@@ -441,6 +431,6 @@ describe('recheckAfterInstanceReady', () => {
         runId: 'run-1',
         quote: makeQuote(),
       }),
-    ).resolves.toBeUndefined()
+    ).resolves.toMatchObject({ decision: 'allow' })
   })
 })

@@ -2,7 +2,6 @@ import type { PowerPort, PriceQuote } from '../console/ports.js'
 import type { Plan, PlanState } from '../domain/plan.js'
 import type { Profile } from '../domain/profile.js'
 import {
-  BudgetExceededError,
   PlanInvalidError,
   StateFileMissingError,
 } from '../errors.js'
@@ -10,7 +9,7 @@ import type { Provider } from '../providers/provider.js'
 import type { Clock } from '../util/clock.js'
 import { createId } from '../util/id.js'
 import { addMinutesIso, beijingIso, minutesBetweenIso, parseIso } from '../util/time.js'
-import { decideCreate, estimateRunCostYuan } from './budget.js'
+import { decideCreate, estimateRunCostYuan, type CreateDecision } from './budget.js'
 import type { PlanStore } from './plan-store.js'
 
 /**
@@ -151,19 +150,28 @@ export function computeTimedShutdownAt(plan: Plan): string {
   return addMinutesIso(plan.expiresAt, -SHUTDOWN_SAFETY_MARGIN_MINUTES)
 }
 
+/** 预算复核的读数。只报数，不做动作。 */
+export interface BudgetRecheckResult {
+  readonly projectedCostYuan: number
+  readonly spentYuan: number
+  readonly budgetCapYuan: number
+  /** `deny`/`warn` 只表示预算状态，由调用方告警，不表示任何拒绝动作。 */
+  readonly decision: CreateDecision
+}
+
 /** 预算复核的编排端口。执行引擎读到单价后调用一次。 */
 export interface BudgetEnforcement {
   /**
-   * 读到单价后复核：超预算立即抛 `BudgetExceededError`（退出码 1）。
+   * 读到单价后复核预算，返回读数。
    *
-   * 判据：本函数不停机。停机只有执行引擎的失败收尾一处出口，
-   * 否则「实例停了没有」会有两个判断点，账本封口判据必须同时看两处才成立。
+   * 判据（2026-12-10 修订）：预算只产生告警。它不抛错、不停机、不改计划状态，
+   * 也不阻止任何后续步骤。超预算的事实由执行引擎写进日志交给人判断。
    */
   recheckAfterInstanceReady(input: {
     readonly planId: string
     readonly runId: string
     readonly quote: PriceQuote
-  }): Promise<void>
+  }): Promise<BudgetRecheckResult>
 }
 
 export interface BudgetEnforcementOptions {
@@ -173,8 +181,8 @@ export interface BudgetEnforcementOptions {
 /**
  * 创建预算复核。
  *
- * 判据见 spec 第 9.2 节：开机或克隆成功后读单价，计算预计花费，超上限立即报告超预算。
- * 停机保留实例由执行引擎的失败收尾统一做（BUG 3.1：自动判定不得销毁实例）。
+ * 判据（2026-12-10 修订）：开机或克隆成功后读单价，算出预计花费与是否超上限。
+ * 本函数只回答事实，不做任何动作：不停机、不抛错、不阻止后续步骤。
  */
 export function createBudgetEnforcement(options: BudgetEnforcementOptions): BudgetEnforcement {
   const { plans } = options
@@ -193,16 +201,12 @@ export function createBudgetEnforcement(options: BudgetEnforcementOptions): Budg
         budgetCapYuan: plan.budgetCapYuan,
         projectedCostYuan,
       })
-      if (decision !== 'deny') {
-        return
+      return {
+        projectedCostYuan,
+        spentYuan: plan.spentYuan,
+        budgetCapYuan: plan.budgetCapYuan,
+        decision,
       }
-
-      // 预算超限是业务失败（退出码 1），此刻实例已经就绪、钱正在烧。
-      // 本函数不停机：执行引擎的失败收尾会停机保留实例并把状态分叉写清。
-      throw new BudgetExceededError(
-        `计划 ${input.planId} 超预算：已花费 ${plan.spentYuan} 元，本次预计 ${projectedCostYuan} 元，` +
-          `上限 ${plan.budgetCapYuan} 元（执行 ${input.runId}）。`,
-      )
     },
   }
 }

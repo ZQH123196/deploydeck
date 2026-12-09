@@ -221,7 +221,11 @@ function formatRunSummary(
     `  部署配置：${profile.id}`,
     `  模式：${summary.mode === 'reuse' ? '开机复用' : '克隆'}`,
     `  实例：${summary.instanceId}`,
-    `  单价：${formatYuan(summary.unitPriceYuanPerHour)} 元/时`,
+    `  单价：${
+      summary.unitPriceYuanPerHour === null
+        ? '未读取（读价只是观测，不影响执行结论）'
+        : `${formatYuan(summary.unitPriceYuanPerHour)} 元/时`
+    }`,
     `  平台定时关机：${summary.timedShutdownAt}`,
     `  失败策略：${formatOnDeployFailure(profile.onDeployFailure)}`,
     `  步骤数：${String(summary.steps.length)}`,
