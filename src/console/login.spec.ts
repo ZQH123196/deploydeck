@@ -51,6 +51,14 @@ class FakeConsoleChannel implements ConsoleChannel {
     throw new Error('登录态用例不应点击页面')
   }
 
+  async clickAndWaitForResponse(): Promise<boolean> {
+    return false
+  }
+
+  async countVisible(): Promise<number> {
+    return 1
+  }
+
   async type(): Promise<void> {
     throw new Error('登录态用例不应输入文本')
   }

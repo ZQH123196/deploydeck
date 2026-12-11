@@ -1,4 +1,5 @@
 import type { ConsoleInstanceSnapshot } from '../domain/instance.js'
+import { isDeploydeckErrorWithCode } from '../errors.js'
 import type { Project } from '../domain/project.js'
 import type { SshExecResult } from '../ssh/ports.js'
 import type { Clock } from '../util/clock.js'
@@ -404,6 +405,10 @@ export async function runIdleShutdownRound(
       })
       reports.push({ instanceId: instance.instanceId, name: instance.name, outcome })
     } catch (error) {
+      // 硬停不是单台实例的失败：必须上抛，让守护按 retryAt 退避。
+      if (isDeploydeckErrorWithCode(error, 'CONSOLE_ACCESS_BLOCKED')) {
+        throw error
+      }
       const reason = error instanceof Error ? error.message : String(error)
       deps.logger.warn('idle.shutdown.power-off-failed', { instanceId: instance.instanceId, reason })
       reports.push({

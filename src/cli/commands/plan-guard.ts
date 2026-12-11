@@ -1,12 +1,12 @@
 import { ConfigError } from '../../errors.js'
-import { runGuardLoop, type GuardDependencies, type GuardRoundReport } from '../../guard/guard.js'
+import { runPlanGuardLoop, type PlanGuardDependencies, type PlanGuardRoundReport } from '../../guard/plan-guard.js'
 import { formatYuan, writeJson, writeLine } from '../output.js'
 import { createCommandStores, emitProgress, type CommandContext } from './shared.js'
 
 /** 默认巡检间隔，分钟。spec 第 9.3 节要求「每 5 分钟检查过期计划」。 */
-export const DEFAULT_GUARD_INTERVAL_MINUTES = 5
+export const DEFAULT_PLAN_GUARD_INTERVAL_MINUTES = 5
 
-export interface GuardCommandOptions {
+export interface PlanGuardCommandOptions {
   /** 巡检间隔，分钟。来自 `--interval-minutes`，默认 5。 */
   readonly intervalMinutes: number
   /** 只巡一轮就退出。 */
@@ -14,7 +14,7 @@ export interface GuardCommandOptions {
 }
 
 /**
- * `guard`：计划层守护。
+ * `plan-guard`：计划层守护。
  *
  * 判据（spec 第 9.3 节）：平台定时关机是主要保障，守护层是第二层；
  * 浏览器不可用时守护层降级为告警，不静默。
@@ -22,23 +22,23 @@ export interface GuardCommandOptions {
  * 常驻模式没有「命令结果」：进度与告警全走 stderr，stdout 不写任何东西。
  * `--json` 只与 `--once` 一起用，输出一轮巡检的 JSON 报告。
  *
- * 系统级自启动（pm2 / systemd）属 Phase 3：本期由人把 `guard` 挂在终端或自管进程里。
+ * 生产形态由服务进程持有循环；CLI 只保留 `--once` 排障。
  */
-export async function runGuardCommand(
+export async function runPlanGuardCommand(
   context: CommandContext,
-  options: GuardCommandOptions,
+  options: PlanGuardCommandOptions,
 ): Promise<void> {
   if (context.json && !options.once) {
     throw new ConfigError(
-      'guard --json 只能与 --once 一起用：常驻守护没有最终结果，stdout 不能输出 JSON。' +
-        '需要机器可读报告时用 deploydeck guard --once --json。',
+      'plan-guard --json 只能与 --once 一起用：常驻守护没有最终结果，stdout 不能输出 JSON。' +
+        '需要机器可读报告时用 deploydeck plan-guard --once --json。',
     )
   }
   // 余额告警阈值必须显式配置。没配时在启动期就报错，猜一个数会让告警线失去意义。
   const balanceWarnBelowYuan = context.deps.readBalanceWarnBelowYuan()
 
   const stores = createCommandStores(context)
-  const deps: GuardDependencies = {
+  const deps: PlanGuardDependencies = {
     planStore: stores.planStore,
     runs: stores.runs,
     ledger: stores.ledger,
@@ -49,7 +49,7 @@ export async function runGuardCommand(
   }
 
   let round = 0
-  const report = await runGuardLoop(deps, {
+  const report = await runPlanGuardLoop(deps, {
     balanceWarnBelowYuan,
     intervalMs: options.intervalMinutes * 60_000,
     once: options.once,
@@ -62,7 +62,7 @@ export async function runGuardCommand(
   })
   if (report === null) {
     // 常驻模式不会返回。保留分支让类型完整，也防止将来改动静默丢结果。
-    throw new ConfigError('guard 常驻模式意外返回，未输出任何结果。')
+    throw new ConfigError('plan-guard 常驻模式意外返回，未输出任何结果。')
   }
 
   if (context.json) {
@@ -75,7 +75,7 @@ export async function runGuardCommand(
 }
 
 /** 常驻模式每轮的进度行。stderr 走 emitProgress。 */
-function formatRoundProgress(round: number, report: GuardRoundReport): string {
+function formatRoundProgress(round: number, report: PlanGuardRoundReport): string {
   const parts = [
     `守护第 ${String(round)} 轮：生效计划 ${String(report.activePlanCount)} 份`,
     `过期 ${String(report.expiredPlanIds.length)} 份`,
@@ -96,7 +96,7 @@ function formatRoundProgress(round: number, report: GuardRoundReport): string {
 
 /** `--once` 的人读结果。 */
 function formatRoundResult(
-  report: GuardRoundReport,
+  report: PlanGuardRoundReport,
   balanceWarnBelowYuan: number,
 ): readonly string[] {
   const lines = [

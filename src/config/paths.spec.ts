@@ -3,7 +3,6 @@ import { ConfigError } from '../errors.js'
 import {
   isE2eProcess,
   resolveBalanceWarnBelowYuan,
-  resolveChromeBackgroundLaunch,
   resolveChromeExecutableOverride,
   resolveChromeProfileDir,
   resolveChromeProfileDirForChrome,
@@ -162,17 +161,6 @@ describe('真机测试进程判据', () => {
     expect(isE2eProcess({ DEPLOYDECK_E2E: '1' })).toBe(true)
     expect(isE2eProcess({})).toBe(false)
     expect(isE2eProcess({ DEPLOYDECK_E2E: '0' })).toBe(false)
-  })
-})
-
-describe('后台启动开关', () => {
-  it('默认关闭；只接受 1 或 0', () => {
-    expect(resolveChromeBackgroundLaunch({})).toBe(false)
-    expect(resolveChromeBackgroundLaunch({ DEPLOYDECK_CHROME_LAUNCH_BACKGROUND: '1' })).toBe(true)
-    expect(resolveChromeBackgroundLaunch({ DEPLOYDECK_CHROME_LAUNCH_BACKGROUND: '0' })).toBe(false)
-    expect(() =>
-      resolveChromeBackgroundLaunch({ DEPLOYDECK_CHROME_LAUNCH_BACKGROUND: 'yes' }),
-    ).toThrow(ConfigError)
   })
 })
 

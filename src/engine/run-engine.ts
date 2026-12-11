@@ -448,7 +448,7 @@ async function runOnce(
     return (
       `${verdict}，Run 状态为 stray，计划 ${currentPlan.id} 转 ${planStateOfPowerOff(powerOffFailure)}。` +
       `停机不等于结算：执行 deploydeck teardown ${currentPlan.id} 销毁它并封口这笔账，` +
-      '或到控制台确认；实例留着时按计划过期时刻由 deploydeck guard 处理。' +
+      '或到控制台确认；实例留着时按计划过期时刻由 deploydeck plan-guard 处理。' +
       (powerOffFailure === null
         ? ''
         : '本次未写账本行：账要等 teardown 按实际停机时刻封口，现在封口会把之后烧的钱漏掉。')

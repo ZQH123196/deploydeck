@@ -74,6 +74,12 @@ export interface PlaywrightChannelOptions {
   readonly geometrySettleIntervalMs?: number
   /** 单次截图的等待上限。缺省 10 秒。 */
   readonly screenshotTimeoutMs?: number
+  /**
+   * 截图超时后是否允许把页面带到前台再试一次。
+   *
+   * 后台模式必须为 false：窗口不得因为取证据被还原到桌面。
+   */
+  readonly allowBringToFront?: boolean
 }
 
 /**
@@ -105,7 +111,7 @@ function isConnectionLostFailure(error: unknown): boolean {
 }
 
 /** Playwright 的超时错误。截图超时才重试，别的失败不重试。 */
-function isScreenshotTimeout(error: unknown): boolean {
+function isPlaywrightTimeout(error: unknown): boolean {
   return error instanceof Error && error.name === 'TimeoutError'
 }
 
@@ -123,6 +129,7 @@ class PlaywrightConsoleChannel implements PlaywrightChannel {
   private readonly geometrySettleTimeoutMs: number
   private readonly geometrySettleIntervalMs: number
   private readonly screenshotTimeoutMs: number
+  private readonly allowBringToFront: boolean
   private connection: Connection | undefined
   private connecting: Promise<Connection> | undefined
   private closed = false
@@ -133,6 +140,7 @@ class PlaywrightConsoleChannel implements PlaywrightChannel {
     this.geometrySettleTimeoutMs =
       options.geometrySettleTimeoutMs ?? DEFAULT_GEOMETRY_SETTLE_TIMEOUT_MS
     this.screenshotTimeoutMs = options.screenshotTimeoutMs ?? DEFAULT_SCREENSHOT_TIMEOUT_MS
+    this.allowBringToFront = options.allowBringToFront ?? true
     this.geometrySettleIntervalMs =
       options.geometrySettleIntervalMs ?? DEFAULT_GEOMETRY_SETTLE_INTERVAL_MS
   }
@@ -184,6 +192,42 @@ class PlaywrightConsoleChannel implements PlaywrightChannel {
     await this.waitForGeometry(selector, true)
     const point = await this.waitForClickablePoint(selector)
     await this.dispatchClick(point)
+  }
+
+  /**
+   * 点击并等待一次匹配的响应。
+   *
+   * 判据：刷新按钮没有可观察的完成信号，但会发一次 `GET /api/v1/instance`。
+   * 等这次响应比固定 sleep 准：响应到了才读表，读到的就是新数据。
+   */
+  async clickAndWaitForResponse(
+    selector: string,
+    urlIncludes: string,
+    timeoutMs: number,
+  ): Promise<boolean> {
+    const connection = await this.connectionOrConnect()
+    const responsePromise = connection.page
+      .waitForResponse((response) => response.url().includes(urlIncludes), { timeout: timeoutMs })
+      .catch((error: unknown) => {
+        // 只有等待超时可以退回固定窗口。断连、页面崩溃等错误必须上抛。
+        if (isPlaywrightTimeout(error)) {
+          return null
+        }
+        throw error
+      })
+    await this.click(selector)
+    return (await responsePromise) !== null
+  }
+
+  /** 数可见元素。`getBoundingClientRect` 为 0 的元素不算可见。 */
+  async countVisible(selector: string): Promise<number> {
+    return await this.evaluate<number>(`(() => {
+  const elements = [...document.querySelectorAll(${JSON.stringify(selector)})]
+  return elements.filter((element) => {
+    const rect = element.getBoundingClientRect()
+    return rect.width > 0 && rect.height > 0
+  }).length
+})()`)
   }
 
   async type(selector: string, text: string): Promise<void> {
@@ -246,7 +290,10 @@ class PlaywrightConsoleChannel implements PlaywrightChannel {
         timeout: this.screenshotTimeoutMs,
       })
     } catch (error: unknown) {
-      if (!isScreenshotTimeout(error)) {
+      if (!isPlaywrightTimeout(error)) {
+        throw error
+      }
+      if (!this.allowBringToFront) {
         throw error
       }
       await connection.page.bringToFront()

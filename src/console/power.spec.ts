@@ -197,6 +197,11 @@ function createFakeChannel(options: FakeChannelOptions): FakeChannel {
     click: async (selector: string) => {
       clicks.push(selector)
     },
+    clickAndWaitForResponse: async (selector: string) => {
+      clicks.push(selector)
+      return false
+    },
+    countVisible: async () => 1,
     type: async () => {},
     waitFor: async () => {},
     waitForGone: async () => {},
@@ -546,6 +551,11 @@ describe('powerOn：无卡模式', () => {
       click: async (selector: string) => {
         clicks.push(selector)
       },
+      clickAndWaitForResponse: async (selector: string) => {
+        clicks.push(selector)
+        return false
+      },
+      countVisible: async () => 1,
       type: async () => {},
       waitFor: async () => {},
       waitForGone: async () => {},

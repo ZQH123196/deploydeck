@@ -114,7 +114,7 @@ describe('selectPageTarget', () => {
 })
 
 describe('端口形状', () => {
-  it('ConsoleChannel 仍是九个方法：换实现不改契约', () => {
+  it('ConsoleChannel 仍是十一个方法：换实现不改契约', () => {
     // 类型级断言：少一个方法或改一个签名，这里就编译不过。
     const names = [
       'goto',
@@ -122,11 +122,13 @@ describe('端口形状', () => {
       'evaluate',
       'click',
       'type',
+      'clickAndWaitForResponse',
+      'countVisible',
       'waitFor',
       'waitForGone',
       'screenshot',
       'close',
     ] as const satisfies readonly (keyof ConsoleChannel)[]
-    expect(names).toHaveLength(9)
+    expect(names).toHaveLength(11)
   })
 })

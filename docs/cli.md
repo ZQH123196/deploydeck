@@ -37,11 +37,11 @@ deploydeck status --json
 | `DEPLOYDECK_STATE_DIR` | `~/.local/state/deploydeck` | 状态目录 |
 | `DEPLOYDECK_CDP_PORT` | `9222` | 专用 Chrome 的 CDP 端口 |
 | `DEPLOYDECK_CHROME_PROFILE_DIR` | WSL 下 `%LOCALAPPDATA%\deploydeck\chrome-profile`，其余 `<状态目录>/chrome-profile` | 专用 Chrome 的 user-data-dir |
-| `DEPLOYDECK_CHROME_LAUNCH_BACKGROUND` | `0` | 后台启动 Chrome：窗口最小化、不抢前台。只支持 WSL 调 Windows Chrome；其他平台置 `1` 会直接报错 |
 | `DEPLOYDECK_CHROME_EXECUTABLE` | 按平台查找 | 专用 Chrome 可执行文件绝对路径 |
 | `DEPLOYDECK_WINDOWS_PROFILE_ROOT` | `%LOCALAPPDATA%` | WSL 下 Chrome profile 的 Windows 根目录 |
 | `DEPLOYDECK_CONSOLE_INSTANCE_LIST_URL` | `https://www.autodl.com/console/instance/list` | 控制台实例列表页地址。操作容器实例Pro 时置 `https://www.autodl.com/console/instance/pro/list`；一个进程只操作一个列表页 |
-| `DEPLOYDECK_BALANCE_WARN_BELOW_YUAN` | 无 | 余额告警阈值（元）。`guard` 必填，不配则启动报错 |
+| `DEPLOYDECK_BALANCE_WARN_BELOW_YUAN` | 无 | 余额告警阈值（元）。`plan-guard` 必填，不配则启动报错 |
+| `DEPLOYDECK_PLAN_GUARD_ENABLED` | `0` | 是否随服务启动 `plan-guard` |
 | `DEPLOYDECK_SERVICE_HOST` | `127.0.0.1` | 服务监听地址 |
 | `DEPLOYDECK_SERVICE_PORT` | `8787` | 服务监听端口 |
 
@@ -60,8 +60,8 @@ deploydeck status --json
 | `status` | 查看生效计划、绑定实例的状态、单价、花费与账本摘要 |
 | `teardown <planId>` | 销毁计划绑定的实例，确认消失后写账本并关闭计划 |
 | `login` | 打开专用 Chrome，等人登录完成 |
-| `guard` | 前台常驻守护：过期计划销毁、预算熔断、余额告警 |
-| `idle-guard` | 前台常驻守护：有卡机 pm2 日志停了就停机，限制由项目清单给出 |
+| `plan-guard` | 计划层守护：过期计划销毁、预算熔断、余额告警。随服务运行；CLI 只保留 `--once` 排障 |
+| `idle-guard` | 有卡机闲置停机：pm2 日志停了就停机。随服务运行；CLI 只保留 `--once` 排障 |
 | `shell <instanceId>` | 连到运行中实例的交互式终端 |
 | `shell <instanceId> -- <command>` | 用登录 shell 跑一条命令并返回远端退出码 |
 | `power <instanceId>` | 开机或关机，并核实终态 |
@@ -314,19 +314,20 @@ deploydeck login [--timeout <seconds>] [--json]
 { "url": "https://www.autodl.com/console/instance/list", "elapsedMs": 12000, "screenshotPaths": [] }
 ```
 
-### 2.8 `guard`
+### 2.8 `plan-guard`
 
 ```bash
-deploydeck guard [--interval-minutes <n>] [--once] [--json]
+deploydeck plan-guard [--interval-minutes <n>] [--once] [--json]
 ```
 
-前台常驻守护，实现 spec 第 9.3 节的第二层（计划层）与第三层（余额层）。每轮做三件事：
+生产形态下由服务进程常驻执行，实现 spec 第 9.3 节的第二层（计划层）与第三层（余额层）。
+CLI 的常驻模式只用于排障；生产不要用 CLI 起循环。每轮做三件事：
 
 1. 过期的生效计划：绑定了实例就执行销毁链；确认消失后写账本、把金额记回 `spentYuan`、
    计划转 `closed`；未确认消失则计划转 `escalated`，打 error 日志。没有绑定实例的过期
    计划直接转 `closed`（没有可销毁对象）。
 2. 仍生效但 `spentYuan >= budgetCapYuan` 的计划：销毁并转 `closed`。
-3. 读账户余额；低于 `DEPLOYDECK_BALANCE_WARN_BELOW_YUAN` 时打 warn。
+3. 读账户余额；低于 `DEPLOYDECK_BALANCE_WARN_BELOW_YUAN` 时打 warn。没有生效计划时改为每小时读一次。
 
 | 参数 | 含义 |
 |---|---|
@@ -336,12 +337,14 @@ deploydeck guard [--interval-minutes <n>] [--once] [--json]
 
 判据：
 
+- 整轮循环复用一个控制台标签页与会话；不在每份计划前新建页面。
 - 浏览器连不上时**降级为告警，不静默**：记 error 日志、本轮剩余计划动作留给下一轮，
   进程不退出，已有实例不受影响。
-- `guard` 的退出码不因 `escalated` 或降级而改变：它是常驻进程，`--once` 完成一轮即 0。
+- 控制台访问硬停**不降级**：抛 `CONSOLE_ACCESS_BLOCKED`，循环按 `retryAt` 退避；给不出时刻时 1 小时后重查。
+- `plan-guard --once` 的退出码不因 `escalated` 或降级而改变：完成一轮即 0。
 - 余额告警阈值必须显式配置。没有 `DEPLOYDECK_BALANCE_WARN_BELOW_YUAN` 时启动期报错（退出码 2），
   信息说明要配哪个变量。
-- 系统级自启动（pm2 / systemd）属 Phase 3，本期不做。
+- 默认关闭。置 `DEPLOYDECK_PLAN_GUARD_ENABLED=1` 后随服务启动。首次启用先跑 `--once`。
 
 ### 2.8.1 `idle-guard`
 
@@ -350,6 +353,7 @@ deploydeck idle-guard [--interval-minutes <n>] [--once] [--json]
 ```
 
 有卡机闲置停机。它解决的问题：机器开着但应用没在干活，按小时计费照走。
+生产形态下由服务进程常驻执行；CLI 只保留 `--once` 排障。
 
 管哪些应用、闲置几分钟，由项目清单的 `idleShutdown` 给出。TTS 与 FA 是两套限制，
 各写各的一份：
@@ -381,7 +385,9 @@ deploydeck idle-guard [--interval-minutes <n>] [--once] [--json]
 - 证明不了就不动：读不到 pm2 列表、读不到日志时间、实例上没有本项目应用，
   一律不停机，只记 `skipped-unreadable` / `skipped-no-project-app` 报告。
 - 单台实例失败不影响整轮；整轮失败不退出进程，下一轮继续。
-- 没有任何项目声明 `idleShutdown` 时启动期报错（退出码 2）：按项目生效，缺配置不猜。
+- 没有任何项目声明 `idleShutdown` 时：常驻服务只告警并跳过循环；单独执行 `idle-guard` 命令时启动期报错（退出码 2）。
+- 没有 active 计划、没有进行中的 run、没有 running 实例时，下一次控制台访问延后 60 分钟。
+  退避期间仍每 5 分钟扫一次本地计划与进行中的 run；出现新计划或新 run 后，最多 5 分钟恢复。
 
 `--once --json` 输出形状：
 
@@ -696,8 +702,8 @@ deploydeck addresses <instanceId> [--json]
 
 ### 2.16 `service`
 
-常驻服务的运维面。deploydeck 是一个常驻进程：它持有状态目录，是控制台的唯一入口；
-CLI 只是它的 HTTP 客户端。进程生命周期由 pm2 管理。
+常驻服务的运维面。deploydeck 是一个常驻进程：它持有状态目录，是控制台的唯一入口。
+守护循环也在服务进程内。CLI 只保留排障入口。进程生命周期由 pm2 管理。
 
 | 子命令 | 作用 |
 |---|---|
@@ -710,7 +716,7 @@ CLI 只是它的 HTTP 客户端。进程生命周期由 pm2 管理。
 3. 命令在同一个服务进程里执行，可以并行。每条命令用自己的控制台标签页，互不干扰。
 4. 服务把输出与退出码逐帧回传，重定向与管道行为与本地执行一致。
 5. 连不上服务时抛 `SERVICE_UNAVAILABLE`（退出码 2），不拉起，不退化成让 CLI 自己执行。
-6. 交互式 `shell` 经服务不可用：服务进程没有 tty。用 `shell <instanceId> -- <command>`。
+6. 交互式 `shell` 经服务没有 stdin 通道。Web PTY 落地前，这条路径不完整。
 
 ### 2.17 HTTP 接口
 
@@ -720,6 +726,8 @@ CLI 只是它的 HTTP 客户端。进程生命周期由 pm2 管理。
 |---|---|---|
 | `GET` | `/v1/health` | 服务状态：`pid`、`version`、`startedAt` |
 | `POST` | `/v1/exec` | 执行一条命令。请求体 `{"argv":["status","--json"],"cwd":"."}` |
+| `GET` | `/v1/access/status` | 控制台访问额度、用量与下次可用时刻 |
+| `POST` | `/v1/access/permit` | 追加一次固定许可额度（+1000）。无请求体；带字段即拒绝 |
 
 `/v1/exec` 的响应是 NDJSON，每行一个 JSON 对象：
 
@@ -730,6 +738,20 @@ CLI 只是它的 HTTP 客户端。进程生命周期由 pm2 管理。
 
 `exit` 帧是最后一帧，`code` 取值 0、1、2，与本地执行的退出码一致。
 请求体不合法时返回 HTTP 400 与 `{"error":{"code":"CONFIG_INVALID","message":"..."}}`。
+
+`/v1/access/status` 与 `/v1/access/permit` 管控制台访问额度。
+`permit` 每次固定加 1000 次，不接受 `count`。
+计数单位是整页刷新、点击与输入；纯 DOM 读取与 SSH 不计。
+10 分钟窗口与 3 秒间隔按域名；24 小时额度按域名加 Chrome profile。
+
+限额数值以 [运维手册](OPERATIONS.md) 的「控制台访问额度」一节为准。
+
+判据：
+
+1. 超过基础额度先警告，再自动使用操作上限冗余额度，到 150% 才硬停。
+2. 硬停时不再发起新的控制台动作；已完成步骤的结果保留；命令退出码 2。
+3. 许可额度 24 小时后过期，没用完作废。
+4. 10 分钟窗口超限时交互命令等待，守护循环退避。
 
 ## 3. 例行操作
 
@@ -756,8 +778,8 @@ deploydeck teardown <planId>
 
 平台定时关机是主要保障（到计划过期时刻自动关机）。`teardown` 是提前收工。
 计划过期但实例仍在时，`teardown` 同样可以执行。
-`guard` 是计划层兜底：它运行期间，过期计划绑定的实例会被销毁。系统级自启动属 Phase 3，
-本期需要人保持 `deploydeck guard` 在跑。
+`plan-guard` 是计划层兜底：它随服务运行期间，过期计划绑定的实例会被销毁。
+它默认关闭；需要时打开配置开关并重启服务。
 
 ### 3.4 未登录
 
@@ -804,6 +826,6 @@ deploydeck status --json | jq '.plans[] | { planId, instanceId, spentYuan }'
 判据：错误码在行首方括号里。退出码只有三个值，区分不了具体失败原因，机器读者按错误码分叉。
 错误码全集见 `src/errors.ts` 的 `DeploydeckErrorCode`。
 
-`guard` 例外：`escalated` 与控制面降级只记日志，不改变退出码。
+`plan-guard` 例外：`escalated` 与控制面降级只记日志，不改变退出码；控制台访问硬停仍返回退出码 2。
 参数解析错误（例如缺必填参数）由 commander 抛出，CLI 统一转成退出码 1 并打印可读信息。
 未经包装的异常打印 `[UNEXPECTED]` 加消息与栈，退出码 1。

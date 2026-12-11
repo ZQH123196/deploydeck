@@ -5,7 +5,6 @@ import {
   readProcessEnv,
   resolveBalanceWarnBelowYuan,
   resolveCdpPort,
-  resolveChromeBackgroundLaunch,
   resolveChromeProfileDirForChrome,
   resolveConfigDir,
   resolveKnownHostsPath,
@@ -17,6 +16,11 @@ import {
 } from '../config/paths.js'
 import { loadProject } from '../config/project-loader.js'
 import { openConsoleSession, type ConsoleSession } from '../console/channel-factory.js'
+import {
+  createConsoleAccessGate,
+  DEFAULT_CONSOLE_ACCESS_LIMITS,
+  type ConsoleAccessGate,
+} from '../console/access-gate.js'
 import {
   createInstanceListActions,
   readInstanceStatus,
@@ -60,8 +64,13 @@ import type { OutputStream } from './output.js'
 /** 控制台动作的默认超时，毫秒。经验值：一次页面动作加等待状态变化远小于 2 分钟。 */
 export const CONSOLE_ACTION_TIMEOUT_MS = 120_000
 
-/** 等控制台状态变化的默认轮询间隔，毫秒。列表页不会自动刷新，轮询时每轮都点刷新。 */
-export const CONSOLE_POLL_INTERVAL_MS = 2_000
+/**
+ * 等控制台状态变化的默认轮询间隔，毫秒。
+ *
+ * 判据：列表页不会自动刷新，轮询时每轮都点刷新。10 秒足够发现分钟级状态变化，
+ * 同时把一次克隆的轮询量从 300 次/10 分钟压到 60 次/10 分钟。
+ */
+export const CONSOLE_POLL_INTERVAL_MS = 10_000
 
 /** CLI 取状态锁的总等待上限，毫秒。 */
 export const STATE_LOCK_TIMEOUT_MS = 10_000
@@ -203,6 +212,13 @@ export interface CliDependencies {
   readProviderCapabilities(providerId: string): ProviderCapabilityDeclaration
   /** 创建状态存储。每次调用一个新实例，全部指向同一个状态目录。 */
   createStateStore(): StateStore
+  /**
+   * 本进程唯一的控制台访问闸门。
+   *
+   * 判据：服务内命令、守护与额度端点必须共用同一对象，否则告警去重与等待队列会分裂。
+   * 测试可注入自己的闸门。
+   */
+  accessGate(): Promise<ConsoleAccessGate>
   /** 读全部部署配置。目录不存在或任一文件非法即抛错。 */
   loadProfiles(): Promise<readonly Profile[]>
   /** 按 id 读一份项目清单。找不到即抛错。 */
@@ -210,7 +226,7 @@ export interface CliDependencies {
   /**
    * 守护进程的余额告警阈值，元。
    *
-   * 只有 `guard` 调它。没配置时抛 `ConfigError`（退出码 2），信息里写清要配哪个变量。
+   * 只有 `plan-guard` 调它。没配置时抛 `ConfigError`（退出码 2），信息里写清要配哪个变量。
    */
   readBalanceWarnBelowYuan(): number
 }
@@ -225,12 +241,25 @@ export interface RealCliDependenciesOptions {
   readonly terminalStreams?: TerminalStreams
   readonly logger?: Logger
   /**
+   * 是否后台启动 Chrome。必须显式给出。
+   *
+   * 服务与守护传 true：窗口不得出现在前台。只有 `login` 传 false。
+   */
+  readonly backgroundLaunch: boolean
+  /**
    * 控制台标签页归属。
    *
    * `dedicated` = 每条命令一个标签页，命令之间互不干扰；常驻服务用它。
    * `shared` = 复用同一页；只有单命令进程（排障直连）才安全。
    */
   readonly pageBinding: 'shared' | 'dedicated'
+  /**
+   * 复用外部已建好的访问闸门。
+   *
+   * 服务进程把它传给每条命令的依赖，保证整个服务只有一份计数与告警状态。
+   * 不传时本依赖装配自己建一份，只适合单命令进程。
+   */
+  readonly accessGate?: ConsoleAccessGate
 }
 
 /** 默认依赖：真实路径。全部环境变量读取都经 `src/config/paths.ts`。 */
@@ -261,11 +290,42 @@ export function createRealCliDependencies(
     )
     return chromeProfileDirPromise
   }
-  // 启动期校验：非法取值在这里崩，不等到第一次开浏览器。
-  const backgroundLaunch = resolveChromeBackgroundLaunch(env)
+  const backgroundLaunch = options.backgroundLaunch
   // 启动期校验并固定列表页地址：Pro 与容器实例是两个页面，同一个进程只能操作其中一个。
   const consoleInstanceListUrl = resolveConsoleInstanceListUrl(env)
   const mcpEnabled = resolveMcpEnabled(env)
+
+  const newStateStore = (): StateStore =>
+    createStateStore({
+      stateDir,
+      configDir,
+      lockTimeoutMs: STATE_LOCK_TIMEOUT_MS,
+      lockRetryIntervalMs: STATE_LOCK_RETRY_INTERVAL_MS,
+      now: () => clock.now(),
+      sleep: (milliseconds) => clock.sleep(milliseconds),
+    })
+
+  /**
+   * 访问闸门按状态目录 + 域名 + Chrome profile 计数。
+   *
+   * 每个依赖装配实例各持一个对象；计数落在同一份 JSONL，跨进程读到的是一份事实。
+   */
+  let accessGatePromise: Promise<ConsoleAccessGate> | undefined
+  const getAccessGate = async (): Promise<ConsoleAccessGate> => {
+    if (options.accessGate !== undefined) {
+      return options.accessGate
+    }
+    accessGatePromise ??= (async () =>
+      createConsoleAccessGate({
+        stateStore: newStateStore(),
+        domain: new URL(consoleInstanceListUrl).hostname,
+        profileKey: await resolveChromeProfileDir(),
+        clock,
+        logger,
+        limits: DEFAULT_CONSOLE_ACCESS_LIMITS,
+      }))()
+    return await accessGatePromise
+  }
 
   /**
    * 内嵌 MCP 的装配项。
@@ -296,6 +356,7 @@ export function createRealCliDependencies(
         backgroundLaunch,
         logger,
         pageBinding: options.pageBinding,
+        accessGate: await getAccessGate(),
         ...mcpOptions(logDir),
       })
       // 未登录时直接抛 LoginRequiredError：此时不返回端口，调用方无从建立任何连接。
@@ -333,6 +394,7 @@ export function createRealCliDependencies(
         cdpPort: resolveCdpPort(env),
         chromeProfileDir: await resolveChromeProfileDir(),
         backgroundLaunch,
+        accessGate: await getAccessGate(),
         knownHostsPath: resolveKnownHostsPath(stateDir),
         logDir,
         stateDir,
@@ -360,6 +422,8 @@ export function createRealCliDependencies(
     stderr,
     terminalStreams: options.terminalStreams ?? { stdin: process.stdin, stdout: process.stdout },
 
+    accessGate: getAccessGate,
+
     openProvider: async ({ logDir }) => await realOpenProvider(logDir),
 
     openConsoleSession: async () => {
@@ -370,6 +434,7 @@ export function createRealCliDependencies(
         backgroundLaunch,
         logger,
         pageBinding: options.pageBinding,
+        accessGate: await getAccessGate(),
         ...mcpOptions(join(stateDir, 'mcp', 'session')),
       })
     },
@@ -512,15 +577,7 @@ export function createRealCliDependencies(
       )
     },
 
-    createStateStore: () =>
-      createStateStore({
-        stateDir,
-        configDir,
-        lockTimeoutMs: STATE_LOCK_TIMEOUT_MS,
-        lockRetryIntervalMs: STATE_LOCK_RETRY_INTERVAL_MS,
-        now: () => clock.now(),
-        sleep: (milliseconds) => clock.sleep(milliseconds),
-      }),
+    createStateStore: newStateStore,
 
     loadProfiles: async () => {
       const result = await loadProfiles(resolveProfilesDir(configDir))

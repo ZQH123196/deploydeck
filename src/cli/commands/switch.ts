@@ -35,7 +35,7 @@ import { matchesTargetPowerOnMode } from './power.js'
  * 标记」推出来，见 `detectNoGpuMode`。不这样推，每次有卡开机后复验都读不到形态，
  * 会把成功的切换判成不一致。
  *
- * 已被 `teardown` 或 `guard` 销毁的实例不在列表里，切换在第一步之前就失败。
+ * 已被 `teardown` 或 `plan-guard` 销毁的实例不在列表里，切换在第一步之前就失败。
  */
 
 /** 切换动作的证据目录名。它落在状态目录的 runs 根下。 */

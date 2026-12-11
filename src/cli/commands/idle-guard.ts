@@ -1,10 +1,11 @@
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { z } from 'zod'
 import { loadProfiles } from '../../config/loader.js'
 import { loadProjects } from '../../config/project-loader.js'
 import { resolveProfilesDir, resolveProjectsDir } from '../../config/paths.js'
 import type { Project } from '../../domain/project.js'
-import { ConfigError } from '../../errors.js'
+import { ConfigError, StateFileInvalidError, StateFileMissingError } from '../../errors.js'
 import {
   runIdleShutdownRound,
   resolveProjectInstanceScopes,
@@ -12,7 +13,10 @@ import {
   type InstanceIdleOutcome,
   type ProjectInstanceOwner,
 } from '../../guard/idle-shutdown.js'
-import { emitProgress, emitResult, type CommandContext } from './shared.js'
+import type { Provider } from '../../providers/provider.js'
+import type { StateStore } from '../../state/ports.js'
+import { beijingIso, parseIso } from '../../util/time.js'
+import { createCommandStores, emitProgress, emitResult, type CommandContext } from './shared.js'
 
 /**
  * `idle-guard`：有卡机闲置停机。
@@ -27,13 +31,37 @@ import { emitProgress, emitResult, type CommandContext } from './shared.js'
  * - 证明不了就不动：读不到 pm2、读不到日志时间、实例上没有本项目应用，
  *   一律不停机，只记报告。
  * - 常驻模式没有最终结果，进度走 stderr；`--json` 只与 `--once` 一起用。
- * - 单台实例失败不影响整轮；整轮失败不退出进程（下一轮继续），与 `guard` 一致。
+ * - 单台实例失败不影响整轮；整轮失败不退出进程（下一轮继续），与 `plan-guard` 一致。
  */
 
 export const IDLE_GUARD_EVIDENCE_DIRECTORY = 'idle-guard'
 
-/** 默认巡检间隔，分钟。与 `guard` 同节奏。 */
+/** 默认巡检间隔，分钟。与 `plan-guard` 同节奏。 */
 export const DEFAULT_IDLE_GUARD_INTERVAL_MINUTES = 5
+
+/** 没有任务也没有运行中实例时，下一次控制台访问的间隔，分钟。 */
+export const IDLE_GUARD_BACKOFF_MINUTES = 60
+
+/** 空闲退避的落点。它只记一个时刻，不进 run 目录。 */
+export const IDLE_GUARD_NEXT_ACCESS_PATH = 'idle-guard/next-access.json'
+
+const NEXT_ACCESS_SCHEMA = z.object({
+  nextAt: z.string(),
+})
+
+/**
+ * 是否进入空闲退避。
+ *
+ * 判据（ADR-0003 第 13 条）：没有 active 计划、没有进行中的 run、没有 running 实例，
+ * 三者同时成立才退避。少判一项就会把正在干活的控制台访问推迟一小时。
+ */
+export function shouldEnterIdleBackoff(input: {
+  readonly activePlanCount: number
+  readonly hasInProgressRun: boolean
+  readonly hasRunningInstance: boolean
+}): boolean {
+  return input.activePlanCount === 0 && !input.hasInProgressRun && !input.hasRunningInstance
+}
 
 export interface IdleGuardCommandOptions {
   /** 只巡一轮就退出。 */
@@ -70,52 +98,103 @@ export async function runIdleGuardCommand(
   }
 
   const logDir = await context.deps.commandEvidenceDir(IDLE_GUARD_EVIDENCE_DIRECTORY, 'rounds')
+  const stores = createCommandStores(context)
   let round = 0
-  for (;;) {
-    round += 1
-    const report = await runOneRound(context, watchedProjects, loadedProfiles.profiles, logDir)
-    if (options.once) {
-      emitResult(context, report, formatRoundLines(report))
-      return
+  let session: { readonly provider: Provider; close(): Promise<void> } | undefined
+  const provider = async (): Promise<Provider> => {
+    session ??= await context.deps.openProvider({ logDir })
+    return session.provider
+  }
+
+  try {
+    for (;;) {
+      const activePlans = await stores.planStore.listActive(new Date(context.deps.clock.now()))
+      const hasInProgressRun = (await stores.runs.listAll()).some(
+        (run) => run.state === 'running',
+      )
+      // running 实例无法在不访问控制台的前提下观察到。上一轮若看到 running 实例，
+      // nextAt 只会是 5 分钟后；只有三者都没有时才会写 60 分钟，所以这里可以只判前两项。
+      if (!options.once && activePlans.length === 0 && !hasInProgressRun) {
+        const nextAt = await readNextAccess(stores.stateStore)
+        const now = context.deps.clock.now()
+        if (nextAt !== null && nextAt > now) {
+          // 退避期间仍然每 5 分钟扫一次本地计划；新计划出现时立即恢复访问。
+          await context.deps.clock.sleep(Math.min(options.intervalMinutes * 60_000, nextAt - now))
+          continue
+        }
+      }
+
+      round += 1
+      const { report, hadRunningInstance } = await runOneRound(
+        context,
+        await provider(),
+        watchedProjects,
+        loadedProfiles.profiles,
+        logDir,
+      )
+      if (options.once) {
+        emitResult(context, report, formatRoundLines(report))
+        return
+      }
+      emitProgress(context, formatRoundLines(report).join('\n'))
+      context.deps.logger.info('idle-guard.round', {
+        round,
+        scopedInstanceCount: report.instances.length,
+        poweredOffInstanceIds: report.poweredOffInstanceIds,
+        hadRunningInstance,
+      })
+
+      // 没有任务、没有进行中的 run、也没有运行中实例时，下一轮直接延后一小时。
+      const idle = shouldEnterIdleBackoff({
+        activePlanCount: activePlans.length,
+        hasInProgressRun,
+        hasRunningInstance: hadRunningInstance,
+      })
+      const delayMinutes = idle
+        ? IDLE_GUARD_BACKOFF_MINUTES
+        : options.intervalMinutes
+      await writeNextAccess(
+        stores.stateStore,
+        context.deps.clock.now() + delayMinutes * 60_000,
+      )
+      await context.deps.clock.sleep(options.intervalMinutes * 60_000)
     }
-    emitProgress(context, formatRoundLines(report).join('\n'))
-    context.deps.logger.info('idle-guard.round', {
-      round,
-      scopedInstanceCount: report.instances.length,
-      poweredOffInstanceIds: report.poweredOffInstanceIds,
-    })
-    await delay(options.intervalMinutes * 60_000)
+  } finally {
+    await session?.close()
   }
 }
 
 async function runOneRound(
   context: CommandContext,
+  provider: Provider,
   watchedProjects: readonly Project[],
   profiles: readonly ProjectInstanceOwner[],
   logDir: string,
-): Promise<IdleShutdownRoundReport> {
-  return await context.deps.withProvider(logDir, async (provider) => {
-    // 归属要看实例名，所以先列一次实例。本轮判定复用同一份快照。
-    const instances = await provider.listInstances()
-    const scopes = resolveProjectInstanceScopes(instances, profiles, watchedProjects)
-    return await runIdleShutdownRound(
-      {
-        listInstances: async () => instances,
-        exec: async (instanceId, command, execOptions) => {
-          await mkdir(join(logDir, instanceId), { recursive: true })
-          return await provider.exec(instanceId, command, execOptions)
-        },
-        readTextFile: async (path) => await readFile(path, 'utf8'),
-        powerOff: async (instanceId) => {
-          await provider.powerOff(instanceId)
-        },
-        commandLogPath: (instanceId, fileName) => join(logDir, instanceId, fileName),
-        clock: context.deps.clock,
-        logger: context.deps.logger,
+): Promise<{ readonly report: IdleShutdownRoundReport; readonly hadRunningInstance: boolean }> {
+  // 归属要看实例名，所以先列一次实例。本轮判定复用同一份快照。
+  const instances = await provider.listInstances({ refresh: true })
+  const scopes = resolveProjectInstanceScopes(instances, profiles, watchedProjects)
+  const report = await runIdleShutdownRound(
+    {
+      listInstances: async () => instances,
+      exec: async (instanceId, command, execOptions) => {
+        await mkdir(join(logDir, instanceId), { recursive: true })
+        return await provider.exec(instanceId, command, execOptions)
       },
-      scopes,
-    )
-  })
+      readTextFile: async (path) => await readFile(path, 'utf8'),
+      powerOff: async (instanceId) => {
+        await provider.powerOff(instanceId)
+      },
+      commandLogPath: (instanceId, fileName) => join(logDir, instanceId, fileName),
+      clock: context.deps.clock,
+      logger: context.deps.logger,
+    },
+    scopes,
+  )
+  return {
+    report,
+    hadRunningInstance: instances.some((instance) => instance.status === 'running'),
+  }
 }
 
 function describeOutcome(outcome: InstanceIdleOutcome): string {
@@ -163,6 +242,29 @@ function formatRoundLines(report: IdleShutdownRoundReport): readonly string[] {
   return lines
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
+/** 读空闲退避的下一次访问时刻。文件不存在表示没有退避。 */
+async function readNextAccess(store: StateStore): Promise<number | null> {
+  try {
+    const value = await store.readJson(IDLE_GUARD_NEXT_ACCESS_PATH, NEXT_ACCESS_SCHEMA)
+    try {
+      return parseIso(value.nextAt).getTime()
+    } catch (error: unknown) {
+      throw new StateFileInvalidError(
+        `空闲退避文件 ${IDLE_GUARD_NEXT_ACCESS_PATH} 的 nextAt 不是合法时间：${value.nextAt}。`,
+        { cause: error },
+      )
+    }
+  } catch (error: unknown) {
+    if (error instanceof StateFileMissingError) {
+      return null
+    }
+    throw error
+  }
+}
+
+/** 写空闲退避的下一次访问时刻。 */
+async function writeNextAccess(store: StateStore, atMs: number): Promise<void> {
+  await store.writeJson(IDLE_GUARD_NEXT_ACCESS_PATH, {
+    nextAt: beijingIso(new Date(atMs)),
+  })
 }

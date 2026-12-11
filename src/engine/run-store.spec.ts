@@ -136,3 +136,26 @@ describe('listForPlan', () => {
     expect(await fixture.store.listForPlan('plan-a')).toEqual([])
   })
 })
+
+describe('listAll', () => {
+  it('返回全部执行记录，按开始时刻升序', async () => {
+    // Arrange
+    const fixture = await createFixture()
+    const later = makeRun({ id: 'run-later', startedAt: '2026-01-01T00:10:00+08:00' })
+    const earlier = makeRun({ id: 'run-earlier', startedAt: '2026-01-01T00:00:00+08:00' })
+    await fixture.store.save(later)
+    await fixture.store.save(earlier)
+
+    // Act
+    const records = await fixture.store.listAll()
+
+    // Assert
+    expect(records.map((run) => run.id)).toEqual(['run-earlier', 'run-later'])
+  })
+
+  it('runs 目录不存在时返回空列表', async () => {
+    const fixture = await createFixture()
+
+    expect(await fixture.store.listAll()).toEqual([])
+  })
+})

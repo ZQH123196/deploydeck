@@ -412,8 +412,8 @@ describe('页面结构变化', () => {
     expect(() => parseInstanceList([row], OPTIONS)).toThrow(/西北B区/)
   })
 
-  it('解析结果为空数组时抛错，不返回空列表冒充结果', () => {
-    expect(() => parseInstanceList([], OPTIONS)).toThrow(/没有数据行/)
+  it('空列表是合法结果', () => {
+    expect(parseInstanceList([], OPTIONS)).toEqual([])
   })
 
   it('实例 ID 结构位置读错时抛错，不让名字冒充地址', () => {
@@ -489,7 +489,7 @@ describe('createInstanceListActions', () => {
     await actions.listInstances({ refresh: true })
 
     expect(clicked).toEqual(['.refresh-btn'])
-    expect(slept).toEqual([400])
+    expect(slept).toEqual([1000])
   })
 
   it('不要求刷新时不碰页面，直接读', async () => {
@@ -529,6 +529,11 @@ function makeChannel(
     click: async (selector: string): Promise<void> => {
       onClick?.(selector)
     },
+    clickAndWaitForResponse: async (selector: string): Promise<boolean> => {
+      onClick?.(selector)
+      return false
+    },
+    countVisible: async (): Promise<number> => 1,
     type: unsupported,
     waitFor: async (): Promise<void> => undefined,
     waitForGone: async (): Promise<void> => undefined,
@@ -603,6 +608,11 @@ describe('readInstanceStatus：只读状态', () => {
         click: async (selector: string): Promise<void> => {
           clicked.push(selector)
         },
+        clickAndWaitForResponse: async (selector: string): Promise<boolean> => {
+          clicked.push(selector)
+          return false
+        },
+        countVisible: async (): Promise<number> => 1,
         type: unsupported,
         waitFor: async (): Promise<void> => undefined,
         waitForGone: async (): Promise<void> => undefined,

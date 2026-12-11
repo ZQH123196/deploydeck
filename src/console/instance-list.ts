@@ -4,7 +4,8 @@
  * 分两半：读在页面里取原始结构与原文，判是纯函数。
  * `readInstanceRows` 只取 DOM，不做业务判断；`parseInstanceList` 不碰浏览器，单测直接喂真实样本。
  *
- * 判据：控制台改版必须抛 ConsoleParseError，不得返回空列表冒充结果。
+ * 判据：控制台改版必须抛 ConsoleParseError。空列表是合法结果：表格加载完成、
+ * 刷新完成、仍然没有数据行，表示账号下确实没有实例。
  * 「没有倒计时」与「倒计时解析失败」走两条路：前者得 null，后者抛错。
  */
 
@@ -279,11 +280,6 @@ export function parseInstanceList(
   options: ParseInstanceListOptions,
 ): ConsoleInstanceSnapshot[] {
   assertOptions(options)
-  if (rows.length === 0) {
-    throw new ConsoleParseError(
-      '实例列表页没有数据行：表格可能未加载、未登录或页面改版，不能把空列表当结果。',
-    )
-  }
   return rows.map((row) => parseInstanceRow(row, options))
 }
 
@@ -574,7 +570,13 @@ function describeRawRow(row: RawInstanceRow): string {
  * 判据：刷新是异步请求，页面没有可等的完成信号，只能在点击后等一个固定窗口。
  * 轮询本身会重复下一次读，因此单次读到的旧数据不会改变最终结论。
  */
-const REFRESH_SETTLE_MS = 400
+const REFRESH_SETTLE_MS = 1_000
+
+/** 等刷新请求的上限。超过就退回固定等待窗口，不把整轮拖死。 */
+const REFRESH_RESPONSE_TIMEOUT_MS = 10_000
+
+/** 响应到了之后留给前端重渲染的时间，毫秒。 */
+const REFRESH_RENDER_SETTLE_MS = 200
 
 /**
  * 页内直查读不到实例时，最多点几次刷新重读（缺口 3.2）。
@@ -607,8 +609,23 @@ async function refreshInstanceList(
   clock: Clock,
   settleMs: number,
 ): Promise<void> {
-  await channel.click(INSTANCE_LIST.refreshButton)
-  await clock.sleep(settleMs)
+  const count = await channel.countVisible(INSTANCE_LIST.refreshButton)
+  if (count !== 1) {
+    throw new ConsoleParseError(
+      `刷新按钮必须恰好一个，实际匹配 ${String(count)} 个：${INSTANCE_LIST.refreshButton}。` +
+        '页面可能改版，或页面还没有加载到实例列表。',
+    )
+  }
+  const waited = await channel.clickAndWaitForResponse(
+    INSTANCE_LIST.refreshButton,
+    '/api/v1/instance',
+    REFRESH_RESPONSE_TIMEOUT_MS,
+  )
+  if (waited) {
+    await clock.sleep(REFRESH_RENDER_SETTLE_MS)
+  } else {
+    await clock.sleep(settleMs)
+  }
 }
 
 export function createInstanceListActions(context: ConsoleActionContext): InstanceListPort {
@@ -616,7 +633,8 @@ export function createInstanceListActions(context: ConsoleActionContext): Instan
   return {
     async listInstances(options?: ListInstancesOptions): Promise<readonly ConsoleInstanceSnapshot[]> {
       await context.channel.goto(context.consoleUrl ?? CONSOLE_INSTANCE_LIST_URL)
-      await context.channel.waitFor(INSTANCE_LIST.row, context.timeoutMs)
+      // 等表格本身，不等数据行：没有实例时表格仍在，数据行为 0。
+      await context.channel.waitFor(INSTANCE_LIST.table, context.timeoutMs)
       if (options?.refresh === true) {
         await refreshInstanceList(context.channel, clock, REFRESH_SETTLE_MS)
       }

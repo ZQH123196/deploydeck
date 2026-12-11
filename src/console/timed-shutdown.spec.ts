@@ -187,6 +187,15 @@ class FakeConsoleChannel implements ConsoleChannel {
     throw new Error(`假 channel 不认识的点击选择器：${selector}`)
   }
 
+  async clickAndWaitForResponse(selector: string, _urlIncludes: string, _timeoutMs: number): Promise<boolean> {
+    await this.click(selector)
+    return false
+  }
+
+  async countVisible(_selector: string): Promise<number> {
+    return 1
+  }
+
   async type(selector: string, text: string): Promise<void> {
     if (selector !== `${DIALOG_SELECTOR} ${DIALOG.textInput}`) {
       throw new Error(`假 channel 只会往时间输入框写字，被要求：${selector}`)

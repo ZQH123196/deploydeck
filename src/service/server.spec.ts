@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { ConfigError } from '../errors.js'
-import { startHttpService, type ExecExecutor, type ServiceHandle } from './server.js'
+import {
+  startHttpService,
+  type AccessControl,
+  type ExecExecutor,
+  type ServiceHandle,
+} from './server.js'
 
 /**
  * 端口服务的行为用例。
@@ -14,12 +19,13 @@ afterEach(async () => {
   await Promise.all(handles.splice(0).map(async (handle) => handle.close()))
 })
 
-async function start(execute: ExecExecutor): Promise<ServiceHandle> {
+async function start(execute: ExecExecutor, access?: AccessControl): Promise<ServiceHandle> {
   const handle = await startHttpService({
     host: '127.0.0.1',
     port: 0,
     meta: { version: 'test', startedAt: '2026-12-10T03:00:00+08:00' },
     execute,
+    ...(access === undefined ? {} : { access }),
   })
   handles.push(handle)
   return handle
@@ -41,6 +47,64 @@ async function readFrames(response: Response): Promise<readonly Frame[]> {
 }
 
 describe('deploydeck 服务：端口入口', () => {
+  it('访问额度：status 返回用量，permit 每次追加固定额度', async () => {
+    let grants = 0
+    const status = {
+      domain: 'www.autodl.com',
+      profileKey: 'chrome-profile',
+      tenMinuteCount: 1,
+      tenMinuteLimit: 100,
+      dayCount: 10,
+      dayLimit: 1000,
+      hardStopAt: 1500,
+      remaining: 1490,
+      grants: 0,
+      nextTenMinuteAt: null,
+      nextAllowedAt: null,
+      warnings: [],
+    }
+    const handle = await start(async () => 0, {
+      status: async () => status,
+      permit: async () => {
+        grants += 1000
+        return { ...status, grants }
+      },
+    })
+
+    const statusResponse = await fetch(`${handle.url}/v1/access/status`)
+    expect(statusResponse.status).toBe(200)
+    expect((await statusResponse.json()) as Record<string, unknown>).toMatchObject({
+      domain: 'www.autodl.com',
+      dayCount: 10,
+    })
+
+    const permitResponse = await fetch(`${handle.url}/v1/access/permit`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    })
+    expect(permitResponse.status).toBe(200)
+    expect(((await permitResponse.json()) as Record<string, unknown>)['grants']).toBe(1000)
+  })
+
+  it('访问额度：permit 拒绝自定义 count', async () => {
+    const handle = await start(async () => 0, {
+      status: async () => {
+        throw new Error('本用例不应读状态')
+      },
+      permit: async () => {
+        throw new Error('本用例不应追加额度')
+      },
+    })
+
+    const response = await fetch(`${handle.url}/v1/access/permit`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ count: 500 }),
+    })
+    expect(response.status).toBe(400)
+  })
+
   it('健康检查返回进程信息', async () => {
     const handle = await start(async () => 0)
 

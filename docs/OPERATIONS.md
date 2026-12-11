@@ -121,8 +121,7 @@ deploydeck 不认识任何具体项目。接入一个项目只需在配置目录
 用法与节流：
 
 ```bash
-deploydeck idle-guard --once     # 巡一轮，看报告
-deploydeck idle-guard            # 常驻，缺省每 5 分钟一轮
+deploydeck idle-guard --once     # 巡一轮，看报告；生产循环随服务运行，不要用 CLI 常驻
 ```
 
 巡检间隔是 5 分钟，所以实际停机时刻会晚于「刚好 15 分钟」，最晚约 20 分钟。
@@ -211,7 +210,7 @@ deploydeck idle-guard            # 常驻，缺省每 5 分钟一轮
 
 | 取值 | 部署失败后 |
 |---|---|
-| `keep-container` | 容器保留，实例停机。人可进去查现场。到计划过期时由 `guard` 销毁。 |
+| `keep-container` | 容器保留，实例停机。人可进去查现场。到计划过期时由 `plan-guard` 销毁。 |
 | `destroy-container` | 当前与 `keep-container` 行为相同：保留容器并停机，不自动销毁。 |
 
 判据：自动判定失败只停机止损，不销毁容器。销毁入口只有 `teardown` 命令一条。
@@ -301,7 +300,8 @@ deploydeck 的常驻进程由 pm2 托管，监听 `127.0.0.1:8787`。多条命�
 各自独占一个控制台标签页。启停都用 pm2：
 
 ```bash
-pm2 start ecosystem.config.cjs    # 第一次：起 service、guard、idle-guard
+pm2 delete deploydeck-guard deploydeck-idle-guard   # 旧的三应用形态，升级后删掉
+pm2 start ecosystem.config.cjs    # 只有一个应用：service
 pm2 restart deploydeck-service    # 重新 build 之后必须重启服务
 pm2 stop deploydeck-service
 deploydeck service status         # 是否运行、地址、pid、版本
@@ -311,10 +311,44 @@ deploydeck service status         # 是否运行、地址、pid、版本
 
 1. 同时只能有一个服务。第二个进程因端口被占用而拒绝启动。
 2. 重新 build 之后不重启服务，跑的还是旧构建。
-3. `guard` 与 `idle-guard` 是服务的客户端，连不上就退出，pm2 按 `restart_delay` 重试。
-4. `guard` 需要 `DEPLOYDECK_BALANCE_WARN_BELOW_YUAN`；不配置时它启动即退出，pm2 会反复重启。
+3. `idle-guard` 与 `plan-guard` 循环在服务进程内运行，不再有独立的守护进程。
+4. `idle-guard` 常开。`plan-guard` 默认关；置 `DEPLOYDECK_PLAN_GUARD_ENABLED=1` 才启动，且必须同时配置余额阈值。
+5. CLI 只保留排障入口，不参与生产常驻。
 
 细节见 [CLI 命令面](cli.md) 第 2.16 节。
+
+## 3.2 控制台访问额度
+
+服务对所有控制台访问统一计数。计数单位是整页刷新、点击与输入。
+纯 DOM 读取与 SSH 不计。10 分钟窗口与 3 秒间隔按域名；24 小时额度按域名加 Chrome profile。
+
+| 限制 | 值 |
+|---|---|
+| 10 分钟滑动窗口 | 100 次 |
+| 整页刷新间隔 | 3 秒 |
+| 24 小时滑动窗口 | 1000 次 |
+| 操作上限冗余额度 | 基础额度的 50% |
+| 硬停线 | 有效额度的 150% |
+
+查看与追加额度：
+
+```bash
+curl -sS http://127.0.0.1:8787/v1/access/status
+curl -sS -X POST http://127.0.0.1:8787/v1/access/permit
+```
+
+许可每次固定加 1000 次。端点不接受 `count`，带任何字段的请求体都会被拒绝。
+
+每次访问写一行 `access/events.jsonl`：时刻、域名、profile、动作、原因、结果。
+被拒绝的访问也记录，但不计入额度。
+
+判据：
+
+1. 80%、100%、120%、140% 各写一条警告。
+2. 超过基础额度自动使用操作上限冗余额度，不打断正在执行的命令。
+3. 到硬停线后不再发起新的控制台动作；已完成步骤的结果保留；命令退出码 2。
+4. 许可额度 24 小时后过期，没用完作废。
+5. 10 分钟窗口超限时交互命令排队等待，守护循环退避。
 
 ## 4. 首次使用
 
@@ -343,13 +377,13 @@ deploydeck login
 | `DEPLOYDECK_CONFIG_DIR` | `~/.config/deploydeck` | 配置目录 | 全部 |
 | `DEPLOYDECK_STATE_DIR` | `~/.local/state/deploydeck` | 状态目录 | 全部 |
 | `DEPLOYDECK_CDP_PORT` | `9222` | 专用 Chrome 的 CDP 端口 | 需要控制台的命令 |
-| `DEPLOYDECK_CHROME_LAUNCH_BACKGROUND` | `0` | 后台启动 Chrome（最小化、不抢前台）。只支持 WSL 调 Windows Chrome | 需要控制台的命令 |
 | `DEPLOYDECK_CHROME_EXECUTABLE` | 按平台自动查找 | 专用 Chrome 的绝对路径 | 需要控制台的命令 |
-| `DEPLOYDECK_BALANCE_WARN_BELOW_YUAN` | 无 | 余额告警阈值，元 | 只有 `guard` |
+| `DEPLOYDECK_BALANCE_WARN_BELOW_YUAN` | 无 | 余额告警阈值，元 | 只有 `plan-guard` |
+| `DEPLOYDECK_PLAN_GUARD_ENABLED` | `0` | 是否随服务启动 `plan-guard` | 服务进程 |
 | `DEPLOYDECK_SERVICE_HOST` | `127.0.0.1` | 服务监听地址 | 服务进程 |
-| `DEPLOYDECK_SERVICE_PORT` | `8787` | 服务监听端口 | 服务进程与客户端 |
+| `DEPLOYDECK_SERVICE_PORT` | `8787` | 服务监听端口 | 服务进程与调用方 |
 
-判据：`DEPLOYDECK_BALANCE_WARN_BELOW_YUAN` 没有默认值。不配置时 `guard` 启动即报错（退出码 2）。
+判据：`DEPLOYDECK_BALANCE_WARN_BELOW_YUAN` 没有默认值。不配置时 `plan-guard` 启动即报错（退出码 2）。
 
 专用 Chrome 的 user-data-dir 与 WSL 下的落点已有正确默认值，一般不用配。
 要改可查 [CLI 命令面](cli.md) 的环境变量一览。
@@ -466,14 +500,14 @@ deploydeck teardown <planId>
 ### 5.5 计划层守护
 
 ```bash
-DEPLOYDECK_BALANCE_WARN_BELOW_YUAN=20 deploydeck guard
+DEPLOYDECK_PLAN_GUARD_ENABLED=1 DEPLOYDECK_BALANCE_WARN_BELOW_YUAN=20 pm2 restart deploydeck-service
 ```
 
-前台常驻，每 5 分钟一轮，做三件事：
+生产形态下由服务进程每 5 分钟跑一轮，做三件事：
 
 1. 过期的生效计划：销毁绑定实例，确认消失后记账并关闭计划。
 2. 超预算的计划：销毁并关闭。
-3. 读账户余额，低于阈值时告警。
+3. 读账户余额，低于阈值时告警。没有生效计划时改为每小时读一次。
 
 | 参数 | 含义 |
 |---|---|
@@ -484,11 +518,12 @@ DEPLOYDECK_BALANCE_WARN_BELOW_YUAN=20 deploydeck guard
 判据：
 
 1. 浏览器连不上时降级为告警，进程不退出，已有实例不受影响。
-2. `guard` 的退出码不因 `escalated` 或降级而改变。
-3. `guard` 只处理计划。它不扫描实例列表，也不关机任何不在计划里的实例。
-4. 系统级自启动属后续阶段。要常驻，得人自己把它挂在终端或自管的进程里。
+2. 控制台访问硬停不降级：抛 `CONSOLE_ACCESS_BLOCKED`，守护按 `retryAt` 退避；给不出时刻时 1 小时后重查。
+3. `plan-guard --once` 的退出码不因 `escalated` 或降级而改变。
+4. `plan-guard` 只处理计划。它不扫描实例列表，也不关机任何不在计划里的实例。
+5. 默认不启用。首次启用先跑 `deploydeck plan-guard --once --json`，确认它读到的计划与实例与人工看到的一致。
 
-不做第三层兜底：`guard` 不扫描「运行中但没有生效计划」的实例。
+不做第三层兜底：`plan-guard` 不扫描「运行中但没有生效计划」的实例。
 这类实例会一直计费，必须人工处理。判据与后果见 `docs/plan-and-budget.md` 第 5.2 节。
 处理入口是 `deploydeck power <instanceId> --off`。
 
@@ -632,7 +667,7 @@ deploydeck shell <instanceId> -- '<命令>'
 | `status` | 查看计划、实例、花费、账本 | 有生效计划时需要 |
 | `teardown <planId>` | 销毁实例、记账、关闭计划 | 是 |
 | `login` | 打开专用 Chrome 等人登录 | 是 |
-| `guard [--once]` | 前台常驻守护 | 是 |
+| `plan-guard [--once]` | 计划层守护；生产随服务运行，`--once` 排障 | 是 |
 | `shell <instanceId>` | 进入交互式终端（PTY） | 是 |
 | `shell <instanceId> -- <cmd>` | 用登录 shell 跑一条命令并返回远端退出码（走 exec，不开 PTY） | 是 |
 | `power <instanceId> --on\|--off` | 开机或关机，并核实终态 | 是 |
@@ -763,7 +798,7 @@ deploydeck teardown "$plan_id" --json
 2. 不要自动执行 `teardown` 之外的重试。`teardown` 返回退出码 2 时停下，把实例 ID 报给用户。
 3. `run` 返回 `stray` 时实例仍在，必须提示用户进容器查现场或立刻 `teardown`。
 4. 不要用 `--create-plan` 绕过计划。它是人工授权开关，不是默认行为。
-5. 关掉浏览器窗口不影响平台定时关机，但会让 `guard` 与后续命令全部降级。
+5. 关掉浏览器窗口不影响平台定时关机，但会让 `plan-guard` 与后续命令全部降级。
 6. 不要声称 `run` 成功等于环境就绪。装环境、拉代码、起服务要另跑命令确认。
 
 ## 9. 文件落点
@@ -843,7 +878,7 @@ deploydeck login
 2. 手工关机并释放。
 3. 确认列表里不再有它。
 
-deploydeck 不自动重试。计划状态停在 `escalated`，`guard` 只巡检 `active` 计划，不会再处理它。
+deploydeck 不自动重试。计划状态停在 `escalated`，`plan-guard` 只巡检 `active` 计划，不会再处理它。
 
 ### 10.3 执行失败但实例保留（`run` 状态 `stray`）
 
@@ -903,7 +938,7 @@ deploydeck 靠页面结构定位。页面改版会让全部控制面动作失效
 | 一台实例一个部署单元 | 实例对外只有两个端口 |
 | 克隆配额 | 每天 10 次（界面显示） |
 | 连续关机释放 | 15 天。超过未处理会被平台回收 |
-| `guard` 自启动 | Phase 2 不做，需人自行常驻 |
+| `plan-guard` 自启动 | 随服务启动；默认关，置 `DEPLOYDECK_PLAN_GUARD_ENABLED=1` 开启 |
 | `plan extend` / `ledger` | 未实现 |
 | 交互式终端 | 不做跳板机、文件传输。端口转发走独立的 `tunnel` 命令 |
 | 无卡模式 | 只由部署配置显式指定；已有卡运行的实例不会被自动关机重开。要换形态用 `switch` |

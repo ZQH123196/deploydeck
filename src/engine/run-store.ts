@@ -54,6 +54,12 @@ export interface RunStore {
    * runs 目录不存在视为空集（还没执行过）；某份记录损坏仍然抛错，不跳过。
    */
   listForPlan(planId: string): Promise<readonly Run[]>
+  /**
+   * 列出全部执行记录，按 `startedAt` 升序。
+   *
+   * `idle-guard` 靠它判断有没有进行中的 run。只读 `runs/*.jsonc`，不碰目录里的日志与截图。
+   */
+  listAll(): Promise<readonly Run[]>
   /** 锁内整份重写 `runs/<runId>.jsonc`。写入前按 schema 校验。 */
   save(run: Run): Promise<void>
 }
@@ -82,34 +88,11 @@ export function createRunStore(store: StateStore): RunStore {
     },
 
     listForPlan: async (planId) => {
-      const directoryPath = await store.resolve(RUNS_DIRECTORY)
-      let fileNames: string[]
-      try {
-        fileNames = await readdir(directoryPath)
-      } catch (error: unknown) {
-        if (isErrnoCode(error, 'ENOENT')) {
-          return []
-        }
-        throw error
-      }
-
-      const records: Run[] = []
-      // 文件名即执行 id，排序让输出稳定，不依赖文件系统目录顺序。
-      for (const fileName of fileNames.sort()) {
-        if (!fileName.endsWith(RUN_FILE_SUFFIX)) {
-          continue
-        }
-        const run = await store.readJson(`${RUNS_DIRECTORY}/${fileName}`, RunSchema)
-        if (run.planId === planId) {
-          records.push(run)
-        }
-      }
-      // 按真实时刻排序，不按字符串：秒级与毫秒级两种 ISO 形状的字典序与实际先后不一致。
-      return records.sort((left, right) => {
-        const delta = parseIso(left.startedAt).getTime() - parseIso(right.startedAt).getTime()
-        return delta !== 0 ? delta : left.id.localeCompare(right.id)
-      })
+      const records = await readAllRuns(store)
+      return records.filter((run) => run.planId === planId)
     },
+
+    listAll: async () => await readAllRuns(store),
 
     save: async (run) => {
       // 先校验再落盘：坏数据一写进状态目录就再也修不回来。
@@ -121,6 +104,33 @@ export function createRunStore(store: StateStore): RunStore {
       })
     },
   }
+}
+
+async function readAllRuns(store: StateStore): Promise<readonly Run[]> {
+  const directoryPath = await store.resolve(RUNS_DIRECTORY)
+  let fileNames: string[]
+  try {
+    fileNames = await readdir(directoryPath)
+  } catch (error: unknown) {
+    if (isErrnoCode(error, 'ENOENT')) {
+      return []
+    }
+    throw error
+  }
+
+  const records: Run[] = []
+  // 文件名即执行 id，排序让输出稳定，不依赖文件系统目录顺序。
+  for (const fileName of fileNames.sort()) {
+    if (!fileName.endsWith(RUN_FILE_SUFFIX)) {
+      continue
+    }
+    records.push(await store.readJson(`${RUNS_DIRECTORY}/${fileName}`, RunSchema))
+  }
+  // 按真实时刻排序，不按字符串：秒级与毫秒级两种 ISO 形状的字典序与实际先后不一致。
+  return records.sort((left, right) => {
+    const delta = parseIso(left.startedAt).getTime() - parseIso(right.startedAt).getTime()
+    return delta !== 0 ? delta : left.id.localeCompare(right.id)
+  })
 }
 
 /** 某一步的日志文件绝对路径。SSH 通道把完整输出写到这里，Run 记录里也记它。 */

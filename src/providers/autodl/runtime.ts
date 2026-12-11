@@ -1,5 +1,6 @@
 import { isAbsolute } from 'node:path'
 import { openConsoleSession, type ConsoleSession } from '../../console/channel-factory.js'
+import type { ConsoleAccessGate } from '../../console/access-gate.js'
 import { createCloneActions } from '../../console/clone.js'
 import { createInstanceListActions } from '../../console/instance-list.js'
 import type {
@@ -96,6 +97,8 @@ export interface AutodlProviderOptions {
   /** 注入时钟。测试用；真实运行不传。 */
   readonly clock?: Clock
   readonly logger?: Logger
+  /** 控制台访问闸门。真实运行必须给；单测可省略。 */
+  readonly accessGate?: ConsoleAccessGate
 }
 
 export interface AutodlRuntime {
@@ -127,6 +130,7 @@ export async function openAutodlProvider(options: AutodlProviderOptions): Promis
     chromeProfileDir: options.chromeProfileDir,
     pageBinding: options.pageBinding,
     backgroundLaunch: options.backgroundLaunch ?? false,
+    ...(options.accessGate === undefined ? {} : { accessGate: options.accessGate }),
     ...(options.wsl === undefined ? {} : { wsl: options.wsl }),
     ...(options.logger === undefined ? {} : { logger: options.logger }),
   })

@@ -60,13 +60,11 @@ Phase 2 命令面已接通，真机全链路已实测通过（2026-11-25，AutoD
 | `creds`：读取实例的 SSH 登录信息，密码只进 stdout | 可用 |
 | `tunnel`：把实例的远端端口转发到本机回环 | 可用 |
 | 无卡模式开机（`powerOnMode: no-gpu`） | 可用；真机未验证 |
-| `guard`：计划层守护（过期计划销毁、预算熔断、余额告警） | 可用；系统级自启动未实现 |
-| `idle-guard`：有卡机闲置停机（项目清单给 `apps` 与 `idleMinutes`） | 可用；只动生效计划绑定的实例 |
+| `plan-guard`：计划层守护（过期计划销毁、预算熔断、余额告警） | 随服务运行；默认关 |
+| `idle-guard`：有卡机闲置停机（项目清单给 `apps` 与 `idleMinutes`） | 随服务运行；只动归属明确且闲置的实例，不看计划 |
 | AutoDL provider：控制台动作 + SSH 数据面 | 已接入 |
 | 首批接入样例：asyncProxyServer | 配置就绪；真机未验证 |
 | `plan extend` / `ledger` | 未实现 |
-| `guard` 系统级自启动 | 未实现 |
-
 未实现的命令打印 `[NOT IMPLEMENTED]`，退出码 2。
 
 ## 测试
@@ -102,21 +100,25 @@ pnpm dev -- --help
 
 ### 常驻服务
 
-deploydeck 常驻一个服务进程，监听 `127.0.0.1:8787`。CLI 只是 HTTP 客户端：
-它把 argv 发给服务，把输出与退出码收回。命令在服务里并行执行，各自独占一个控制台标签页。
+deploydeck 生产形态只有一个服务进程，监听 `127.0.0.1:8787`。
+守护循环在服务进程内装配。命令在服务里并行执行，各自独占一个控制台标签页。
+CLI 只保留排障入口，不参与生产常驻。
 
 ```bash
-pm2 start ecosystem.config.cjs    # service、guard、idle-guard
+pm2 delete deploydeck-guard deploydeck-idle-guard   # 旧的三应用形态，升级后删掉
+pm2 start ecosystem.config.cjs    # 只有一个应用：service
 pm2 restart deploydeck-service    # 重新 build 之后必须重启
 deploydeck service status         # 在不在、地址、pid、版本
 ```
 
-服务只有两个入口：
+服务入口：
 
 | 方法 | 路径 | 作用 |
 |---|---|---|
 | `GET` | `/v1/health` | 服务状态 |
 | `POST` | `/v1/exec` | 执行命令，响应 NDJSON：`stream` 帧与 `exit` 帧 |
+| `GET` | `/v1/access/status` | 当前控制台访问额度、用量与下次可用时刻 |
+| `POST` | `/v1/access/permit` | 追加一次固定许可额度（+1000）。无请求体；带字段即拒绝 |
 
 ```bash
 curl -sS http://127.0.0.1:8787/v1/exec \
@@ -132,10 +134,10 @@ curl -sS http://127.0.0.1:8787/v1/exec \
 | `DEPLOYDECK_STATE_DIR` | `~/.local/state/deploydeck` | 存放计划、运行记录、账本、日志 |
 | `DEPLOYDECK_CDP_PORT` | `9222` | 专用 Chrome 的 CDP 端口 |
 | `DEPLOYDECK_CHROME_PROFILE_DIR` | WSL 下 `%LOCALAPPDATA%\deploydeck\chrome-profile`，其余 `<状态目录>/chrome-profile` | 专用 Chrome 的 user-data-dir。不落配置目录：Chrome 会往里写登录态，配置目录机器只读。WSL 下必须落 Windows 本地磁盘，`\\wsl.localhost` 上的 LevelDB 加锁失败会让登录态写不进磁盘 |
-| `DEPLOYDECK_CHROME_LAUNCH_BACKGROUND` | `0` | 后台启动 Chrome：窗口最小化、不抢前台。只支持 WSL 调 Windows Chrome；其他平台置 `1` 会直接报错 |
 | `DEPLOYDECK_WINDOWS_PROFILE_ROOT` | `%LOCALAPPDATA%` | WSL 下 Chrome profile 的 Windows 根目录 |
 | `DEPLOYDECK_CHROME_EXECUTABLE` | 按平台自动查找 | 专用 Chrome 可执行文件绝对路径。自动查找失败时用它指定 |
-| `DEPLOYDECK_BALANCE_WARN_BELOW_YUAN` | 无默认值 | 余额告警阈值，元。只有 `guard` 需要；不配置时 `guard` 启动即报错 |
+| `DEPLOYDECK_BALANCE_WARN_BELOW_YUAN` | 无默认值 | 余额告警阈值，元。只有 `plan-guard` 需要；不配置时 `plan-guard` 启动即报错 |
+| `DEPLOYDECK_PLAN_GUARD_ENABLED` | `0` | 是否随服务启动 `plan-guard`。`1` 开启 |
 | `DEPLOYDECK_SERVICE_HOST` | `127.0.0.1` | 服务监听地址 |
 | `DEPLOYDECK_SERVICE_PORT` | `8787` | 服务监听端口 |
 
@@ -177,12 +179,13 @@ deploydeck shell <instanceId> -- '<命令>'
 
 `run` 成功只说明实例已就绪可连。业务服务是否可用要由你自己的命令确认。
 
-计划过期后的兜底是 `deploydeck guard`：它每 5 分钟巡检一次过期计划并销毁绑定实例，
-同时做预算熔断与余额告警。系统级自启动（pm2 / systemd）属 Phase 3，本期需要人把它挂在
-终端或自管的常驻进程里。余额告警阈值必须显式配置：
+计划过期后的兜底是 `plan-guard`：它随服务进程每 5 分钟巡检一次过期计划并销毁绑定实例，
+同时做预算熔断与余额告警。它默认关闭；启用必须显式打开并配置余额阈值：
 
 ```bash
-DEPLOYDECK_BALANCE_WARN_BELOW_YUAN=20 deploydeck guard --once
+DEPLOYDECK_PLAN_GUARD_ENABLED=1 \
+DEPLOYDECK_BALANCE_WARN_BELOW_YUAN=20 \
+pm2 restart deploydeck-service
 ```
 
 完整命令、参数与 `--json` 输出形状见 [CLI 命令面](docs/cli.md)。

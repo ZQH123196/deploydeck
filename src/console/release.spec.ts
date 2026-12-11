@@ -115,6 +115,15 @@ class FakeConsoleChannel implements ConsoleChannel {
     this.clicks.push(selector)
   }
 
+  async clickAndWaitForResponse(selector: string, _urlIncludes: string, _timeoutMs: number): Promise<boolean> {
+    await this.click(selector)
+    return false
+  }
+
+  async countVisible(_selector: string): Promise<number> {
+    return 1
+  }
+
   async type(_selector: string, _text: string): Promise<void> {
     throw new Error('销毁链不向输入框写文字')
   }

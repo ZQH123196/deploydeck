@@ -47,7 +47,7 @@ Run      计划下的一次动作。记录每一步结果。
 
 | 取值 | 部署失败后容器怎么办 |
 |---|---|
-| `keep-container` | 容器保留，实例停机。人可进去查现场。到计划过期时刻由 `guard` 销毁。 |
+| `keep-container` | 容器保留，实例停机。人可进去查现场。到计划过期时刻由 `plan-guard` 销毁。 |
 | `destroy-container` | 当前与 `keep-container` 行为相同：保留容器并停机，不自动销毁。 |
 
 默认值是 `keep-container`。
@@ -129,7 +129,7 @@ stateDiagram-v2
 | 层 | 触发者 | 动作 | 实现状态 |
 |---|---|---|---|
 | 平台层 | provider | 创建容器时设置平台定时关机（`timedShutdown` 能力为是时） | 已实现 |
-| 计划层 | `deploydeck guard` | 到 `expiresAt` 或花到预算上限时主动执行销毁链 | 已实现 |
+| 计划层 | 服务内的 `plan-guard` 循环 | 到 `expiresAt` 或花到预算上限时主动执行销毁链 | 已实现；默认关 |
 
 判据：平台层缺能力时拒绝创建计划（`createPlan` 在 `timedShutdown=false` 时报错）。
 
@@ -139,20 +139,20 @@ stateDiagram-v2
 
 | 参数 | 取值 | 说明 |
 |---|---|---|
-| 巡检间隔 | 5 分钟 | `guard --interval-minutes` 的默认值 |
-| 单轮处理范围 | 过期的生效计划、到预算上限的生效计划 | 见 `docs/cli.md` 的 `guard` 一节 |
+| 巡检间隔 | 5 分钟 | `plan-guard --interval-minutes` 的默认值 |
+| 单轮处理范围 | 过期的生效计划、到预算上限的生效计划 | 见 `docs/cli.md` 的 `plan-guard` 一节 |
 | 账户余额告警阈值 | 必须显式配置 | `DEPLOYDECK_BALANCE_WARN_BELOW_YUAN`，无默认值 |
 
 浏览器不可用时，守护层降级为告警：记 error 日志、下一轮重试，不退出进程，
-不影响已有实例。系统级自启动（pm2 / systemd）属后续阶段。
+不影响已有实例。循环随服务进程装配；`plan-guard` 默认关。
 
 判据：单轮巡检失败不得影响已有容器，也不得退出进程。
 
 ### 5.2 无生效计划的实例需人工处理
 
-`guard` 不扫描实例列表，也不销毁任何不在计划里的实例。
+`plan-guard` 不扫描实例列表，也不销毁任何不在计划里的实例。
 
-判据：`guard` 只处理「状态为 `active` 的计划」这一种对象。它读的入口是计划文件，
+判据：`plan-guard` 只处理「状态为 `active` 的计划」这一种对象。它读的入口是计划文件，
 不是控制台实例列表。
 
 后果：以下实例不会被任何自动化流程关机，会一直计费。
@@ -162,9 +162,9 @@ stateDiagram-v2
 3. 用 `deploydeck power` 开起来的、本来就不属于任何计划的实例。
 
 处理方式：人工核对控制台实例列表，对确认无用的实例执行 `deploydeck power <instanceId> off`。
-这一步没有自动化兜底，不要指望 `guard` 替你做。
+这一步没有自动化兜底，不要指望 `plan-guard` 替你做。
 
-理由：自动销毁不在计划里的实例要求 `guard` 能区分「本工具创建的」与「别人创建但共用同一账户的」。
+理由：自动销毁不在计划里的实例要求 `plan-guard` 能区分「本工具创建的」与「别人创建但共用同一账户的」。
 控制台列表里没有这个区分字段，猜错就会销毁别人的机器。
 
 ## 6. 预算熔断
@@ -234,6 +234,6 @@ spentYuan = Σ over 容器 (pricePerHourYuan × runningHours)
 
 判据：部署器在容器销毁前，必须先把本步日志落盘并 flush。
 
-理由：容器消失后（`teardown`、`guard` 销毁），现场只剩本机日志。
+理由：容器消失后（`teardown`、`plan-guard` 销毁），现场只剩本机日志。
 
 判据：日志里不得出现凭据明文。凭据只记引用名。

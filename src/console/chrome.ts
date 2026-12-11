@@ -288,8 +288,8 @@ export function createChromeEnvironment(options: { readonly wsl?: boolean } = {}
       // 先判平台再建进程：不支持后台启动时必须在启动任何东西之前失败。
       if (launchOptions.background && !wsl) {
         throw new ChromeBackgroundLaunchUnavailableError(
-          'DEPLOYDECK_CHROME_LAUNCH_BACKGROUND=1 只支持 WSL 调 Windows Chrome。' +
-            '其他平台请改为 0（窗口出现在桌面上）。未启动任何浏览器。',
+          '后台启动只支持 WSL 调 Windows Chrome。' +
+            '其他平台请改为前台启动（窗口出现在桌面上）。未启动任何浏览器。',
         )
       }
       if (!launchOptions.background) {

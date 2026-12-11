@@ -10,7 +10,7 @@ import { planSettlementLockName, type PlanStore } from './plan-store.js'
 /**
  * 计划结算：账本行生成、计划关闭、计划转 ESCALATED / STOPPED-PENDING-SETTLEMENT。
  *
- * 三条路径共用这一份实现：`teardown`、`guard` 的过期/超预算销毁、以及后续
+ * 三条路径共用这一份实现：`teardown`、`plan-guard` 的过期/超预算销毁、以及后续
  * 任何「实例已确认消失」的收尾。判据见 docs/plan-and-budget.md 第 7.1 节：
  * 账本是事实，`plan.spentYuan` 是它的投影；封口一行就把金额记回计划。
  *
@@ -178,7 +178,7 @@ export async function markPlanEscalated(
 /**
  * 计划转 `stopped-pending-settlement`：实例已确认停机，钱停了；账还没结。
  *
- * 判据：本状态只由「实例已确认不再运行」的路径写入。写它之后 `guard` 会补做结算。
+ * 判据：本状态只由「实例已确认不再运行」的路径写入。写它之后 `plan-guard` 会补做结算。
  */
 export async function markPlanStoppedPendingSettlement(
   stores: Pick<PlanSettlementStores, 'planStore'>,

@@ -1328,7 +1328,7 @@ describe('run：失败报错的现场信息', () => {
     expect(error.message).not.toContain('项目目录')
     expect(error.message).toContain('SSH 登录列')
     expect(error.message).toContain(run.logDir)
-    expect(error.message).toContain('deploydeck guard')
+    expect(error.message).toContain('deploydeck plan-guard')
     expect(error.message).toContain('deploydeck teardown')
   })
 

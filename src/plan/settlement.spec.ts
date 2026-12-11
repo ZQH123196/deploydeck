@@ -17,7 +17,7 @@ import { createStateStore } from '../state/store.js'
  * 结算层的账本判据。
  *
  * 这里是账本封口的最后一道闸：同一实例生命周期只允许一行账。
- * 上一道闸在各调用方（`teardown` / `guard`）自己判断「要不要造 entry」，
+ * 上一道闸在各调用方（`teardown` / `plan-guard`）自己判断「要不要造 entry」，
  * 但两个进程可能同时判断，所以本层必须再判一次。本文件锁死这一次。
  *
  * 状态目录用 `.tmp/` 下的真实临时目录，不连数据库、不连网络。

@@ -9,6 +9,7 @@ import {
   type CallToolRequest,
 } from '@modelcontextprotocol/sdk/types.js'
 import type { BrowserContext } from 'playwright'
+import type { ConsoleAccessKind } from './access-gate.js'
 import { buildMcpCallRecord, toJsonLine } from './mcp-call-log.js'
 
 /**
@@ -55,6 +56,57 @@ export const MCP_CAPABILITIES = [
   'vision',
 ] as const
 
+/**
+ * MCP 工具到控制台访问类型的映射。
+ *
+ * 判据（ADR-0003 第 6 条）：只计会发出控制台请求的动作。快照、截图、求值、
+ * 控制台消息、网络记录都只读本地页面，不计数。`browser_evaluate` 可能读写 DOM，
+ * 但它不是导航、点击或输入，按“纯读取不计”处理。
+ */
+const MCP_TOOL_ACCESS_KINDS: Readonly<Record<string, ConsoleAccessKind>> = Object.freeze({
+  browser_navigate: 'navigation',
+  browser_navigate_back: 'navigation',
+  browser_click: 'click',
+  browser_press_key: 'click',
+  browser_select_option: 'click',
+  browser_file_upload: 'click',
+  browser_drag: 'click',
+  browser_drop: 'click',
+  browser_handle_dialog: 'click',
+  browser_hover: 'click',
+  browser_mouse_click_xy: 'click',
+  browser_mouse_down: 'click',
+  browser_mouse_up: 'click',
+  browser_mouse_drag_xy: 'click',
+  // 任意 Playwright 代码无法判断是读还是写。按一次点击保守计数，避免绕过闸门。
+  browser_run_code_unsafe: 'click',
+  browser_type: 'input',
+  browser_fill_form: 'input',
+})
+
+/**
+ * 一个 MCP 工具对应的访问类型。只读工具返回 null，不计数。
+ *
+ * `browser_tabs` 要读参数：只有 `action=new` 且带 `url` 才产生一次整页加载；
+ * 列出、选择、关闭标签页都不发控制台请求。
+ */
+export function mcpToolAccessKind(toolName: string, args?: unknown): ConsoleAccessKind | null {
+  if (toolName === 'browser_tabs') {
+    const action = readStringField(args, 'action')
+    const url = readStringField(args, 'url')
+    return action === 'new' && url !== null && url.length > 0 ? 'navigation' : null
+  }
+  return MCP_TOOL_ACCESS_KINDS[toolName] ?? null
+}
+
+function readStringField(value: unknown, field: string): string | null {
+  if (typeof value !== 'object' || value === null) {
+    return null
+  }
+  const fieldValue = (value as Record<string, unknown>)[field]
+  return typeof fieldValue === 'string' ? fieldValue : null
+}
+
 /** MCP 服务内部的一条请求处理器。 */
 type RequestHandler = (request: unknown, extra: unknown) => Promise<unknown>
 
@@ -89,6 +141,8 @@ export interface EmbeddedMcpOptions {
   readonly callLogPath: string
   /** 自动命名产物（截图等）的落盘目录。 */
   readonly outputDir: string
+  /** 每次工具调用前的闸门钩子。硬停时抛错，调用不转发。 */
+  readonly beforeToolCall?: (toolName: string, args: unknown) => Promise<void>
 }
 
 export interface EmbeddedMcp {
@@ -130,6 +184,7 @@ export async function createEmbeddedMcp(options: EmbeddedMcpOptions): Promise<Em
     let outcome: unknown
     let succeeded = false
     try {
+      await options.beforeToolCall?.(typed.params.name, typed.params.arguments)
       const result = (await handlers.callTool(request, extra)) as { readonly isError?: boolean }
       outcome = result
       succeeded = result.isError !== true

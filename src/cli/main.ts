@@ -13,7 +13,7 @@ import {
   type ExitCode,
 } from '../errors.js'
 import { createRealCliDependencies, type CliDependencies } from './dependencies.js'
-import { DEFAULT_GUARD_INTERVAL_MINUTES, runGuardCommand } from './commands/guard.js'
+import { DEFAULT_PLAN_GUARD_INTERVAL_MINUTES, runPlanGuardCommand } from './commands/plan-guard.js'
 import {
   DEFAULT_IDLE_GUARD_INTERVAL_MINUTES,
   runIdleGuardCommand,
@@ -178,12 +178,12 @@ function registerRunCommands(program: Command, deps: CliDependencies): void {
 
   withJsonOption(
     program
-      .command('guard')
-      .description('前台常驻守护：巡检过期计划、预算熔断与账户余额')
+      .command('plan-guard')
+      .description('计划层守护：巡检过期计划、预算熔断与账户余额。生产随服务运行，CLI 只保留 --once 排障')
       .option(
         '--interval-minutes <n>',
         '巡检间隔分钟数',
-        String(DEFAULT_GUARD_INTERVAL_MINUTES),
+        String(DEFAULT_PLAN_GUARD_INTERVAL_MINUTES),
       )
       .option('--once', '只巡一轮就退出，供测试与人工排查用'),
   ).action(
@@ -192,10 +192,10 @@ function registerRunCommands(program: Command, deps: CliDependencies): void {
       command: Command,
     ) => {
       const intervalMinutes = readPositiveIntegerOption(
-        commandOptions.intervalMinutes ?? String(DEFAULT_GUARD_INTERVAL_MINUTES),
+        commandOptions.intervalMinutes ?? String(DEFAULT_PLAN_GUARD_INTERVAL_MINUTES),
         '--interval-minutes',
       )
-      await runGuardCommand(contextOf(deps, command), {
+      await runPlanGuardCommand(contextOf(deps, command), {
         intervalMinutes,
         once: commandOptions.once === true,
       })
@@ -205,7 +205,7 @@ function registerRunCommands(program: Command, deps: CliDependencies): void {
   withJsonOption(
     program
       .command('idle-guard')
-      .description('前台常驻守护：有卡机 pm2 日志停了就停机，限制由项目清单给出')
+      .description('有卡机闲置停机：pm2 日志停了就停机。生产随服务运行，CLI 只保留 --once 排障')
       .option(
         '--interval-minutes <n>',
         '巡检间隔分钟数',
@@ -682,7 +682,8 @@ async function flushStream(stream: NodeJS.WriteStream): Promise<void> {
  *   本地执行会重新出现两个进程共用一个浏览器页面的老问题。
  */
 async function runEntryPoint(argv: readonly string[]): Promise<ExitCode> {
-  const deps = createRealCliDependencies({ pageBinding: 'shared' })
+  // 本地执行只用于 service / mcp / 帮助：一律不抢前台。login 走服务，由服务单独放开。
+  const deps = createRealCliDependencies({ pageBinding: 'shared', backgroundLaunch: true })
   if (argv.length === 0 || isPassThroughOnly(argv) || argv[0] === 'service') {
     return await executeCommand(argv, deps)
   }

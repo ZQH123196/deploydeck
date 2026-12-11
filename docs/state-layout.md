@@ -37,6 +37,10 @@
 │       └── addresses.log      读命令的完整输出
 ├── ledger.jsonl               账本，一行一个实例生命周期，只追加
 ├── actions.jsonl              动作记录，一行一个 power / switch / shell --，只追加
+├── access/
+│   └── events.jsonl           控制台访问与许可事件，一行一条，只追加
+├── idle-guard/
+│   └── next-access.json       空闲退避的下一次控制台访问时刻
 ├── ssh-known-hosts.txt        SSH 主机密钥指纹，一行一个端点，可手工删行
 ├── chrome-profile/            非 WSL 时的专用 Chrome user-data-dir（WSL 下改落 Windows 本地磁盘）
 └── locks/                     锁文件，短生命周期，正常释放后消失
@@ -56,6 +60,8 @@
 | `addresses/<instanceId>/addresses.log` | 读入口地址命令的完整输出 | `addresses` 命令 |
 | `ledger.jsonl` | 账本 | 账本存储（工单 11） |
 | `actions.jsonl` | 动作记录：`power`、`switch`、`shell --` 的起止时刻、耗时、形态与退出码 | `power` / `switch` / `shell` 命令 |
+| `access/events.jsonl` | 控制台访问与许可事件：时刻、域名、profile、动作、原因、结果、许可过期时刻 | 服务进程内的访问闸门 |
+| `idle-guard/next-access.json` | 空闲退避的下一次控制台访问时刻 | `idle-guard` 循环 |
 | `ssh-known-hosts.txt` | SSH 主机密钥指纹 | SSH 通道（工单 07） |
 | `chrome-profile/` | 专用 Chrome 的 user-data-dir：控制台登录态与浏览器缓存。仅非 WSL 时使用 | 专用 Chrome 进程 |
 | `locks/<name>.lock` | 锁 | 状态存储（工单 11） |

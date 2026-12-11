@@ -27,6 +27,14 @@ export interface ConsoleChannel {
   click(selector: string): Promise<void>
   /** 向输入框写入文本。先清空再写。 */
   type(selector: string, text: string): Promise<void>
+  /**
+   * 点击并等待一次匹配的响应。
+   *
+   * 返回 false 表示等待超时，页面可能没有发请求。调用方据此退回固定等待窗口。
+   */
+  clickAndWaitForResponse(selector: string, urlIncludes: string, timeoutMs: number): Promise<boolean>
+  /** 数满足选择器的可见元素。调用方用它校验刷新按钮唯一。 */
+  countVisible(selector: string): Promise<number>
   /** 等待选择器出现。超时即抛错。 */
   waitFor(selector: string, timeoutMs: number): Promise<void>
   /** 等待选择器消失。超时即抛错。 */

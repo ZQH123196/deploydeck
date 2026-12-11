@@ -5,9 +5,9 @@ import type { CloneOutcome, CloneRequest, PriceQuote, TeardownOutcome, TimedShut
 import type { ConsoleInstanceSnapshot } from '../domain/instance.js'
 import type { Plan } from '../domain/plan.js'
 import type { Profile } from '../domain/profile.js'
-import { ConfigError, HumanRequiredError } from '../errors.js'
+import { ConfigError, ConsoleAccessBlockedError, HumanRequiredError } from '../errors.js'
 import { RUNS_DIRECTORY, createRunStore, type RunStore } from '../engine/run-store.js'
-import { runGuardLoop, runGuardRound, type GuardDependencies } from './guard.js'
+import { runPlanGuardLoop, runPlanGuardRound, type PlanGuardDependencies } from './plan-guard.js'
 import type { Logger, LogLevel } from '../logging/logger.js'
 import { createPlanStore, type PlanStore } from '../plan/plan-store.js'
 import type { Provider } from '../providers/provider.js'
@@ -188,12 +188,14 @@ interface Fixture {
   readonly openedLogDirs: string[]
   /** 设置后 openProvider 抛该错误，模拟浏览器不可用。 */
   openProviderError: Error | null
-  deps(): GuardDependencies
+  /** 设置后第二次 openProvider 直接失败，用来验证会话复用。 */
+  singleSessionOnly: boolean
+  deps(): PlanGuardDependencies
   createPlan(overrides: Partial<Plan>): Promise<Plan>
   seedRun(input: { runId: string; planId: string; instanceId: string; accounting?: boolean }): Promise<void>
   readPlan(planId: string): Promise<Plan>
   readLedger(): Promise<readonly LedgerEntry[]>
-  runRound(): ReturnType<typeof runGuardRound>
+  runRound(): ReturnType<typeof runPlanGuardRound>
 }
 
 async function createFixture(): Promise<Fixture> {
@@ -227,6 +229,7 @@ async function createFixture(): Promise<Fixture> {
     provider,
     openedLogDirs,
     openProviderError: null,
+    singleSessionOnly: false,
     deps: () => ({
       planStore,
       runs,
@@ -235,6 +238,9 @@ async function createFixture(): Promise<Fixture> {
       clock,
       logger: fakeLogger.logger,
       openProvider: async ({ logDir }) => {
+        if (fixture.singleSessionOnly && openedLogDirs.length >= 1) {
+          throw new Error('本轮不应再开第二个会话。')
+        }
         openedLogDirs.push(logDir)
         if (fixture.openProviderError !== null) {
           throw fixture.openProviderError
@@ -282,7 +288,7 @@ async function createFixture(): Promise<Fixture> {
       const snapshot = await ledger.readSnapshot()
       return snapshot.status === 'present' ? snapshot.entries : []
     },
-    runRound: async () => await runGuardRound(fixture.deps(), { balanceWarnBelowYuan: BALANCE_WARN_BELOW_YUAN }),
+    runRound: async () => await runPlanGuardRound(fixture.deps(), { balanceWarnBelowYuan: BALANCE_WARN_BELOW_YUAN }),
   }
   return fixture
 }
@@ -291,7 +297,11 @@ function eventsNamed(events: readonly LoggerRecord[], event: string): readonly L
   return events.filter((record) => record.event === event)
 }
 
-describe('guard：过期计划', () => {
+function reportEscalated(events: readonly LoggerRecord[]): boolean {
+  return events.some((record) => record.event === 'plan-guard.plan.escalated')
+}
+
+describe('plan-guard：过期计划', () => {
   it('过期且绑定实例：销毁、写账本、金额记回计划、计划转 closed', async () => {
     // Arrange
     const fixture = await createFixture()
@@ -339,7 +349,7 @@ describe('guard：过期计划', () => {
     expect(report.closedPlanIds).toEqual([])
     expect((await fixture.readPlan(plan.id)).state).toBe('escalated')
     expect(await fixture.readLedger()).toEqual([])
-    const escalated = eventsNamed(fixture.events, 'guard.plan.escalated')
+    const escalated = eventsNamed(fixture.events, 'plan-guard.plan.escalated')
     expect(escalated).toHaveLength(1)
     expect(escalated[0]?.level).toBe('error')
     expect(String(escalated[0]?.fields?.['reason'])).toContain('instance-not-gone')
@@ -364,7 +374,7 @@ describe('guard：过期计划', () => {
   })
 })
 
-describe('guard：预算熔断', () => {
+describe('plan-guard：预算熔断', () => {
   it('生效中但已花到上限：销毁并关闭', async () => {
     // Arrange
     const fixture = await createFixture()
@@ -434,12 +444,12 @@ describe('guard：预算熔断', () => {
     expect(report.stoppedPendingSettlementPlanIds).toEqual([plan.id])
     expect((await fixture.readPlan(plan.id)).state).toBe('stopped-pending-settlement')
     expect(await fixture.readLedger()).toEqual([])
-    const pending = eventsNamed(fixture.events, 'guard.plan.stopped-pending-settlement')
+    const pending = eventsNamed(fixture.events, 'plan-guard.plan.stopped-pending-settlement')
     expect(String(pending[0]?.fields?.['reason'])).toContain('run-accounting-incomplete')
   })
 })
 
-describe('guard：余额层', () => {
+describe('plan-guard：余额层', () => {
   it('余额低于阈值时打 warn', async () => {
     // Arrange
     const fixture = await createFixture()
@@ -451,7 +461,7 @@ describe('guard：余额层', () => {
     // Assert
     expect(report.balanceYuan).toBe(5)
     expect(report.balanceWarning).toBe(true)
-    const warn = eventsNamed(fixture.events, 'guard.balance.low')
+    const warn = eventsNamed(fixture.events, 'plan-guard.balance.low')
     expect(warn).toHaveLength(1)
     expect(warn[0]?.level).toBe('warn')
     expect(warn[0]?.fields?.['warnBelowYuan']).toBe(BALANCE_WARN_BELOW_YUAN)
@@ -466,11 +476,11 @@ describe('guard：余额层', () => {
 
     // Assert
     expect(report.balanceWarning).toBe(false)
-    expect(eventsNamed(fixture.events, 'guard.balance.low')).toEqual([])
+    expect(eventsNamed(fixture.events, 'plan-guard.balance.low')).toEqual([])
   })
 })
 
-describe('guard：控制面不可用时降级为告警', () => {
+describe('plan-guard：控制面不可用时降级为告警', () => {
   it('浏览器连不上：记 error、返回 degraded、计划保持原状、不抛错', async () => {
     // Arrange
     const fixture = await createFixture()
@@ -490,7 +500,7 @@ describe('guard：控制面不可用时降级为告警', () => {
     expect(report.degraded).toBe(true)
     expect(report.closedPlanIds).toEqual([])
     expect((await fixture.readPlan(plan.id)).state).toBe('active')
-    const degraded = eventsNamed(fixture.events, 'guard.degraded')
+    const degraded = eventsNamed(fixture.events, 'plan-guard.degraded')
     expect(degraded.length).toBeGreaterThan(0)
     expect(degraded[0]?.level).toBe('error')
     expect(String(degraded[0]?.fields?.['message'])).toContain('降级为告警')
@@ -500,7 +510,7 @@ describe('guard：控制面不可用时降级为告警', () => {
     // Arrange
     const fixture = await createFixture()
     let call = 0
-    const deps: GuardDependencies = {
+    const deps: PlanGuardDependencies = {
       ...fixture.deps(),
       openProvider: async ({ logDir }) => {
         fixture.openedLogDirs.push(logDir)
@@ -511,24 +521,24 @@ describe('guard：控制面不可用时降级为告警', () => {
     }
 
     // Act
-    const report = await runGuardRound(deps, { balanceWarnBelowYuan: BALANCE_WARN_BELOW_YUAN })
+    const report = await runPlanGuardRound(deps, { balanceWarnBelowYuan: BALANCE_WARN_BELOW_YUAN })
 
     // Assert
     expect(call).toBe(1)
     expect(report.degraded).toBe(true)
     expect(report.balanceYuan).toBeNull()
-    expect(eventsNamed(fixture.events, 'guard.degraded')[0]?.fields?.['phase']).toBe('read-balance')
+    expect(eventsNamed(fixture.events, 'plan-guard.degraded')[0]?.fields?.['phase']).toBe('read-balance')
   })
 })
 
-describe('guard：常驻循环', () => {
+describe('plan-guard：常驻循环', () => {
   it('--once 只跑一轮就返回', async () => {
     // Arrange
     const fixture = await createFixture()
     const rounds: string[] = []
 
     // Act
-    const report = await runGuardLoop(fixture.deps(), {
+    const report = await runPlanGuardLoop(fixture.deps(), {
       balanceWarnBelowYuan: BALANCE_WARN_BELOW_YUAN,
       intervalMs: 5 * 60_000,
       once: true,
@@ -543,7 +553,7 @@ describe('guard：常驻循环', () => {
   })
 })
 
-describe('guard：结算锁', () => {
+describe('plan-guard：结算锁', () => {
   it('同一实例生命周期已有账本行时不重复记账', async () => {
     // Arrange：先手动写一行账，再让守护销毁关闭。
     const fixture = await createFixture()
@@ -577,7 +587,7 @@ describe('guard：结算锁', () => {
   })
 })
 
-describe('guard：停机成功待结算的计划', () => {
+describe('plan-guard：停机成功待结算的计划', () => {
   it('待结算计划被本轮结算：写一行账、计划转 closed', async () => {
     // Arrange：失败停机成功，计划处于 stopped-pending-settlement，实例还在列表里（停着）。
     const fixture = await createFixture()
@@ -659,7 +669,7 @@ describe('guard：停机成功待结算的计划', () => {
   })
 })
 
-describe('guard：执行记录缺失', () => {
+describe('plan-guard：执行记录缺失', () => {
   it('销毁后找不到执行记录：计划转待结算，账本不写', async () => {
     // Arrange
     const fixture = await createFixture()
@@ -677,7 +687,7 @@ describe('guard：执行记录缺失', () => {
     expect(report.escalatedPlanIds).toEqual([])
     expect(report.stoppedPendingSettlementPlanIds).toEqual([plan.id])
     expect((await fixture.readPlan(plan.id)).state).toBe('stopped-pending-settlement')
-    const pending = eventsNamed(fixture.events, 'guard.plan.stopped-pending-settlement')
+    const pending = eventsNamed(fixture.events, 'plan-guard.plan.stopped-pending-settlement')
     expect(String(pending[0]?.fields?.['reason'])).toContain('run-record-missing')
   })
 
@@ -699,12 +709,12 @@ describe('guard：执行记录缺失', () => {
     // Assert
     expect(report.escalatedPlanIds).toEqual([plan.id])
     expect((await fixture.readPlan(plan.id)).state).toBe('escalated')
-    const escalated = eventsNamed(fixture.events, 'guard.plan.escalated')
+    const escalated = eventsNamed(fixture.events, 'plan-guard.plan.escalated')
     expect(String(escalated[0]?.fields?.['reason'])).toContain('destroy-chain-failed')
   })
 })
 
-describe('guard：现场落点', () => {
+describe('plan-guard：现场落点', () => {
   it('销毁动作的证据目录指向绑定该实例那次 run 的目录', async () => {
     // Arrange
     const fixture = await createFixture()
@@ -722,5 +732,106 @@ describe('guard：现场落点', () => {
     // Assert
     const expectedRunDirectory = join(fixture.stateDir, RUNS_DIRECTORY, 'run-9')
     expect(fixture.openedLogDirs[0]).toBe(expectedRunDirectory)
+  })
+})
+
+describe('plan-guard：控制台会话复用', () => {
+  it('一轮里两份待处理计划只打开一次会话', async () => {
+    // Arrange
+    const fixture = await createFixture()
+    const first = await fixture.createPlan({
+      id: 'plan-multi-1',
+      instanceId: 'instance-1',
+      spentYuan: 6,
+      budgetCapYuan: 6,
+    })
+    const second = await fixture.createPlan({
+      id: 'plan-multi-2',
+      instanceId: 'instance-2',
+      spentYuan: 6,
+      budgetCapYuan: 6,
+    })
+    await fixture.seedRun({ runId: 'run-multi-1', planId: first.id, instanceId: 'instance-1' })
+    await fixture.seedRun({ runId: 'run-multi-2', planId: second.id, instanceId: 'instance-2' })
+    fixture.singleSessionOnly = true
+
+    // Act
+    const report = await fixture.runRound()
+
+    // Assert：两份计划加一次余额读取共用同一个会话。
+    expect(report.closedPlanIds).toEqual([first.id, second.id])
+  })
+
+  it('常驻循环跨轮复用同一个会话', async () => {
+    // Arrange：一份未超预算的 active 计划让每轮都读余额。
+    const fixture = await createFixture()
+    await fixture.createPlan({ id: 'plan-loop-live', spentYuan: 0 })
+    fixture.singleSessionOnly = true
+    let rounds = 0
+
+    // Act：第二轮的回调抛错，用异常结束这个永不返回的循环。
+    await expect(
+      runPlanGuardLoop(fixture.deps(), {
+        balanceWarnBelowYuan: BALANCE_WARN_BELOW_YUAN,
+        intervalMs: 1,
+        once: false,
+        onRound: () => {
+          rounds += 1
+          if (rounds === 2) {
+            throw new Error('两轮已够，停止循环。')
+          }
+        },
+      }),
+    ).rejects.toThrow('两轮已够')
+
+    // Assert
+    expect(rounds).toBe(2)
+  })
+
+  it('销毁链遇到硬停时原样上抛，不写成 escalated', async () => {
+    // Arrange
+    const fixture = await createFixture()
+    const plan = await fixture.createPlan({
+      id: 'plan-destroy-blocked',
+      instanceId: INSTANCE_ID,
+      spentYuan: 6,
+      budgetCapYuan: 6,
+    })
+    await fixture.seedRun({
+      runId: 'run-destroy-blocked',
+      planId: plan.id,
+      instanceId: INSTANCE_ID,
+    })
+    const blocked = new ConsoleAccessBlockedError('控制台访问已硬停。', { retryAt: null })
+    fixture.provider.destroyError = blocked
+
+    // Act
+    const error = await fixture.runRound().catch((caught: unknown) => caught)
+
+    // Assert
+    expect(error).toBe(blocked)
+    expect((await fixture.readPlan(plan.id)).state).toBe('active')
+    expect(reportEscalated(fixture.events)).toBe(false)
+  })
+
+  it('硬停原样上抛，不降级成下一轮继续', async () => {
+    // Arrange
+    const fixture = await createFixture()
+    await fixture.createPlan({
+      id: 'plan-blocked',
+      instanceId: INSTANCE_ID,
+      spentYuan: 6,
+      budgetCapYuan: 6,
+    })
+    await fixture.seedRun({ runId: 'run-blocked', planId: 'plan-blocked', instanceId: INSTANCE_ID })
+    const blocked = new ConsoleAccessBlockedError('控制台访问已硬停。', { retryAt: null })
+    fixture.openProviderError = blocked
+
+    // Act
+    const error = await fixture.runRound().catch((caught: unknown) => caught)
+
+    // Assert
+    expect(error).toBe(blocked)
+    expect(eventsNamed(fixture.events, 'plan-guard.degraded')).toEqual([])
   })
 })

@@ -1,13 +1,15 @@
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Logger } from '../logging/logger.js'
+import type { ConsoleAccessGate } from './access-gate.js'
+import { createGuardedConsoleChannel } from './guarded-channel.js'
 import {
   ensureChromeRunning,
   type ChromeEnvironment,
   type ChromeSession,
 } from './chrome.js'
 import { assertLoggedIn, decideLoginState, readLoginProbe } from './login.js'
-import { createEmbeddedMcp, type EmbeddedMcp } from './mcp-embed.js'
+import { createEmbeddedMcp, mcpToolAccessKind, type EmbeddedMcp } from './mcp-embed.js'
 import { createHttpDiscovery, type CdpDiscovery, type CdpPageTarget } from './page-discovery.js'
 import { selectPageTarget } from './page-scripts.js'
 import { createPlaywrightChannel, type PlaywrightChannel } from './playwright-channel.js'
@@ -53,6 +55,8 @@ export interface ConsoleSessionOptions {
    * 不给就不加载 MCP 的任何工具定义。
    */
   readonly mcpLogDir?: string
+  /** 控制台访问闸门。真实运行必须给；单测可省略。 */
+  readonly accessGate?: ConsoleAccessGate
 }
 
 export interface ConsoleSession {
@@ -69,6 +73,22 @@ export interface ConsoleSession {
 }
 
 /**
+ * Chrome 冷启动时打开的地址。
+ *
+ * 判据：独占标签页会另开页面并走一次计数导航。若冷启动直接打开控制台，
+ * 这次整页加载就绕过了闸门。此时先开空白页，真正的导航由 `channel.goto` 记账。
+ * `shared` 形态复用已有页面，仍然直接打开控制台。
+ */
+export function resolveChromeStartUrl(
+  options: Pick<ConsoleSessionOptions, 'consoleUrl' | 'pageBinding' | 'accessGate'>,
+): string {
+  if (options.pageBinding === 'dedicated' && options.accessGate !== undefined) {
+    return 'about:blank'
+  }
+  return options.consoleUrl
+}
+
+/**
  * 选出本次会话要驱动的页面。
  *
  * `dedicated` 每次都新建：并发命令各自独占一页，页面状态互不干扰。
@@ -79,10 +99,11 @@ async function resolveTargetPage(
   options: ConsoleSessionOptions,
 ): Promise<CdpPageTarget> {
   if (options.pageBinding === 'dedicated') {
-    return await discovery.createPage(options.consoleUrl)
+    // 先开空白页，再让通道执行一次真实导航：这样访问闸门能记到这次整页加载。
+    return await discovery.createPage('about:blank')
   }
   const selected = selectPageTarget(await discovery.listPages(), options.consoleUrl)
-  return selected ?? (await discovery.createPage(options.consoleUrl))
+  return selected ?? (await discovery.createPage('about:blank'))
 }
 
 /** 打开控制面：保证 Chrome 在跑 → 连上浏览器 → 驱动控制台页面。不判登录态。 */
@@ -90,7 +111,7 @@ export async function openConsoleSession(options: ConsoleSessionOptions): Promis
   const chrome = await ensureChromeRunning({
     port: options.port,
     profileDir: options.chromeProfileDir,
-    targetUrl: options.consoleUrl,
+    targetUrl: resolveChromeStartUrl(options),
     background: options.backgroundLaunch ?? false,
     ...(options.wsl === undefined ? {} : { wsl: options.wsl }),
     ...(options.chromeExecutablePath === undefined
@@ -106,17 +127,22 @@ export async function openConsoleSession(options: ConsoleSessionOptions): Promis
   const discovery = options.discovery ?? createHttpDiscovery(chrome.debugBaseUrl)
   const target = await resolveTargetPage(discovery, options)
 
-  const channel: PlaywrightChannel = createPlaywrightChannel({
+  const rawChannel: PlaywrightChannel = createPlaywrightChannel({
     browserUrl: await discovery.browserWebSocketUrl(),
     targetPageId: () => target.id,
+    allowBringToFront: options.backgroundLaunch !== true,
     ...(options.navigationTimeoutMs === undefined
       ? {}
       : { navigationTimeoutMs: options.navigationTimeoutMs }),
   })
 
+  const channel =
+    options.accessGate === undefined
+      ? rawChannel
+      : createGuardedConsoleChannel(rawChannel, options.accessGate)
   await channel.goto(options.consoleUrl)
 
-  const mcp = await openMcpIfEnabled(options, channel)
+  const mcp = await openMcpIfEnabled(options, rawChannel)
 
   return {
     channel,
@@ -154,5 +180,15 @@ async function openMcpIfEnabled(
     contextProvider: async () => await channel.context(),
     callLogPath: join(mcpDir, 'calls.jsonl'),
     outputDir: mcpDir,
+    ...(options.accessGate === undefined
+      ? {}
+      : {
+          beforeToolCall: async (toolName: string, args: unknown) => {
+            const kind = mcpToolAccessKind(toolName, args)
+            if (kind !== null) {
+              await options.accessGate?.acquire(kind, `mcp:${toolName}`)
+            }
+          },
+        }),
   })
 }

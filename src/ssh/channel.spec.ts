@@ -147,6 +147,8 @@ function createContext(clock?: Clock): ConsoleRuntimeContext {
       throw new Error('本用例不读页面。')
     },
     click: async () => {},
+    clickAndWaitForResponse: async () => false,
+    countVisible: async () => 1,
     type: async () => {},
     waitFor: async () => {},
     waitForGone: async () => {},

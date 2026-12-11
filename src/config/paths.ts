@@ -241,23 +241,6 @@ export function resolveWindowsTempChromeProfileDir(
 }
 
 /**
- * 后台启动开关。默认 false，即窗口像人平时一样出现在桌面上。
- *
- * 真机测试必须置 true：测试跑起来时人可能正在用同一个 Chrome 窗口做别的事，
- * 不能把测试的窗口抢到前台。
- */
-export function resolveChromeBackgroundLaunch(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = (env['DEPLOYDECK_CHROME_LAUNCH_BACKGROUND'] ?? '').trim()
-  if (raw.length === 0) {
-    return false
-  }
-  if (raw !== '1' && raw !== '0') {
-    throw new ConfigError(`DEPLOYDECK_CHROME_LAUNCH_BACKGROUND 只接受 1 或 0，当前值：${raw}`)
-  }
-  return raw === '1'
-}
-
-/**
  * 内嵌 Playwright MCP 的开关。默认 false。
  *
  * 打开后进程会加载 MCP 的全部工具定义，agent 经它自行操作同一个 Chrome。
@@ -270,6 +253,23 @@ export function resolveMcpEnabled(env: NodeJS.ProcessEnv = process.env): boolean
   }
   if (raw !== '1' && raw !== '0') {
     throw new ConfigError(`DEPLOYDECK_MCP 只接受 1 或 0，当前值：${raw}`)
+  }
+  return raw === '1'
+}
+
+/**
+ * 计划守护开关。默认 false。
+ *
+ * 判据：它会销毁过期或超预算的实例，首次真机启用必须先跑 `--once` 观察。
+ * 服务启动时只装配一次；开关值非法即启动失败，不猜默认值。
+ */
+export function resolvePlanGuardEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = (env['DEPLOYDECK_PLAN_GUARD_ENABLED'] ?? '').trim()
+  if (raw.length === 0) {
+    return false
+  }
+  if (raw !== '1' && raw !== '0') {
+    throw new ConfigError(`DEPLOYDECK_PLAN_GUARD_ENABLED 只接受 1 或 0，当前值：${raw}`)
   }
   return raw === '1'
 }
@@ -339,7 +339,7 @@ export function resolveWslDistroName(env: NodeJS.ProcessEnv = process.env): stri
  *
  * 不设默认值：工程里没有任何来源规定「余额低于多少该告警」。猜一个数会让告警线
  * 看起来像经过论证的结论。没有配置时直接抛 `ConfigError`，由人显式给出。
- * 只有 `deploydeck guard` 需要它，其他命令不读。
+ * 只有 `deploydeck plan-guard` 需要它，其他命令不读。
  */
 export function resolveBalanceWarnBelowYuan(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env['DEPLOYDECK_BALANCE_WARN_BELOW_YUAN'] ?? ''

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { ConsoleAccessBlockedError } from '../errors.js'
 import type { ConsoleInstanceSnapshot } from '../domain/instance.js'
 import type { Project } from '../domain/project.js'
 import type { Clock } from '../util/clock.js'
@@ -293,6 +294,19 @@ describe('runIdleShutdownRound', () => {
     const report = await runIdleShutdownRound(deps, [{ instanceId: 'inst-1', projects: [TTS_PROJECT] }])
     expect(poweredOff).toEqual(['inst-1'])
     expect(report.poweredOffInstanceIds).toEqual(['inst-1'])
+  })
+
+  it('停机遇到硬停时上抛，不记成单台失败', async () => {
+    // Arrange
+    const { deps } = baseDeps([createSnapshot()])
+    deps.powerOff = async () => {
+      throw new ConsoleAccessBlockedError('控制台访问已硬停。', { retryAt: null })
+    }
+
+    // Act & Assert
+    await expect(
+      runIdleShutdownRound(deps, [{ instanceId: 'inst-1', projects: [TTS_PROJECT] }]),
+    ).rejects.toBeInstanceOf(ConsoleAccessBlockedError)
   })
 
   it('日志很新的实例不动', async () => {

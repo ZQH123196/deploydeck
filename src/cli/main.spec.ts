@@ -356,11 +356,11 @@ describe('CLI：plan show', () => {
   })
 })
 
-describe('CLI：guard', () => {
+describe('CLI：plan-guard', () => {
   it('--once --json 输出一轮巡检报告', async () => {
     const fixture = await createFixture()
 
-    const code = await fixture.run(['guard', '--once', '--json'])
+    const code = await fixture.run(['plan-guard', '--once', '--json'])
 
     expect(code).toBe(0)
     const payload = parseSingleJson(fixture)
@@ -376,7 +376,7 @@ describe('CLI：guard', () => {
     const planId = await createPlan(fixture)
     fixture.clock.advanceMinutes(61)
 
-    const code = await fixture.run(['guard', '--once', '--json'])
+    const code = await fixture.run(['plan-guard', '--once', '--json'])
 
     expect(code).toBe(0)
     const payload = parseSingleJson(fixture)
@@ -388,7 +388,7 @@ describe('CLI：guard', () => {
   it('没有配置余额告警阈值时启动期报错，退出码 2', async () => {
     const fixture = await createFixture({ balanceConfigMissing: true })
 
-    const code = await fixture.run(['guard', '--once'])
+    const code = await fixture.run(['plan-guard', '--once'])
 
     expect(code).toBe(2)
     expect(fixture.stderrText()).toContain('DEPLOYDECK_BALANCE_WARN_BELOW_YUAN')
@@ -397,7 +397,7 @@ describe('CLI：guard', () => {
   it('--json 不带 --once 时报配置错误，不进入常驻循环', async () => {
     const fixture = await createFixture()
 
-    const code = await fixture.run(['guard', '--json'])
+    const code = await fixture.run(['plan-guard', '--json'])
 
     expect(code).toBe(2)
     expect(fixture.stderrText()).toContain('--once')
@@ -406,7 +406,7 @@ describe('CLI：guard', () => {
   it('控制面不可用时降级为告警，退出码仍为 0', async () => {
     const fixture = await createFixture({ loginRequired: true })
 
-    const code = await fixture.run(['guard', '--once', '--json'])
+    const code = await fixture.run(['plan-guard', '--once', '--json'])
 
     expect(code).toBe(0)
     const payload = parseSingleJson(fixture)

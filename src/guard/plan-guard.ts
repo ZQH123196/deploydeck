@@ -34,18 +34,19 @@ import { beijingIso, parseIso } from '../util/time.js'
  * 3. 读账户余额；低于显式配置的阈值时打 warn。
  *
  * 降级判据：浏览器不可用时**降级为告警，不静默**。记 error 日志、下一轮继续，
- * 不退出进程，也不改动任何实例状态。系统级自启动（pm2 / systemd）属 Phase 3。
+ * 不退出进程，也不改动任何实例状态。控制台访问硬停是例外：原样上抛，由上层按
+ * `retryAt` 退避。生产形态由服务进程持有循环；CLI 只保留 `--once` 排障。
  *
  * ## 实测状态：只在假通道上验证过
  *
  * 2026-11-25 的真机验证覆盖了开关机、定时关机、克隆、`run` 与 `teardown`，
- * **没有覆盖 `guard`**。本文件的「过期计划自动销毁」「预算熔断销毁」「余额告警」
- * 三条路径全部只有 `src/guard/guard.spec.ts` 的假通道覆盖，没在真控制台上跑过。
+ * **没有覆盖 `plan-guard`**。本文件的「过期计划自动销毁」「预算熔断销毁」「余额告警」
+ * 三条路径全部只有 `src/guard/plan-guard.spec.ts` 的假通道覆盖，没在真控制台上跑过。
  *
- * 未做真机验证的原因不是遗漏，是成本：`guard` 的核心动作是**销毁别人的实例**，
+ * 未做真机验证的原因不是遗漏，是成本：`plan-guard` 的核心动作是**销毁别人的实例**，
  * 要验它就得准备一台可丢弃的实例并让它过期，属于必须专门排期的动作。
  *
- * 因此首次真机启用 `guard` 时按「未验证」对待，至少做到：
+ * 因此首次真机启用 `plan-guard` 时按「未验证」对待，至少做到：
  * 1. 先用 `--once` 跑一轮，确认它读到的计划、实例与余额与你人工看到的一致，
  *    且这一轮**没有**触发任何销毁。
  * 2. 再放到后台常驻。第一次真正触发销毁时，人要在场。
@@ -54,7 +55,7 @@ import { beijingIso, parseIso } from '../util/time.js'
  */
 
 /** 一轮守护读到的全部事实与动作结果。`--once` 直接输出它。 */
-export interface GuardRoundReport {
+export interface PlanGuardRoundReport {
   /** 本轮开始时刻，北京时间 ISO 串。 */
   readonly startedAt: string
   /** 状态仍为 `active` 的计划数（含已过期）。 */
@@ -86,13 +87,26 @@ export interface GuardRoundReport {
 }
 
 /** 一次 provider 会话。`close` 只关通道，不关浏览器。 */
-export interface GuardProviderSession {
+export interface PlanGuardProviderSession {
   readonly provider: Provider
   close(): Promise<void>
 }
 
+/**
+ * 守护循环共用的 provider 会话池。
+ *
+ * 判据（ADR-0003 第 4 条）：一个守护循环只有一个页面、一个会话。
+ * 池只在第一次需要控制台时开会话，之后每轮复用；循环结束才关闭。
+ */
+export interface PlanGuardProviderPool {
+  /** 取会话。首次调用才真正打开浏览器，`logDir` 取首次调用的值。 */
+  acquire(logDir: string): Promise<Provider>
+  /** 关闭已打开的会话。没打开过时什么都不做。 */
+  close(): Promise<void>
+}
+
 /** 守护进程的依赖。全部可替换：测试用假 provider 与假时钟，不连浏览器。 */
-export interface GuardDependencies {
+export interface PlanGuardDependencies {
   readonly planStore: PlanStore
   readonly runs: RunStore
   readonly ledger: LedgerStore
@@ -100,22 +114,26 @@ export interface GuardDependencies {
   readonly clock: Clock
   readonly logger: Logger
   /** 打开控制面。浏览器不可用时抛错，由本轮捕获并降级。 */
-  openProvider(options: { readonly logDir: string }): Promise<GuardProviderSession>
+  openProvider(options: { readonly logDir: string }): Promise<PlanGuardProviderSession>
 }
 
 /** 一轮守护的参数。 */
-export interface GuardRoundSettings {
+export interface PlanGuardRoundSettings {
   /** 余额告警阈值，元。必须显式配置，见 `src/config/paths.ts`。 */
   readonly balanceWarnBelowYuan: number
+  /** 本轮是否读取余额。缺省读；常驻循环在无生效计划时按小时读一次。 */
+  readonly readBalance?: boolean
+  /** 循环共用的会话池。不给时本轮自建一个，轮末关闭。 */
+  readonly providerPool?: PlanGuardProviderPool
 }
 
-export interface GuardLoopOptions extends GuardRoundSettings {
+export interface PlanGuardLoopOptions extends PlanGuardRoundSettings {
   /** 两轮之间的间隔，毫秒。默认值由 CLI 给出（5 分钟）。 */
   readonly intervalMs: number
   /** 只巡一轮就返回。测试与人工排查用。 */
   readonly once: boolean
   /** 每轮结束后的回调。常驻模式用它打进度。 */
-  readonly onRound?: (report: GuardRoundReport) => void
+  readonly onRound?: (report: PlanGuardRoundReport) => void
 }
 
 /**
@@ -133,11 +151,28 @@ interface PendingPlan {
 /**
  * 跑一轮守护。计划内的失败不向上抛：本轮的职责是「发现并处理」，
  * 单份计划的状态文件或控制台动作失败不应该让整轮停摆。
+ * 控制台访问硬停是唯一例外：它必须原样上抛，交给上层按 `retryAt` 退避。
  */
-export async function runGuardRound(
-  deps: GuardDependencies,
-  settings: GuardRoundSettings,
-): Promise<GuardRoundReport> {
+export async function runPlanGuardRound(
+  deps: PlanGuardDependencies,
+  settings: PlanGuardRoundSettings,
+): Promise<PlanGuardRoundReport> {
+  const ownsPool = settings.providerPool === undefined
+  const pool = settings.providerPool ?? createPlanGuardProviderPool(deps)
+  try {
+    return await runPlanGuardRoundWithPool(deps, settings, pool)
+  } finally {
+    if (ownsPool) {
+      await pool.close()
+    }
+  }
+}
+
+async function runPlanGuardRoundWithPool(
+  deps: PlanGuardDependencies,
+  settings: PlanGuardRoundSettings,
+  pool: PlanGuardProviderPool,
+): Promise<PlanGuardRoundReport> {
   const nowMillis = deps.clock.now()
   const startedAt = beijingIso(new Date(nowMillis))
   const allPlans = await deps.planStore.listAll()
@@ -167,12 +202,12 @@ export async function runGuardRound(
     try {
       await closePlanWithoutLedger(deps, plan.id)
       closedPlanIds.push(plan.id)
-      deps.logger.info('guard.plan.closed', {
+      deps.logger.info('plan-guard.plan.closed', {
         planId: plan.id,
         reason: 'expired-without-instance',
       })
     } catch (error: unknown) {
-      deps.logger.error('guard.plan.close-failed', {
+      deps.logger.error('plan-guard.plan.close-failed', {
         planId: plan.id,
         reason: 'expired-without-instance',
         error: describeError(error),
@@ -188,12 +223,12 @@ export async function runGuardRound(
     try {
       await closePlanWithoutLedger(deps, plan.id)
       closedPlanIds.push(plan.id)
-      deps.logger.info('guard.plan.closed', {
+      deps.logger.info('plan-guard.plan.closed', {
         planId: plan.id,
         reason: 'pending-settlement-without-instance',
       })
     } catch (error: unknown) {
-      deps.logger.error('guard.plan.close-failed', {
+      deps.logger.error('plan-guard.plan.close-failed', {
         planId: plan.id,
         reason: 'pending-settlement-without-instance',
         error: describeError(error),
@@ -214,9 +249,9 @@ export async function runGuardRound(
   for (const pendingPlan of pending) {
     let logDir: string
     try {
-      logDir = await guardLogDir(deps, pendingPlan.plan)
+      logDir = await planGuardLogDir(deps, pendingPlan.plan)
     } catch (error: unknown) {
-      deps.logger.error('guard.plan.failed', {
+      deps.logger.error('plan-guard.plan.failed', {
         planId: pendingPlan.plan.id,
         phase: 'resolve-log-dir',
         error: describeError(error),
@@ -224,13 +259,15 @@ export async function runGuardRound(
       continue
     }
 
-    let session: GuardProviderSession
+    let provider: Provider
     try {
-      session = await deps.openProvider({ logDir })
+      provider = await pool.acquire(logDir)
     } catch (error: unknown) {
+      // 硬停不是降级：重试会和硬停线持续对撞，必须交给上层按 retryAt 退避。
+      rethrowIfConsoleAccessBlocked(error)
       // 控制面不可用：本轮剩余销毁全部降级，下一轮重试。已有实例不受影响。
       degraded = true
-      deps.logger.error('guard.degraded', {
+      deps.logger.error('plan-guard.degraded', {
         phase: 'open-provider',
         planId: pendingPlan.plan.id,
         message: '控制面不可用，本轮计划层销毁降级为告警；已有实例不受影响，下一轮继续。',
@@ -242,19 +279,18 @@ export async function runGuardRound(
       await handlePlan(
         deps,
         pendingPlan,
-        session.provider,
+        provider,
         closedPlanIds,
         stoppedPendingSettlementPlanIds,
         escalatedPlanIds,
       )
     } catch (error: unknown) {
+      rethrowIfConsoleAccessBlocked(error)
       // 单份计划的结算失败不能中断其余计划：钱要尽早止损。
-      deps.logger.error('guard.plan.failed', {
+      deps.logger.error('plan-guard.plan.failed', {
         planId: pendingPlan.plan.id,
         error: describeError(error),
       })
-    } finally {
-      await session.close()
     }
   }
 
@@ -262,23 +298,28 @@ export async function runGuardRound(
   let balanceYuan: number | null = null
   let balanceWarning = false
   if (degraded) {
-    deps.logger.warn('guard.balance.skipped', {
+    deps.logger.warn('plan-guard.balance.skipped', {
       message: '本轮控制面不可用，跳过余额读取；下一轮继续。',
+    })
+  } else if (settings.readBalance === false) {
+    deps.logger.info('plan-guard.balance.deferred', {
+      message: '本轮没有生效计划，余额读取延后到下一次小时检查。',
     })
   } else {
     try {
-      balanceYuan = await readBalance(deps)
+      balanceYuan = await readBalance(deps, pool)
       if (balanceYuan < settings.balanceWarnBelowYuan) {
         balanceWarning = true
-        deps.logger.warn('guard.balance.low', {
+        deps.logger.warn('plan-guard.balance.low', {
           balanceYuan,
           warnBelowYuan: settings.balanceWarnBelowYuan,
           message: '账户余额低于告警阈值，请及时充值，避免下一个计划无法执行。',
         })
       }
     } catch (error: unknown) {
+      rethrowIfConsoleAccessBlocked(error)
       degraded = true
-      deps.logger.error('guard.degraded', {
+      deps.logger.error('plan-guard.degraded', {
         phase: 'read-balance',
         message: '读账户余额失败，本轮余额告警降级为日志；下一轮继续。',
         error: describeError(error),
@@ -305,21 +346,39 @@ export async function runGuardRound(
  *
  * `once` 为真时只跑一轮并返回结果；否则永不返回（进程被杀才停）。
  * 浏览器不可用不会让循环退出：下一轮会重试，这是降级判据的一部分。
+ * 控制台访问硬停会退出循环（异常上抛），由服务守护按 `retryAt` 退避。
  */
-export async function runGuardLoop(
-  deps: GuardDependencies,
-  options: GuardLoopOptions,
-): Promise<GuardRoundReport | null> {
-  for (;;) {
-    const report = await runGuardRound(deps, {
-      balanceWarnBelowYuan: options.balanceWarnBelowYuan,
-    })
-    deps.logger.info('guard.round', { ...report })
-    options.onRound?.(report)
-    if (options.once) {
-      return report
+export async function runPlanGuardLoop(
+  deps: PlanGuardDependencies,
+  options: PlanGuardLoopOptions,
+): Promise<PlanGuardRoundReport | null> {
+  let lastBalanceAtMs = 0
+  let lastActivePlanCount = 0
+  // 整轮循环共用一个会话：每轮新建标签页正是要修掉的访问放大源。
+  const pool = createPlanGuardProviderPool(deps)
+  try {
+    for (;;) {
+      const nowMs = deps.clock.now()
+      const balanceDue =
+        lastActivePlanCount > 0 || lastBalanceAtMs === 0 || nowMs - lastBalanceAtMs >= 60 * 60_000
+      const report = await runPlanGuardRound(deps, {
+        balanceWarnBelowYuan: options.balanceWarnBelowYuan,
+        readBalance: balanceDue,
+        providerPool: pool,
+      })
+      if (balanceDue) {
+        lastBalanceAtMs = nowMs
+      }
+      lastActivePlanCount = report.activePlanCount
+      deps.logger.info('plan-guard.round', { ...report })
+      options.onRound?.(report)
+      if (options.once) {
+        return report
+      }
+      await deps.clock.sleep(options.intervalMs)
     }
-    await deps.clock.sleep(options.intervalMs)
+  } finally {
+    await pool.close()
   }
 }
 
@@ -335,7 +394,7 @@ export async function runGuardLoop(
  * 2. 实例未确认消失（销毁链失败或超时）：计划转 `escalated`，钱可能还在烧。
  */
 async function handlePlan(
-  deps: GuardDependencies,
+  deps: PlanGuardDependencies,
   pendingPlan: PendingPlan,
   provider: Provider,
   closedPlanIds: string[],
@@ -360,6 +419,8 @@ async function handlePlan(
   try {
     outcome = await provider.destroy(instanceId)
   } catch (error: unknown) {
+    // 硬停必须上抛：写成 escalated 会把“等待许可”误报成“实例可能还在烧”。
+    rethrowIfConsoleAccessBlocked(error)
     await escalate(deps, plan, escalatedPlanIds, 'destroy-chain-failed', error)
     return
   }
@@ -408,7 +469,7 @@ async function handlePlan(
   try {
     const closed = await closePlanWithLedger(deps, plan.id, instanceId, entry)
     closedPlanIds.push(plan.id)
-    deps.logger.info('guard.plan.closed', {
+    deps.logger.info('plan-guard.plan.closed', {
       planId: plan.id,
       instanceId,
       runId: run.id,
@@ -435,7 +496,7 @@ async function handlePlan(
  * 关闭失败时计划写 `stopped-pending-settlement`：钱停了，下一轮再关。
  */
 async function closeAlreadyAccountedPlan(
-  deps: GuardDependencies,
+  deps: PlanGuardDependencies,
   plan: Plan,
   instanceId: string,
   closedPlanIds: string[],
@@ -444,7 +505,7 @@ async function closeAlreadyAccountedPlan(
   try {
     const closed = await closePlanWithLedger(deps, plan.id, instanceId, null)
     closedPlanIds.push(plan.id)
-    deps.logger.info('guard.plan.closed', {
+    deps.logger.info('plan-guard.plan.closed', {
       planId: plan.id,
       instanceId,
       wroteLedgerEntry: false,
@@ -470,14 +531,14 @@ async function closeAlreadyAccountedPlan(
  * 而这里刚好相反：实例不在了，钱停了，只是账还差一步。写错状态会让运维去找一台不存在的机器。
  */
 async function settleFailureAfterInstanceGone(
-  deps: GuardDependencies,
+  deps: PlanGuardDependencies,
   plan: Plan,
   stoppedPendingSettlementPlanIds: string[],
   reason: string,
   cause: unknown,
 ): Promise<void> {
   stoppedPendingSettlementPlanIds.push(plan.id)
-  deps.logger.error('guard.plan.stopped-pending-settlement', {
+  deps.logger.error('plan-guard.plan.stopped-pending-settlement', {
     planId: plan.id,
     instanceId: plan.instanceId,
     reason,
@@ -487,7 +548,7 @@ async function settleFailureAfterInstanceGone(
   try {
     await markPlanStoppedPendingSettlement(deps, plan.id)
   } catch (error: unknown) {
-    deps.logger.error('guard.plan.mark-stopped-failed', {
+    deps.logger.error('plan-guard.plan.mark-stopped-failed', {
       planId: plan.id,
       error: describeError(error),
     })
@@ -500,14 +561,14 @@ async function settleFailureAfterInstanceGone(
  * 判据：只有「实例未确认消失」才允许走到这里。
  */
 async function escalate(
-  deps: GuardDependencies,
+  deps: PlanGuardDependencies,
   plan: Plan,
   escalatedPlanIds: string[],
   reason: string,
   cause: unknown,
 ): Promise<void> {
   escalatedPlanIds.push(plan.id)
-  deps.logger.error('guard.plan.escalated', {
+  deps.logger.error('plan-guard.plan.escalated', {
     planId: plan.id,
     instanceId: plan.instanceId,
     reason,
@@ -517,7 +578,7 @@ async function escalate(
   try {
     await markPlanEscalated(deps, plan.id)
   } catch (error: unknown) {
-    deps.logger.error('guard.plan.escalate-failed', {
+    deps.logger.error('plan-guard.plan.escalate-failed', {
       planId: plan.id,
       error: describeError(error),
     })
@@ -526,7 +587,7 @@ async function escalate(
 
 /** 绑定该实例的最近一次执行记录。执行记录按 startedAt 升序，取最后一个匹配项。 */
 async function latestRunForInstance(
-  deps: GuardDependencies,
+  deps: PlanGuardDependencies,
   planId: string,
   instanceId: string,
 ): Promise<Run | undefined> {
@@ -535,7 +596,7 @@ async function latestRunForInstance(
 }
 
 /** 销毁动作的现场落点：绑定该实例那次 run 的目录。找不到时用 runs 根。 */
-async function guardLogDir(deps: GuardDependencies, plan: Plan): Promise<string> {
+async function planGuardLogDir(deps: PlanGuardDependencies, plan: Plan): Promise<string> {
   if (plan.instanceId !== null) {
     const run = await latestRunForInstance(deps, plan.id, plan.instanceId)
     if (run !== undefined) {
@@ -545,14 +606,62 @@ async function guardLogDir(deps: GuardDependencies, plan: Plan): Promise<string>
   return await deps.stateStore.resolve(RUNS_DIRECTORY)
 }
 
-/** 读一次账户余额。单独开会话：余额读取不需要某份计划的证据目录。 */
-async function readBalance(deps: GuardDependencies): Promise<number> {
+/** 读一次账户余额。复用循环会话；余额读取不需要某份计划的证据目录。 */
+async function readBalance(deps: PlanGuardDependencies, pool: PlanGuardProviderPool): Promise<number> {
+  // 余额读取没有计划上下文，证据落 runs 根目录。池已打开时这个值不会再生效。
   const logDir = await deps.stateStore.resolve(RUNS_DIRECTORY)
-  const session = await deps.openProvider({ logDir })
-  try {
-    return await session.provider.readBalance()
-  } finally {
-    await session.close()
+  const provider = await pool.acquire(logDir)
+  return await provider.readBalance()
+}
+
+/**
+ * 建一个懒打开的会话池。
+ *
+ * 判据：只有真正要做控制台动作时才开浏览器。一次打开失败后清掉缓存的 promise，
+ * 下一轮可以重试；硬停由调用方识别并向上抛，不在池内重试。
+ */
+function createPlanGuardProviderPool(deps: PlanGuardDependencies): PlanGuardProviderPool {
+  let session: PlanGuardProviderSession | null = null
+  let opening: Promise<PlanGuardProviderSession> | null = null
+  return {
+    async acquire(logDir) {
+      if (session !== null) {
+        return session.provider
+      }
+      opening ??= deps.openProvider({ logDir }).then(
+        (opened) => {
+          session = opened
+          return opened
+        },
+        (error: unknown) => {
+          opening = null
+          throw error
+        },
+      )
+      return (await opening).provider
+    },
+    async close() {
+      if (opening === null) {
+        return
+      }
+      let opened: PlanGuardProviderSession
+      try {
+        opened = await opening
+      } catch {
+        // 会话从未打开成功，没有可关闭的通道。打开失败已经在 acquire 处暴露。
+        return
+      }
+      await opened.close()
+      session = null
+      opening = null
+    },
+  }
+}
+
+/** 硬停必须原样上抛，不能降级成“下一轮继续”。 */
+function rethrowIfConsoleAccessBlocked(error: unknown): void {
+  if (isDeploydeckErrorWithCode(error, 'CONSOLE_ACCESS_BLOCKED')) {
+    throw error
   }
 }
 

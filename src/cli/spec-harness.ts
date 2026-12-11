@@ -264,7 +264,7 @@ export interface FixtureOptions {
   readonly instanceName?: string
   /** 守护进程的余额告警阈值。默认 10 元。 */
   readonly balanceWarnBelowYuan?: number
-  /** 模拟没有配置余额告警阈值：guard 启动期应报错。 */
+  /** 模拟没有配置余额告警阈值：plan-guard 启动期应报错。 */
   readonly balanceConfigMissing?: boolean
 }
 
@@ -421,6 +421,9 @@ export async function createFixture(options: FixtureOptions = {}): Promise<CliFi
       return await store.resolve(`${command}/${instanceId}`)
     },
     readProviderCapabilities: () => ({ id: 'autodl', capabilities: DEFAULT_CAPABILITIES }),
+    accessGate: async () => {
+      throw new Error('本用例不经过控制台访问闸门。')
+    },
     createStateStore: stateStoreFactory,
     loadProfiles: async () => {
       const result = await loadProfiles(join(configDir, 'profiles'))

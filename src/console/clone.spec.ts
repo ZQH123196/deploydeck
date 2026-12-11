@@ -439,6 +439,15 @@ class FakeConsole implements ConsoleChannel {
     throw new Error(`假通道不认识点击目标：${target}`)
   }
 
+  async clickAndWaitForResponse(selector: string, _urlIncludes: string, _timeoutMs: number): Promise<boolean> {
+    await this.click(selector)
+    return false
+  }
+
+  async countVisible(_selector: string): Promise<number> {
+    return 1
+  }
+
   async type(selector: string, text: string): Promise<void> {
     if (!this.renameEditing) {
       throw new Error('改名输入框没出现就写了文字')

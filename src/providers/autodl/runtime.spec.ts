@@ -42,6 +42,12 @@ const unusedChannel: ConsoleChannel = {
   click: async () => {
     throw new Error('装配阶段不应调用通道')
   },
+  clickAndWaitForResponse: async () => {
+    throw new Error('装配阶段不应调用通道')
+  },
+  countVisible: async () => {
+    throw new Error('装配阶段不应调用通道')
+  },
   type: async () => {
     throw new Error('装配阶段不应调用通道')
   },

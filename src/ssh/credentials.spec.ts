@@ -108,6 +108,11 @@ function createFakeChannel(options: FakeChannelOptions = {}): FakeChannel {
         lastIcon = 'password'
       }
     },
+    clickAndWaitForResponse: async (selector: string) => {
+      clicks.push(selector)
+      return false
+    },
+    countVisible: async () => 1,
     type: async () => {},
     waitFor: async () => {},
     waitForGone: async () => {},

@@ -50,6 +50,7 @@ export type DeploydeckErrorCode =
   | 'POWER_OFF_FAILED'
   | 'INSTANCE_FORM_MISMATCH'
   | 'TUNNEL_LOCAL_PORT_IN_USE'
+  | 'CONSOLE_ACCESS_BLOCKED'
 
 export const EXIT_OK: ExitCode = 0
 export const EXIT_BUSINESS_FAILURE: ExitCode = 1
@@ -118,6 +119,25 @@ export class LoginRequiredError extends DeploydeckError {
     super('LOGIN_REQUIRED', '请在专用 Chrome 窗口重新登录 AutoDL 控制台，然后重试。', EXIT_HUMAN_REQUIRED)
     this.name = 'LoginRequiredError'
   }
+}
+
+/**
+ * 控制台访问额度已硬停。
+ *
+ * 判据：24 小时额度用满 150% 后不再发起任何控制台动作。
+ * 需要人显式许可才能继续；守护进程不得自行重试。
+ */
+export class ConsoleAccessBlockedError extends DeploydeckError {
+  constructor(message: string, options?: { readonly retryAt?: string | null }) {
+    super('CONSOLE_ACCESS_BLOCKED', message, EXIT_HUMAN_REQUIRED)
+    this.name = 'ConsoleAccessBlockedError'
+    if (options?.retryAt !== undefined) {
+      this.retryAt = options.retryAt
+    }
+  }
+
+  /** 最早可以重试的时刻；`null` 表示必须等许可。 */
+  readonly retryAt?: string | null
 }
 
 /**
