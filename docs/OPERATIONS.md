@@ -230,7 +230,7 @@ deploydeck idle-guard --once     # 巡一轮，看报告；生产循环随服务
 
 推荐顺序：
 
-1. 执行 `deploydeck run --plan <planId>`，确认退出码 0。此时实例已开机、SSH 已连通。
+1. 执行 `deploydeck run-deploy --plan <planId>`，确认退出码 0。此时实例已开机、SSH 已连通。
 2. 执行自己的环境准备与启动命令。
 3. 执行自己的验证命令，确认业务服务真的可用。
 4. 收工执行 `deploydeck teardown <planId>`。
@@ -297,7 +297,7 @@ alias deploydeck='node /path/to/deploydeck/dist/cli/main.js'
 ## 3.1 常驻服务
 
 deploydeck 的常驻进程由 pm2 托管，监听 `127.0.0.1:8787`。多条命令可以同时进行，
-各自独占一个控制台标签页。启停都用 pm2：
+共用一个控制台页面，页面归服务所有；执行与命令串行。启停都用 pm2：
 
 ```bash
 pm2 delete deploydeck-guard deploydeck-idle-guard   # 旧的三应用形态，升级后删掉
@@ -417,13 +417,13 @@ deploydeck plan create --profile <profileId>
 ### 5.2 执行
 
 ```bash
-deploydeck run --plan <planId>
+deploydeck run-deploy --plan <planId>
 ```
 
 或者按配置自动找生效计划：
 
 ```bash
-deploydeck run --profile <profileId>
+deploydeck run-deploy --profile <profileId>
 ```
 
 | 参数 | 用途 |
@@ -550,7 +550,7 @@ deploydeck probe <instanceId>
 典型用法：
 
 ```bash
-deploydeck run --plan <planId>
+deploydeck run-deploy --plan <planId>
 deploydeck probe <instanceId>
 deploydeck shell <instanceId> -- 'cd /root/my-project && npm ci'
 ```
@@ -778,7 +778,7 @@ deploydeck profile list --json
 plan_id=$(deploydeck plan create --profile my-project-dev --json | jq -r '.plan.id')
 
 # 3. 取实例（不装环境，不拉代码）
-deploydeck run --plan "$plan_id" --json
+deploydeck run-deploy --plan "$plan_id" --json
 
 # 4. 查询
 deploydeck status --json | jq '.plans[] | { planId, instanceId, spentYuan }'

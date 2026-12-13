@@ -29,15 +29,16 @@ import {
 import type { ConsoleRuntimeContext } from '../console/ports.js'
 import type { Profile } from '../domain/profile.js'
 import type { Project } from '../domain/project.js'
-import { ConfigError } from '../errors.js'
+import { ConfigError, InstanceNotRunningError } from '../errors.js'
 import { createStderrLogger, type Logger } from '../logging/logger.js'
 import { AUTODL_CAPABILITIES, AUTODL_PROVIDER_ID, openAutodlProvider } from '../providers/autodl/runtime.js'
 import type { Provider, ProviderCapabilities } from '../providers/provider.js'
 import {
-  createShellPort,
+  createShellPortWithOverrides,
   DEFAULT_SHELL_CONNECT_TIMEOUT_MS,
 } from '../ssh/shell-channel.js'
-import { createSshPort } from '../ssh/channel.js'
+import { createSshPortWithOverrides } from '../ssh/channel.js'
+import { connectShellWithSsh2, createSsh2Connector } from '../ssh/ssh-channel.js'
 import {
   createCredentialsPort,
   readSshCredentials,
@@ -45,7 +46,12 @@ import {
 } from '../ssh/credentials.js'
 import { createKnownHosts } from '../ssh/known-hosts.js'
 import { forwardPortWithSsh2, type ForwardedPort } from '../ssh/ssh-channel.js'
-import type { SshExecOptions, SshExecResult, SshShellPort } from '../ssh/ports.js'
+import type {
+  SshCredentials,
+  SshExecOptions,
+  SshExecResult,
+  SshShellPort,
+} from '../ssh/ports.js'
 import type { StateStore } from '../state/ports.js'
 import { createStateStore } from '../state/store.js'
 import { systemClock, type Clock } from '../util/clock.js'
@@ -165,11 +171,16 @@ export interface CliDependencies {
   /**
    * 打开交互式终端通道。
    *
-   * 每调用一次都要给定本次会话的证据目录与终端类型。它内部会先读实例状态，
+   * 每调用一次都要给定本次会话的证据目录、终端类型与目标实例。它内部会先读实例状态，
    * 实例不在运行中即抛 `InstanceNotRunningError`（退出码 1），不建立 SSH 连接。
+   * 凭据与状态读完立刻还页（ADR-0005 第 8 条）：终端只带 SSH 连接，不需要控制台页面。
    * 返回的 `exec` 是非交互形态的数据面出口，与 `shell` 共用一套凭据与指纹校验。
    */
-  openShell(options: { readonly logDir: string; readonly term: string }): Promise<ShellSession>
+  openShell(options: {
+    readonly logDir: string
+    readonly term: string
+    readonly instanceId: string
+  }): Promise<ShellSession>
   /**
    * 打开只读凭据通道。`creds` 命令经它取 SSH 登录信息。
    *
@@ -254,6 +265,16 @@ export interface RealCliDependenciesOptions {
    */
   readonly pageBinding: 'shared' | 'dedicated'
   /**
+   * 服务持有的页面。给出时，页面 id 在这里读取与回写。
+   *
+   * 判据（ADR-0005 第 1 条）：页面归服务所有，命令只借用。
+   */
+  readonly consolePage?: { targetId: string | null }
+  /** 会话结束不关页面。只给服务用。 */
+  readonly keepPage?: boolean
+  /** 中止信号。命令超时与 `kill` 经它传到控制台动作边界。 */
+  readonly abortSignal?: AbortSignal
+  /**
    * 复用外部已建好的访问闸门。
    *
    * 服务进程把它传给每条命令的依赖，保证整个服务只有一份计数与告警状态。
@@ -336,6 +357,13 @@ export function createRealCliDependencies(
   const mcpOptions = (mcpLogDir: string): { readonly mcpLogDir?: string } =>
     mcpEnabled ? { mcpLogDir } : {}
 
+  /** 记下本次会话驱动的页面 id。服务据此把下一次会话钉到同一页。 */
+  const rememberPage = (targetId: string): void => {
+    if (options.consolePage !== undefined) {
+      options.consolePage.targetId = targetId
+    }
+  }
+
     /**
      * 开一次已登录的控制台会话。
      *
@@ -356,9 +384,15 @@ export function createRealCliDependencies(
         backgroundLaunch,
         logger,
         pageBinding: options.pageBinding,
+        ...(options.consolePage?.targetId === null || options.consolePage?.targetId === undefined
+          ? {}
+          : { pageTargetId: options.consolePage.targetId }),
+        ...(options.keepPage === true ? { keepPage: true } : {}),
+        ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
         accessGate: await getAccessGate(),
         ...mcpOptions(logDir),
       })
+      rememberPage(session.pageTargetId)
       // 未登录时直接抛 LoginRequiredError：此时不返回端口，调用方无从建立任何连接。
       await session.ensureLoggedIn()
       const context: ConsoleRuntimeContext = {
@@ -390,6 +424,12 @@ export function createRealCliDependencies(
     const realOpenProvider = async (logDir: string): Promise<ProviderSession> => {
       const runtime = await openAutodlProvider({
         pageBinding: options.pageBinding,
+        ...(options.consolePage?.targetId === null || options.consolePage?.targetId === undefined
+          ? {}
+          : { pageTargetId: options.consolePage.targetId }),
+        ...(options.keepPage === true ? { keepPage: true } : {}),
+        ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
+        onPageTarget: rememberPage,
         consoleUrl: consoleInstanceListUrl,
         cdpPort: resolveCdpPort(env),
         chromeProfileDir: await resolveChromeProfileDir(),
@@ -427,45 +467,88 @@ export function createRealCliDependencies(
     openProvider: async ({ logDir }) => await realOpenProvider(logDir),
 
     openConsoleSession: async () => {
-      return await openConsoleSession({
+      const session = await openConsoleSession({
         consoleUrl: consoleInstanceListUrl,
         port: resolveCdpPort(env),
         chromeProfileDir: await resolveChromeProfileDir(),
         backgroundLaunch,
         logger,
         pageBinding: options.pageBinding,
+        ...(options.consolePage?.targetId === null || options.consolePage?.targetId === undefined
+          ? {}
+          : { pageTargetId: options.consolePage.targetId }),
+        ...(options.keepPage === true ? { keepPage: true } : {}),
+        ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
         accessGate: await getAccessGate(),
         ...mcpOptions(join(stateDir, 'mcp', 'session')),
       })
+      rememberPage(session.pageTargetId)
+      return session
     },
 
-    openShell: async ({ logDir, term }) => {
+    /**
+     * 开一次终端通道。
+     *
+     * 判据（ADR-0005 第 8 条）：页面只用来读凭据与实例状态。
+     * 两样读完立刻还页，SSH 连接不依赖浏览器。`tunnel` 早就是这个做法。
+     *
+     * 页面关掉之后端口不再碰 `context.channel`：凭据与状态都用读到的值注入，
+     * 重连复用同一份凭据。
+     */
+    openShell: async ({ logDir, term, instanceId }) => {
       const session = await openConsoleActionSession(logDir)
+      let credentials: SshCredentials | null = null
+      let status: InstanceStatusProbe
+      try {
+        // 先读状态：实例不在运行中时 SSH 登录列读不到，先读凭据只会得到误导性的解析错误。
+        status = await readInstanceStatus(session.context, instanceId)
+        if (status.status === 'running') {
+          credentials = await readSshCredentials(session.context, instanceId)
+        }
+      } finally {
+        await session.close()
+      }
+
       const shellContext = session.context
-      const shell = createShellPort({
-        context: shellContext,
-        knownHostsPath: resolveKnownHostsPath(stateDir),
-        connectTimeoutMs: DEFAULT_SHELL_CONNECT_TIMEOUT_MS,
-        term,
-      })
+      const readCredential = async (): Promise<SshCredentials> => {
+        if (credentials === null) {
+          // 端口在读凭据之前自己会判运行中；走到这里说明判据被绕过了，直接报同一件事。
+          throw new InstanceNotRunningError(instanceId, status.statusRaw)
+        }
+        return credentials
+      }
+      const shell = createShellPortWithOverrides(
+        {
+          context: shellContext,
+          knownHostsPath: resolveKnownHostsPath(stateDir),
+          connectTimeoutMs: DEFAULT_SHELL_CONNECT_TIMEOUT_MS,
+          term,
+        },
+        {
+          connector: connectShellWithSsh2,
+          readCredentials: readCredential,
+          readStatus: async () => status,
+        },
+      )
       // 非交互形态走数据面：与终端通道同一套凭据来源、同一份 known-hosts。
-      const ssh = createSshPort({
-        context: shellContext,
-        knownHostsPath: resolveKnownHostsPath(stateDir),
-        connectTimeoutMs: SSH_CONNECT_TIMEOUT_MS,
-        reconnectAttempts: SSH_RECONNECT_ATTEMPTS,
-      })
+      const ssh = createSshPortWithOverrides(
+        {
+          context: shellContext,
+          knownHostsPath: resolveKnownHostsPath(stateDir),
+          connectTimeoutMs: SSH_CONNECT_TIMEOUT_MS,
+          reconnectAttempts: SSH_RECONNECT_ATTEMPTS,
+        },
+        { connector: createSsh2Connector(), readCredentials: readCredential },
+      )
       return {
         shell,
-        exec: async (instanceId, command, execOptions) =>
-          await ssh.exec(instanceId, command, execOptions),
+        exec: async (targetInstanceId, command, execOptions) =>
+          await ssh.exec(targetInstanceId, command, execOptions),
         // 与终端通道同一条状态读数：`createShellPort` 里的运行中判断用的就是它，
         // 这里把它交出去，非交互形态才不会绕过这条判据。
-        readInstanceStatus: async (instanceId) =>
-          await readInstanceStatus(shellContext, instanceId),
-        close: async () => {
-          await session.close()
-        },
+        readInstanceStatus: async () => status,
+        // 页面已经还回去了：关闭会话不再有浏览器资源可释放。
+        close: async () => undefined,
       }
     },
 

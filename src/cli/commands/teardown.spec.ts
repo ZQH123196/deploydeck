@@ -39,7 +39,7 @@ describe('teardown：账本不重复记，也不丢时长', () => {
     })
     const planId = await createPlan(fixture)
     fixture.clock.advanceMinutes(30)
-    await fixture.run(['run', '--plan', planId, '--json', '--run-id', 'run-m1-stop-ledger'])
+    await fixture.run(['run-deploy', '--plan', planId, '--json', '--run-id', 'run-m1-stop-ledger'])
 
     const beforeTeardown = await fixture.readLedger()
     expect(beforeTeardown).toHaveLength(1)
@@ -79,7 +79,7 @@ describe('teardown：账本不重复记，也不丢时长', () => {
         }),
     })
     const planId = await createPlan(fixture)
-    await fixture.run(['run', '--plan', planId, '--run-id', 'run-m1-human-text'])
+    await fixture.run(['run-deploy', '--plan', planId, '--run-id', 'run-m1-human-text'])
     const recordedEntry = (await fixture.readLedger())[0] as LedgerEntry
 
     // Act
@@ -125,7 +125,7 @@ describe('teardown：账本不重复记，也不丢时长', () => {
         }),
     })
     const planId = await createPlan(fixture)
-    await fixture.run(['run', '--plan', planId, '--run-id', 'run-m1-already-gone'])
+    await fixture.run(['run-deploy', '--plan', planId, '--run-id', 'run-m1-already-gone'])
     const recordedEntry = (await fixture.readLedger())[0] as LedgerEntry
     makeInstanceVanishing(fixture)
 
@@ -170,7 +170,7 @@ describe('teardown：计划状态读得懂', () => {
         }),
     })
     const planId = await createPlan(fixture)
-    await fixture.run(['run', '--plan', planId, '--run-id', 'run-m2-read'])
+    await fixture.run(['run-deploy', '--plan', planId, '--run-id', 'run-m2-read'])
     expect((await fixture.readPlan(planId)).state).toBe('stopped-pending-settlement')
 
     // Act：teardown 不得把这种计划当成「已关闭」或「非法状态」拒掉。

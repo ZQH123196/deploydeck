@@ -59,7 +59,7 @@ function addressOutput(overrides: readonly string[] = []): string {
 
 interface FakeDeps {
   readonly deps: CliDependencies
-  readonly opens: Array<{ readonly logDir: string; readonly term: string }>
+  readonly opens: Array<{ readonly logDir: string; readonly term: string; readonly instanceId: string }>
   readonly execs: Array<{
     readonly instanceId: string
     readonly command: string
@@ -124,7 +124,11 @@ function createFakeDeps(input: {
     logger: { info: () => undefined, warn: () => undefined, error: () => undefined },
     stdout: stdout.stream,
     stderr: stderr.stream,
-    openShell: async (options: { readonly logDir: string; readonly term: string }) => {
+    openShell: async (options: {
+      readonly logDir: string
+      readonly term: string
+      readonly instanceId: string
+    }) => {
       opens.push(options)
       return session
     },
@@ -213,7 +217,11 @@ describe('addresses：读地址', () => {
 
     // Assert
     expect(fake.opens).toEqual([
-      { logDir: join(STATE_DIR, ADDRESSES_EVIDENCE_DIRECTORY, INSTANCE_ID), term: 'xterm-256color' },
+      {
+        logDir: join(STATE_DIR, ADDRESSES_EVIDENCE_DIRECTORY, INSTANCE_ID),
+        term: 'xterm-256color',
+        instanceId: INSTANCE_ID,
+      },
     ])
     expect(fake.execs[0]?.options.logPath).toBe(
       join(STATE_DIR, ADDRESSES_EVIDENCE_DIRECTORY, INSTANCE_ID, ADDRESSES_LOG_FILE),

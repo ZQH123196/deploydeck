@@ -203,7 +203,11 @@ export async function runAddressesCommand(
     ADDRESSES_EVIDENCE_DIRECTORY,
     options.instanceId,
   )
-  const session = await context.deps.openShell({ logDir, term: ADDRESSES_TERM })
+  const session = await context.deps.openShell({
+    logDir,
+    term: ADDRESSES_TERM,
+    instanceId: options.instanceId,
+  })
   let result: AddressesCommandResult
   try {
     const status = await session.readInstanceStatus(options.instanceId)

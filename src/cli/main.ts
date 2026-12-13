@@ -41,6 +41,7 @@ import { runTeardownCommand } from './commands/teardown.js'
 import { writeLine } from './output.js'
 import { acquireCliLock, isProcessAlive, type CliLockHandle } from '../state/cli-lock.js'
 import { runServiceStatusCommand } from './commands/service.js'
+import { runKillCommand, runPagesCommand } from './commands/service-inspect.js'
 import { runViaService } from './service-client.js'
 import { readPm2ExecPath, resolveServiceUrl } from '../config/paths.js'
 import { isMainModule } from './entry-point.js'
@@ -136,8 +137,8 @@ function registerPlanCommands(program: Command, deps: CliDependencies): void {
 function registerRunCommands(program: Command, deps: CliDependencies): void {
   withJsonOption(
     program
-      .command('run')
-      .description('在生效计划下执行部署。用 --plan 指定计划，或用 --profile 找该配置的生效计划。')
+      .command('run-deploy')
+      .description('发起一次执行：在生效计划下获取实例并准备 SSH。用 --plan 指定计划，或用 --profile 找该配置的生效计划。')
       .option('--plan <planId>', '计划 id')
       .option('--profile <profileId>', '部署配置 id。只在已有生效计划时可用')
       .option(
@@ -468,8 +469,23 @@ export function buildProgram(deps: CliDependencies): Command {
   registerLoginCommand(program, deps)
   registerMcpCommand(program, deps)
   registerServiceCommand(program, deps)
+  registerInspectCommands(program, deps)
 
   return program
+}
+
+/** `pages` 与 `kill`：服务运维面。两条都不驱动页面。 */
+function registerInspectCommands(program: Command, deps: CliDependencies): void {
+  withJsonOption(
+    program.command('pages').description('列出浏览器标签页。只读，不导航'),
+  ).action(async (_options: unknown, command: Command) => {
+    await runPagesCommand(contextOf(deps, command), resolveServiceUrl())
+  })
+  withJsonOption(
+    program.command('kill').description('中止当前占用控制台页面的命令或执行'),
+  ).action(async (_options: unknown, command: Command) => {
+    await runKillCommand(contextOf(deps, command), resolveServiceUrl())
+  })
 }
 
 /** `service status`：常驻服务的运维面。启停归 pm2。 */
@@ -684,10 +700,13 @@ async function flushStream(stream: NodeJS.WriteStream): Promise<void> {
 async function runEntryPoint(argv: readonly string[]): Promise<ExitCode> {
   // 本地执行只用于 service / mcp / 帮助：一律不抢前台。login 走服务，由服务单独放开。
   const deps = createRealCliDependencies({ pageBinding: 'shared', backgroundLaunch: true })
-  if (argv.length === 0 || isPassThroughOnly(argv) || argv[0] === 'service') {
+  const commandName = firstPositional(argv)
+  // 只读与运维入口不驱动页面，不必经过 `/v1/exec`。
+  const localCommands: ReadonlySet<string> = new Set(['service', 'pages', 'kill'])
+  if (argv.length === 0 || isPassThroughOnly(argv) || localCommands.has(commandName)) {
     return await executeCommand(argv, deps)
   }
-  if (argv[0] === 'mcp') {
+  if (commandName === 'mcp') {
     return await runCli(argv, deps)
   }
   try {
@@ -702,6 +721,17 @@ async function runEntryPoint(argv: readonly string[]): Promise<ExitCode> {
   } catch (error: unknown) {
     return reportError(deps, error)
   }
+}
+
+/**
+ * 取命令名：第一个不以 `-` 开头的参数。
+ *
+ * 判据：`deploydeck --json status` 里命令在开关之后。只用于分流与服务端命令名，
+ * 不承担完整参数解析：带值的开关（`--plan x`）在命令之前出现时这里会读错，
+ * 而用法要求命令在前。
+ */
+function firstPositional(argv: readonly string[]): string {
+  return argv.find((argument) => !argument.startsWith('-')) ?? ''
 }
 
 /** 只读的 `--help` / `--version`：不需要服务，也不需要单实例锁。 */

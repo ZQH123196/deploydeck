@@ -1,6 +1,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { ConfigError } from '../errors.js'
 import type { ConsoleAccessStatus } from '../console/access-gate.js'
+import type { ConsolePageInventory } from './page-inventory.js'
+import type { PageOccupant } from './page-coordinator.js'
 
 /**
  * deploydeck 常驻服务的 HTTP 端口。
@@ -11,6 +13,8 @@ import type { ConsoleAccessStatus } from '../console/access-gate.js'
  * - `POST /v1/exec`：执行一条命令，按行返回输出与退出码。
  * - `GET /v1/access/status`：读控制台访问额度。
  * - `POST /v1/access/permit`：追加一次固定许可额度。
+ * - `GET /v1/pages`：列出浏览器标签页。只读。
+ * - `POST /v1/kill`：中止当前占用控制台页面的命令或执行。
  *
  * 传输格式：每行一个 JSON 对象，`stream` 帧带输出，`exit` 帧带退出码。
  * 客户端拿到的东西与本地执行完全相同。
@@ -37,12 +41,25 @@ export interface StartServiceOptions {
   readonly execute: ExecExecutor
   /** 控制台访问额度。缺省时不暴露额度端点。 */
   readonly access?: AccessControl
+  /** 标签页清单。缺省时不暴露清单端点。 */
+  readonly pages?: PagesControl
+  /** 中止当前占用者。缺省时不暴露 kill 端点。 */
+  readonly kill?: KillControl
 }
 
 export interface AccessControl {
   status(): Promise<ConsoleAccessStatus>
   /** 追加一次固定额度。每次固定 +1000，调用方不能指定数量。 */
   permit(): Promise<ConsoleAccessStatus>
+}
+
+export interface PagesControl {
+  list(): Promise<ConsolePageInventory>
+}
+
+export interface KillControl {
+  /** 没有占用者时返回 null。 */
+  kill(): PageOccupant | null
 }
 
 export interface ServiceHandle {
@@ -148,6 +165,23 @@ async function handleRequest(
     }
     assertPermitBody(await readBody(request))
     writeJson(response, 200, await options.access.permit())
+    return
+  }
+
+  if (request.method === 'GET' && url.pathname === '/v1/pages') {
+    if (options.pages === undefined) {
+      throw new HttpError(404, 'NOT_FOUND', '没有配置标签页清单。')
+    }
+    writeJson(response, 200, await options.pages.list())
+    return
+  }
+
+  if (request.method === 'POST' && url.pathname === '/v1/kill') {
+    if (options.kill === undefined) {
+      throw new HttpError(404, 'NOT_FOUND', '没有配置中止入口。')
+    }
+    const occupant = options.kill.kill()
+    writeJson(response, 200, { killed: occupant !== null, occupant })
     return
   }
 

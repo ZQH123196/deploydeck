@@ -233,3 +233,89 @@ describe('deploydeck 服务：端口入口', () => {
     ).rejects.toBeInstanceOf(ConfigError)
   })
 })
+
+describe('deploydeck 服务：页面清单与中止', () => {
+  it('pages 返回清单，不经 execute', async () => {
+    let executed = 0
+    const handle = await startHttpService({
+      host: '127.0.0.1',
+      port: 0,
+      meta: { version: 'test', startedAt: '2026-12-13T10:00:00+08:00' },
+      execute: async () => {
+        executed += 1
+        return 0
+      },
+      pages: {
+        list: async () => ({
+          chromeRunning: true,
+          pages: [
+            {
+              id: 'PAGE-1',
+              url: 'https://www.autodl.com/console/instance/list',
+              title: 'AutoDL',
+              servicePage: true,
+            },
+          ],
+        }),
+      },
+    })
+    handles.push(handle)
+
+    const response = await fetch(`${handle.url}/v1/pages`)
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      chromeRunning: true,
+      pages: [
+        {
+          id: 'PAGE-1',
+          url: 'https://www.autodl.com/console/instance/list',
+          title: 'AutoDL',
+          servicePage: true,
+        },
+      ],
+    })
+    expect(executed).toBe(0)
+  })
+
+  it('kill 中止当前占用者并回传它', async () => {
+    const handle = await startHttpService({
+      host: '127.0.0.1',
+      port: 0,
+      meta: { version: 'test', startedAt: '2026-12-13T10:00:00+08:00' },
+      execute: async () => 0,
+      kill: { kill: () => ({ name: 'run-deploy', startedAtMs: 1_000 }) },
+    })
+    handles.push(handle)
+
+    const response = await fetch(`${handle.url}/v1/kill`, { method: 'POST' })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      killed: true,
+      occupant: { name: 'run-deploy', startedAtMs: 1_000 },
+    })
+  })
+
+  it('没有占用者时 kill 回传 killed: false', async () => {
+    const handle = await startHttpService({
+      host: '127.0.0.1',
+      port: 0,
+      meta: { version: 'test', startedAt: '2026-12-13T10:00:00+08:00' },
+      execute: async () => 0,
+      kill: { kill: () => null },
+    })
+    handles.push(handle)
+
+    const response = await fetch(`${handle.url}/v1/kill`, { method: 'POST' })
+
+    expect(await response.json()).toEqual({ killed: false, occupant: null })
+  })
+
+  it('没配置清单与中止入口时返回 404', async () => {
+    const handle = await start(async () => 0)
+
+    expect((await fetch(`${handle.url}/v1/pages`)).status).toBe(404)
+    expect((await fetch(`${handle.url}/v1/kill`, { method: 'POST' })).status).toBe(404)
+  })
+})

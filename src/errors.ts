@@ -51,6 +51,8 @@ export type DeploydeckErrorCode =
   | 'INSTANCE_FORM_MISMATCH'
   | 'TUNNEL_LOCAL_PORT_IN_USE'
   | 'CONSOLE_ACCESS_BLOCKED'
+  | 'CONSOLE_PAGE_BUSY'
+  | 'COMMAND_ABORTED'
 
 export const EXIT_OK: ExitCode = 0
 export const EXIT_BUSINESS_FAILURE: ExitCode = 1
@@ -672,5 +674,42 @@ export class PowerOffFailedError extends DeploydeckError {
       EXIT_BUSINESS_FAILURE,
     )
     this.name = 'PowerOffFailedError'
+  }
+}
+
+/**
+ * 控制台页面正被另一条命令占用。
+ *
+ * 判据（ADR-0005）：服务只持有一个控制台页面，命令与执行串行使用。
+ * 被占时新命令立即失败，不排队：排队会让调用方分不清「在等」与「卡住」。
+ * 错误里必须带占用者名称与已运行时长，人才能判断是等它还是执行 `kill`。
+ * 退出码 2：要不要中止占用者，由人决定。
+ */
+export class ConsolePageBusyError extends DeploydeckError {
+  constructor(occupant: string, runningFor: string) {
+    super(
+      'CONSOLE_PAGE_BUSY',
+      `控制台页面正被 ${occupant} 占用，已运行 ${runningFor}。` +
+        '等它结束再重试；确认它该停时执行 `deploydeck kill`。',
+      EXIT_HUMAN_REQUIRED,
+    )
+    this.name = 'ConsolePageBusyError'
+  }
+}
+
+/**
+ * 当前命令被中止。
+ *
+ * 两个来源：超过层超时（命令 5 分钟、执行 35 分钟），或人执行了 `kill`。
+ * 退出码 1：这不是环境问题，命令确实没做完，按业务失败处理。
+ */
+export class CommandAbortedError extends DeploydeckError {
+  constructor(reason: 'timeout' | 'killed', detail: string) {
+    super(
+      'COMMAND_ABORTED',
+      reason === 'killed' ? `命令已被 kill 中止：${detail}` : `命令超过时限被中止：${detail}`,
+      EXIT_BUSINESS_FAILURE,
+    )
+    this.name = 'CommandAbortedError'
   }
 }

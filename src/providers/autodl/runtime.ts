@@ -75,6 +75,14 @@ export interface AutodlProviderOptions {
    * 没有默认值：并发形态由调用方显式声明。
    */
   readonly pageBinding: 'shared' | 'dedicated'
+  /** 固定驱动的页面 id。服务用它复用自己持有的那一页（ADR-0005）。 */
+  readonly pageTargetId?: string
+  /** 会话结束不关页面。只给服务用。 */
+  readonly keepPage?: boolean
+  /** 中止信号。命令超时与 `kill` 经它传到控制台动作边界。 */
+  readonly abortSignal?: AbortSignal
+  /** 会话打开后回报页面 id。服务据此记住复用的页面。 */
+  readonly onPageTarget?: (targetId: string) => void
   /**
    * 控制面证据（步骤日志与截图）的落点。
    *
@@ -129,11 +137,15 @@ export async function openAutodlProvider(options: AutodlProviderOptions): Promis
     port: options.cdpPort,
     chromeProfileDir: options.chromeProfileDir,
     pageBinding: options.pageBinding,
+    ...(options.pageTargetId === undefined ? {} : { pageTargetId: options.pageTargetId }),
+    ...(options.keepPage === true ? { keepPage: true } : {}),
+    ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
     backgroundLaunch: options.backgroundLaunch ?? false,
     ...(options.accessGate === undefined ? {} : { accessGate: options.accessGate }),
     ...(options.wsl === undefined ? {} : { wsl: options.wsl }),
     ...(options.logger === undefined ? {} : { logger: options.logger }),
   })
+  options.onPageTarget?.(session.pageTargetId)
 
   try {
     await session.ensureLoggedIn()

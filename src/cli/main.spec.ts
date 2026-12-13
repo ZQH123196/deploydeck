@@ -73,7 +73,7 @@ describe('CLI：退出码', () => {
     const fixture = await createFixture({ loginRequired: true })
     const planId = await createPlan(fixture)
 
-    const code = await fixture.run(['run', '--plan', planId, '--json'])
+    const code = await fixture.run(['run-deploy', '--plan', planId, '--json'])
 
     expect(code).toBe(2)
     expect(fixture.stderrText()).toContain('登录')
@@ -94,7 +94,7 @@ describe('CLI：退出码', () => {
     const fixture = await createFixture({ loginRequired: true })
     const planId = await createPlan(fixture)
 
-    expect(await fixture.run(['run', '--plan', planId, '--json'])).toBe(2)
+    expect(await fixture.run(['run-deploy', '--plan', planId, '--json'])).toBe(2)
 
     expect(fixture.stderrText().split('\n')[0]).toMatch(/^\[LOGIN_REQUIRED\] /)
   })
@@ -188,7 +188,7 @@ describe('CLI：run', () => {
     const fixture = await createFixture()
     const planId = await createPlan(fixture)
 
-    const code = await fixture.run(['run', '--plan', planId, '--run-id', 'bad/id'])
+    const code = await fixture.run(['run-deploy', '--plan', planId, '--run-id', 'bad/id'])
 
     expect(code).toBe(2)
     expect(fixture.provider.calls).toEqual([])
@@ -198,7 +198,7 @@ describe('CLI：run', () => {
     const fixture = await createFixture()
 
     const code = await fixture.run([
-      'run',
+      'run-deploy',
       '--profile',
       'asyncproxy-dev',
       '--json',
@@ -218,7 +218,7 @@ describe('CLI：run', () => {
     const fixture = await createFixture()
 
     const code = await fixture.run([
-      'run',
+      'run-deploy',
       '--profile',
       'asyncproxy-dev',
       '--create-plan',
@@ -240,7 +240,7 @@ describe('CLI：run', () => {
     const fixture = await createFixture()
     const planId = await createPlan(fixture)
 
-    const code = await fixture.run(['run', '--plan', planId, '--create-plan'])
+    const code = await fixture.run(['run-deploy', '--plan', planId, '--create-plan'])
 
     expect(code).toBe(2)
     expect(fixture.stderrText()).toContain('--create-plan')
@@ -252,7 +252,7 @@ describe('CLI：run', () => {
     const first = await createPlan(fixture)
     const second = await createPlan(fixture)
 
-    const code = await fixture.run(['run', '--profile', 'asyncproxy-dev', '--json'])
+    const code = await fixture.run(['run-deploy', '--profile', 'asyncproxy-dev', '--json'])
 
     expect(code).toBe(1)
     expect(fixture.stderrText()).toContain(first)
@@ -275,7 +275,7 @@ describe('CLI：run', () => {
     const planId = (parseSingleJson(fixture)['plan'] as Plan).id
 
     const code = await fixture.run([
-      'run',
+      'run-deploy',
       '--plan',
       planId,
       '--json',
@@ -552,7 +552,7 @@ describe('CLI：参数错误', () => {
   it('run 既没给 --plan 也没给 --profile 时非 0 退出，错误可读', async () => {
     const fixture = await createFixture()
 
-    const code = await fixture.run(['run'])
+    const code = await fixture.run(['run-deploy'])
 
     expect(code).not.toBe(0)
     expect(fixture.stderrText()).toContain('--plan')

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ConsoleAccessGate } from './access-gate.js'
-import { resolveChromeStartUrl } from './channel-factory.js'
+import { needsNavigation, resolveChromeStartUrl } from './channel-factory.js'
 
 /**
  * Chrome 冷启动地址的选择。
@@ -37,5 +37,32 @@ describe('resolveChromeStartUrl', () => {
     expect(
       resolveChromeStartUrl({ consoleUrl: CONSOLE_URL, pageBinding: 'dedicated' }),
     ).toBe(CONSOLE_URL)
+  })
+})
+
+describe('needsNavigation', () => {
+  it('地址一致时不导航', () => {
+    expect(needsNavigation(CONSOLE_URL, CONSOLE_URL)).toBe(false)
+  })
+
+  it('尾斜杠差异不算变了地址', () => {
+    expect(needsNavigation(`${CONSOLE_URL}/`, CONSOLE_URL)).toBe(false)
+  })
+
+  it('地址不同即导航', () => {
+    expect(needsNavigation('about:blank', CONSOLE_URL)).toBe(true)
+  })
+})
+
+describe('resolveChromeStartUrl：服务持有的页面', () => {
+  it('钉住页面时先开空白页，首次导航照常计入闸门', () => {
+    expect(
+      resolveChromeStartUrl({
+        consoleUrl: CONSOLE_URL,
+        pageBinding: 'shared',
+        pageTargetId: 'PAGE-1',
+        accessGate: gate,
+      }),
+    ).toBe('about:blank')
   })
 })

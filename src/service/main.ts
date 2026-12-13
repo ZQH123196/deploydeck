@@ -1,10 +1,12 @@
 import { createRequire } from 'node:module'
 import { createRealCliDependencies } from '../cli/dependencies.js'
 import { executeCommand } from '../cli/main.js'
-import { resolveServiceHost, resolveServicePort } from '../config/paths.js'
+import { resolveCdpPort, resolveServiceHost, resolveServicePort } from '../config/paths.js'
 import { DeploydeckError } from '../errors.js'
 import { beijingNowIso } from '../util/time.js'
 import { startDaemonLoops, type DaemonHandle } from './daemons.js'
+import { createPageCoordinator, formatRunningFor } from './page-coordinator.js'
+import { readConsolePages } from './page-inventory.js'
 import { startHttpService } from './server.js'
 
 /**
@@ -36,12 +38,46 @@ const host = resolveServiceHost()
 const port = resolveServicePort()
 const startedAt = beijingNowIso()
 
+/**
+ * 命令与执行的超时（ADR-0004 第 5 条、ADR-0005 第 4 条）。
+ *
+ * 命令是秒级动作，5 分钟只用于兜住卡死的页面动作。
+ * 执行要等克隆，克隆完成的上限是 30 分钟，所以它单列 35 分钟。
+ */
+const COMMAND_TIMEOUT_MS = 5 * 60_000
+const EXECUTION_TIMEOUT_MS = 35 * 60_000
+
+/** 哪些命令属于执行层。只有它们用执行超时。 */
+const EXECUTION_COMMANDS: ReadonlySet<string> = new Set(['run-deploy'])
+
+/** 取命令名：跳过前置开关，取第一个不以 `-` 开头的参数。 */
+function commandNameOf(argv: readonly string[]): string {
+  const name = argv.find((argument) => !argument.startsWith('-'))
+  return name ?? 'deploydeck'
+}
+
+function timeoutFor(argv: readonly string[]): number {
+  return EXECUTION_COMMANDS.has(commandNameOf(argv))
+    ? EXECUTION_TIMEOUT_MS
+    : COMMAND_TIMEOUT_MS
+}
+
 const daemonDeps = createRealCliDependencies({
   pageBinding: 'dedicated',
   backgroundLaunch: true,
 })
 // 服务只有一个闸门：守护、命令与额度端点共用它，告警去重与等待状态才不会分裂。
 const accessGate = await daemonDeps.accessGate()
+
+/**
+ * 服务持有的控制台页面。
+ *
+ * 判据（ADR-0005 第 1 条）：页面归服务所有。第一次命令创建，之后复用，服务退出时关闭。
+ * `targetId` 是唯一的页面身份；页面被人关掉时下一次会话会重建并覆盖它。
+ */
+const consolePage: { targetId: string | null } = { targetId: null }
+
+const pageCoordinator = createPageCoordinator()
 
 const handle = await startHttpService({
   host,
@@ -51,21 +87,65 @@ const handle = await startHttpService({
     status: async () => await accessGate.status(),
     permit: async () => await accessGate.permit(),
   },
+  pages: {
+    list: async () =>
+      await readConsolePages({
+        debugBaseUrl: `http://127.0.0.1:${String(resolveCdpPort())}`,
+        servicePageId: consolePage.targetId,
+      }),
+  },
+  kill: {
+    kill: () => pageCoordinator.kill(),
+  },
   execute: async ({ argv, write }) => {
-    const deps = createRealCliDependencies({
-      accessGate,
-      stdout: { write: (text: string) => write('stdout', text) },
-      stderr: { write: (text: string) => write('stderr', text) },
-      terminalStreams: {
-        stdin: process.stdin,
-        stdout: createOutputWriter((text) => write('stdout', text)),
-      },
-      // 服务内并行：每条命令独占一个控制台标签页。
-      pageBinding: 'dedicated',
-      // 服务内命令一律不抢前台。只有 login 需要人看见窗口。
-      backgroundLaunch: argv[0] !== 'login',
-    })
-    return await executeCommand(argv, deps)
+    const name = commandNameOf(argv)
+    let lease: ReturnType<typeof pageCoordinator.acquire>
+    try {
+      lease = pageCoordinator.acquire(name, timeoutFor(argv))
+    } catch (error: unknown) {
+      if (error instanceof DeploydeckError) {
+        write('stderr', `[${error.code}] ${error.message}\n`)
+        return error.exitCode
+      }
+      throw error
+    }
+
+    let code: number
+    try {
+      const deps = createRealCliDependencies({
+        accessGate,
+        stdout: { write: (text: string) => write('stdout', text) },
+        stderr: { write: (text: string) => write('stderr', text) },
+        terminalStreams: {
+          stdin: process.stdin,
+          stdout: createOutputWriter((text) => write('stdout', text)),
+        },
+        // 页面由服务持有：binding 只在首次建页时生效，之后按 targetId 复用。
+        pageBinding: 'dedicated',
+        keepPage: true,
+        consolePage,
+        abortSignal: lease.signal,
+        // 服务内命令一律不抢前台。只有 login 需要人看见窗口。
+        backgroundLaunch: name !== 'login',
+      })
+      code = await executeCommand(argv, deps)
+    } finally {
+      lease.release()
+    }
+
+    // 超时或 kill 落在两步之间时，命令可能已经正常收尾。此时结论仍是被中止。
+    const reason = lease.abortReason()
+    if (reason !== null && code === 0) {
+      const detail = `${name} 已运行超过 ${formatRunningFor(timeoutFor(argv))}。`
+      write(
+        'stderr',
+        reason === 'killed'
+          ? `[COMMAND_ABORTED] 命令已被 kill 中止：${detail}\n`
+          : `[COMMAND_ABORTED] 命令超过时限被中止：${detail}\n`,
+      )
+      return 1
+    }
+    return code
   },
 }).catch((error: unknown) => {
   if (error instanceof DeploydeckError) {
@@ -90,6 +170,13 @@ async function shutdown(): Promise<void> {
   closing = true
   daemons.stop()
   await handle.close()
+  // 页面归服务所有：退出时关掉它，不给下一次运行留一个孤儿标签页。
+  if (consolePage.targetId !== null) {
+    const debugBaseUrl = `http://127.0.0.1:${String(resolveCdpPort())}`
+    await fetch(`${debugBaseUrl}/json/close/${encodeURIComponent(consolePage.targetId)}`).catch(
+      () => undefined,
+    )
+  }
   process.exit(0)
 }
 

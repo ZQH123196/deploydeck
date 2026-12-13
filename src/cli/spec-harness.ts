@@ -506,7 +506,7 @@ export async function runOnce(
   planId: string,
   runId: string,
 ): Promise<Record<string, unknown>> {
-  const code = await fixture.run(['run', '--plan', planId, '--json', '--run-id', runId])
+  const code = await fixture.run(['run-deploy', '--plan', planId, '--json', '--run-id', runId])
   expect(code).toBe(0)
   return parseSingleJson(fixture)
 }

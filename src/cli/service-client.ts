@@ -181,3 +181,101 @@ export async function readServiceHealth(baseUrl: string): Promise<ServiceHealth>
     startedAt: record['startedAt'],
   }
 }
+
+export interface ServiceConsolePage {
+  readonly id: string
+  readonly url: string
+  readonly title: string
+  readonly servicePage: boolean
+}
+
+export interface ServicePageInventory {
+  readonly chromeRunning: boolean
+  readonly pages: readonly ServiceConsolePage[]
+}
+
+/** 读服务的标签页清单。只读，不触发控制台访问。 */
+export async function readServicePages(baseUrl: string): Promise<ServicePageInventory> {
+  const payload = await readServiceJson(baseUrl, '/v1/pages', 'GET')
+  const record = requireRecord(payload, '标签页清单')
+  const chromeRunning = record['chromeRunning']
+  const pages = record['pages']
+  if (typeof chromeRunning !== 'boolean' || !Array.isArray(pages)) {
+    throw new ServiceUnavailableError('标签页清单的形状不对。')
+  }
+  const parsed: ServiceConsolePage[] = []
+  for (const entry of pages) {
+    const page = requireRecord(entry, '标签页')
+    const id = page['id']
+    const url = page['url']
+    const title = page['title']
+    const servicePage = page['servicePage']
+    if (
+      typeof id !== 'string'
+      || typeof url !== 'string'
+      || typeof title !== 'string'
+      || typeof servicePage !== 'boolean'
+    ) {
+      throw new ServiceUnavailableError('标签页的形状不对。')
+    }
+    parsed.push({ id, url, title, servicePage })
+  }
+  return { chromeRunning, pages: parsed }
+}
+
+export interface ServiceOccupant {
+  readonly name: string
+  readonly startedAtMs: number
+}
+
+export interface ServiceKillResult {
+  readonly killed: boolean
+  readonly occupant: ServiceOccupant | null
+}
+
+/** 中止当前占用控制台页面的命令或执行。 */
+export async function killServiceCommand(baseUrl: string): Promise<ServiceKillResult> {
+  const payload = await readServiceJson(baseUrl, '/v1/kill', 'POST')
+  const record = requireRecord(payload, '中止结果')
+  const killed = record['killed']
+  const occupant = record['occupant']
+  if (typeof killed !== 'boolean') {
+    throw new ServiceUnavailableError('中止结果的形状不对。')
+  }
+  if (occupant === null || occupant === undefined) {
+    return { killed, occupant: null }
+  }
+  const parsed = requireRecord(occupant, '占用者')
+  const name = parsed['name']
+  const startedAtMs = parsed['startedAtMs']
+  if (typeof name !== 'string' || typeof startedAtMs !== 'number') {
+    throw new ServiceUnavailableError('占用者的形状不对。')
+  }
+  return { killed, occupant: { name, startedAtMs } }
+}
+
+async function readServiceJson(baseUrl: string, path: string, method: 'GET' | 'POST'): Promise<unknown> {
+  let response: Response
+  try {
+    response = await fetch(`${baseUrl}${path}`, { method })
+  } catch (error: unknown) {
+    throw new ServiceUnavailableError(`连不上服务：${baseUrl}。先执行 pm2 start deploydeck-service。`, {
+      cause: error,
+    })
+  }
+  if (!response.ok) {
+    throw await readHttpError(response)
+  }
+  try {
+    return await response.json()
+  } catch {
+    throw new ServiceUnavailableError(`服务返回的不是 JSON：${path}`)
+  }
+}
+
+function requireRecord(value: unknown, what: string): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) {
+    throw new ServiceUnavailableError(`${what}不是对象。`)
+  }
+  return value as Record<string, unknown>
+}

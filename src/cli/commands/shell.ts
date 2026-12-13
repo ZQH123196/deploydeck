@@ -108,6 +108,7 @@ async function runInteractiveShell(
   const session = await context.deps.openShell({
     logDir: context.deps.stateDir,
     term: options.term,
+    instanceId: options.instanceId,
   })
 
   let dataListener: ((chunk: Buffer) => void) | undefined
@@ -343,6 +344,7 @@ async function openCommandPort(
   const session = await context.deps.openShell({
     logDir: context.deps.stateDir,
     term: options.term,
+    instanceId: options.instanceId,
   })
   return {
     exec: async (instanceId, command, execOptions) =>

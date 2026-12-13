@@ -72,7 +72,11 @@ export async function runProbeCommand(
     PROBE_EVIDENCE_DIRECTORY,
     options.instanceId,
   )
-  const session = await context.deps.openShell({ logDir, term: PROBE_TERM })
+  const session = await context.deps.openShell({
+    logDir,
+    term: PROBE_TERM,
+    instanceId: options.instanceId,
+  })
   let durationMs: number
   try {
     // 与 `shell` 同一条判据：先判实例运行中，再开 SSH。

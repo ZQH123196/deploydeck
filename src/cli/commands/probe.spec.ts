@@ -48,7 +48,7 @@ function createAdvancingClock(stepMilliseconds: number): Clock {
 interface FakeProbeDeps {
   readonly deps: CliDependencies
   /** 每次 `openShell` 的参数。 */
-  readonly opens: Array<{ readonly logDir: string; readonly term: string }>
+  readonly opens: Array<{ readonly logDir: string; readonly term: string; readonly instanceId: string }>
   /** 每次 `exec` 的参数。 */
   readonly execs: Array<{
     readonly instanceId: string
@@ -121,7 +121,11 @@ function createFakeDeps(input: {
     logger: { info: () => undefined, warn: () => undefined, error: () => undefined },
     stdout: stdout.stream,
     stderr: stderr.stream,
-    openShell: async (options: { readonly logDir: string; readonly term: string }) => {
+    openShell: async (options: {
+      readonly logDir: string
+      readonly term: string
+      readonly instanceId: string
+    }) => {
       opens.push(options)
       return session
     },
@@ -187,7 +191,11 @@ describe('probe：可达', () => {
 
     // Assert：判据是「不建计划、不读单价、不设定时关机、不写账本、不改实例状态」。
     expect(fake.opens).toEqual([
-      { logDir: join(STATE_DIR, PROBE_EVIDENCE_DIRECTORY, INSTANCE_ID), term: 'xterm-256color' },
+      {
+        logDir: join(STATE_DIR, PROBE_EVIDENCE_DIRECTORY, INSTANCE_ID),
+        term: 'xterm-256color',
+        instanceId: INSTANCE_ID,
+      },
     ])
     expect(fake.execs[0]?.options.logPath).toBe(
       join(STATE_DIR, PROBE_EVIDENCE_DIRECTORY, INSTANCE_ID, PROBE_LOG_FILE),

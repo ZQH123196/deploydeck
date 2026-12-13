@@ -511,7 +511,7 @@ describe('shell：非交互形态走 exec', () => {
     const recorded = fake.deps.openShell.bind(fake.deps)
     const brokenDeps = {
       ...fake.deps,
-      openShell: async (options: { logDir: string; term: string }) => {
+      openShell: async (options: { logDir: string; term: string; instanceId: string }) => {
         const session = await recorded(options)
         return {
           ...session,

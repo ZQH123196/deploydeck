@@ -1,6 +1,7 @@
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Logger } from '../logging/logger.js'
+import { createAbortableChannel } from './abortable-channel.js'
 import type { ConsoleAccessGate } from './access-gate.js'
 import { createGuardedConsoleChannel } from './guarded-channel.js'
 import {
@@ -51,6 +52,23 @@ export interface ConsoleSessionOptions {
    */
   readonly pageBinding: 'shared' | 'dedicated'
   /**
+   * 固定驱动的页面 id。
+   *
+   * 给出时只驱动这一页：页面还在就复用它，不在就新建。服务用它把控制台页面
+   * 钉成自己持有的那一页（ADR-0005）。不给时按 `pageBinding` 选页。
+   */
+  readonly pageTargetId?: string
+  /**
+   * 会话结束时不关页面。
+   *
+   * 只给服务用：页面归服务所有，随服务退出关闭，不随命令关闭。
+   */
+  readonly keepPage?: boolean
+  /**
+   * 中止信号。每个控制台动作开始前检查一次，已中止即抛出。
+   */
+  readonly abortSignal?: AbortSignal
+  /**
    * 本步的证据目录。给了它才启用内嵌 MCP：MCP 的调用记录与自动命名产物落在这里。
    * 不给就不加载 MCP 的任何工具定义。
    */
@@ -62,6 +80,8 @@ export interface ConsoleSessionOptions {
 export interface ConsoleSession {
   readonly channel: ConsoleChannel
   readonly chrome: ChromeSession
+  /** 本次会话驱动的页面 id。服务据此在下次会话复用它。 */
+  readonly pageTargetId: string
   /** 未启用内嵌 MCP 时为 undefined。 */
   readonly mcp: EmbeddedMcp | undefined
   /** 判断登录态。未登录返回 false。 */
@@ -80,9 +100,14 @@ export interface ConsoleSession {
  * `shared` 形态复用已有页面，仍然直接打开控制台。
  */
 export function resolveChromeStartUrl(
-  options: Pick<ConsoleSessionOptions, 'consoleUrl' | 'pageBinding' | 'accessGate'>,
+  options: Pick<
+    ConsoleSessionOptions,
+    'consoleUrl' | 'pageBinding' | 'accessGate' | 'pageTargetId'
+  >,
 ): string {
-  if (options.pageBinding === 'dedicated' && options.accessGate !== undefined) {
+  const createsOwnPage =
+    options.pageBinding === 'dedicated' || options.pageTargetId !== undefined
+  if (createsOwnPage && options.accessGate !== undefined) {
     return 'about:blank'
   }
   return options.consoleUrl
@@ -91,19 +116,55 @@ export function resolveChromeStartUrl(
 /**
  * 选出本次会话要驱动的页面。
  *
- * `dedicated` 每次都新建：并发命令各自独占一页，页面状态互不干扰。
+ * `dedicated` 独占一页：冷启动留下的空白页优先复用，没有再新建。
+ * 复用空白页是为了不留下一个永远不会被关掉的孤儿标签页。
  * `shared` 优先复用已在控制台域名下的页面，没有才新建。
+ * 钉住 id 时只认那一页：不在就重建，并优先接管空白页。
  */
 async function resolveTargetPage(
   discovery: CdpDiscovery,
   options: ConsoleSessionOptions,
 ): Promise<CdpPageTarget> {
+  if (options.pageTargetId !== undefined) {
+    const pages = await discovery.listPages()
+    const pinned = pages.find((page) => page.id === options.pageTargetId)
+    // 页面被关掉时重建一页：服务持有的页面以它自己记的 id 为准，丢了就重开。
+    return pinned ?? (await findBlankPageOrCreate(discovery, pages))
+  }
   if (options.pageBinding === 'dedicated') {
     // 先开空白页，再让通道执行一次真实导航：这样访问闸门能记到这次整页加载。
-    return await discovery.createPage('about:blank')
+    return await findBlankPageOrCreate(discovery, await discovery.listPages())
   }
   const selected = selectPageTarget(await discovery.listPages(), options.consoleUrl)
   return selected ?? (await discovery.createPage('about:blank'))
+}
+
+/** 复用已有的空白页。没有才新建：冷启动的初始页就是空白页。 */
+async function findBlankPageOrCreate(
+  discovery: CdpDiscovery,
+  pages: readonly CdpPageTarget[],
+): Promise<CdpPageTarget> {
+  const blank = pages.find((page) => page.url === 'about:blank')
+  return blank ?? (await discovery.createPage('about:blank'))
+}
+
+/** 比较 URL 用规范形式。解析失败时退回原文：比较只为了省一次导航，不抛错。 */
+function normalizeUrl(url: string): string {
+  try {
+    // 尾斜杠不算变了地址：`/list` 与 `/list/` 是同一页。
+    return new URL(url).href.replace(/\/$/, '')
+  } catch {
+    return url.replace(/\/$/, '')
+  }
+}
+
+/**
+ * 页面已经在目标地址时不需要导航。
+ *
+ * 判据（ADR-0005 第 7 条）：一次整页刷新就是一次控制台访问，地址一致时跳过它。
+ */
+export function needsNavigation(currentUrl: string, wantedUrl: string): boolean {
+  return normalizeUrl(currentUrl) !== normalizeUrl(wantedUrl)
 }
 
 /** 打开控制面：保证 Chrome 在跑 → 连上浏览器 → 驱动控制台页面。不判登录态。 */
@@ -140,22 +201,30 @@ export async function openConsoleSession(options: ConsoleSessionOptions): Promis
     options.accessGate === undefined
       ? rawChannel
       : createGuardedConsoleChannel(rawChannel, options.accessGate)
-  await channel.goto(options.consoleUrl)
+  const abortable =
+    options.abortSignal === undefined
+      ? channel
+      : createAbortableChannel(channel, options.abortSignal)
+  // 页面已经在目标地址时不整页刷新：一次导航就是一次控制台访问（ADR-0005 第 7 条）。
+  if (needsNavigation(target.url, options.consoleUrl)) {
+    await abortable.goto(options.consoleUrl)
+  }
 
   const mcp = await openMcpIfEnabled(options, rawChannel)
 
   return {
-    channel,
+    channel: abortable,
     chrome,
+    pageTargetId: target.id,
     mcp,
-    isLoggedIn: async () => decideLoginState(await readLoginProbe(channel)) === 'logged-in',
+    isLoggedIn: async () => decideLoginState(await readLoginProbe(abortable)) === 'logged-in',
     ensureLoggedIn: async () => {
-      await assertLoggedIn(channel)
+      await assertLoggedIn(abortable)
     },
     close: async () => {
       await mcp?.close()
-      await channel.close()
-      if (options.pageBinding === 'dedicated') {
+      await abortable.close()
+      if (options.pageBinding === 'dedicated' && options.keepPage !== true) {
         await discovery.closePage(target.id)
       }
     },

@@ -101,7 +101,7 @@ pnpm dev -- --help
 ### 常驻服务
 
 deploydeck 生产形态只有一个服务进程，监听 `127.0.0.1:8787`。
-守护循环在服务进程内装配。命令在服务里并行执行，各自独占一个控制台标签页。
+守护循环在服务进程内装配。命令与执行共用一个控制台页面，一次只跑一条；页面归服务所有。
 CLI 只保留排障入口，不参与生产常驻。
 
 ```bash
@@ -166,7 +166,7 @@ curl -sS http://127.0.0.1:8787/v1/exec \
 deploydeck login
 deploydeck profile list
 deploydeck plan create --profile asyncproxy-dev
-deploydeck run --plan <planId>
+deploydeck run-deploy --plan <planId>
 deploydeck status
 deploydeck teardown <planId>
 ```

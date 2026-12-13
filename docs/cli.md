@@ -56,7 +56,7 @@ deploydeck status --json
 | `profile list` | 列出配置目录里的全部部署配置 |
 | `plan create` | 创建一份计划（授权窗口） |
 | `plan show [planId]` | 列出全部生效计划，或显示单份 |
-| `run` | 在生效计划下获取实例，等 SSH 就绪并设置平台定时关机 |
+| `run-deploy` | 发起一次执行：在生效计划下获取实例，等 SSH 就绪并设置平台定时关机 |
 | `status` | 查看生效计划、绑定实例的状态、单价、花费与账本摘要 |
 | `teardown <planId>` | 销毁计划绑定的实例，确认消失后写账本并关闭计划 |
 | `login` | 打开专用 Chrome，等人登录完成 |
@@ -144,11 +144,11 @@ deploydeck plan show [planId] [--balance] [--json]
 
 `balanceYuan` 为 `null` 表示本次没有读取余额（没给 `--balance`，或控制面不可用）。
 
-### 2.4 `run`
+### 2.4 `run-deploy`
 
 ```bash
-deploydeck run --plan <planId> [--run-id <id>] [--json]
-deploydeck run --profile <profileId> [--create-plan] [--run-id <id>] [--json]
+deploydeck run-deploy --plan <planId> [--run-id <id>] [--json]
+deploydeck run-deploy --profile <profileId> [--create-plan] [--run-id <id>] [--json]
 ```
 
 `--plan` 与 `--profile` 必须且只能给一个。
@@ -160,18 +160,18 @@ deploydeck run --profile <profileId> [--create-plan] [--run-id <id>] [--json]
 | `--create-plan` | 显式授权 `--profile` 在没有生效计划时新建一份。只能与 `--profile` 一起用 |
 | `--run-id <id>` | 指定执行 id。测试注入固定值用；默认由 CLI 生成 `run-<时间戳>-<随机>` |
 
-`run` 的步骤固定：获取实例（开机复用或克隆）、等 SSH 就绪、读单价复核预算与余额、设置平台定时关机。
+`run-deploy` 的步骤固定：获取实例（开机复用或克隆）、等 SSH 就绪、读单价复核预算与余额、设置平台定时关机。
 失败即停，后续步骤不执行。
 
-判据：`run` 成功只保证「实例已获取、SSH 端点已就绪」。它不保证业务服务可用。
-`run` 不在实例里执行任何命令，执行记录里没有 `ssh` 类型步骤。
+判据：`run-deploy` 成功只保证「实例已获取、SSH 端点已就绪」。它不保证业务服务可用。
+`run-deploy` 不在实例里执行任何命令，执行记录里没有 `ssh` 类型步骤。
 连通性探测归独立命令 `probe`，见本文 `probe` 一节。
 
-判据：装环境、拉代码、起服务不由 `run` 执行。用 `shell` 自己跑，见本文 `shell` 一节。
+判据：装环境、拉代码、起服务不由 `run-deploy` 执行。用 `shell` 自己跑，见本文 `shell` 一节。
 
 两条路径都要过「有生效计划」这一关（spec 第 9.1 节）。没有生效计划时 `--profile` 报业务失败
 （退出码 1），错误信息给出 `deploydeck plan create --profile <id>` 与 `--create-plan` 两条出路；
-`run` 自己不会创建计划。
+`run-deploy` 自己不会创建计划。
 
 顺序判据：CLI 先定 run id、建 `runs/<runId>/`，再把 provider 的 `logDir` 指到该目录，
 最后把同一个 id 交给执行引擎。控制台证据因此落进本次 run 的目录。
@@ -541,7 +541,7 @@ deploydeck power <instanceId> (--on | --off) [--gpu | --no-gpu] [--profile <id>]
 2. 只开关机。不建计划、不读单价、不设定时关机、不写账本、不改计划状态。
 3. 终态以列表事实为准：`--on` 后必须是运行中，`--off` 后必须是已关机。不符即报错，不静默当成功。
 4. 开机失败报 `POWER_ON_FAILED`（退出码 1），不降级形态。关机失败报 `POWER_OFF_FAILED`（退出码 1）。
-   有卡开机失败时，错误消息末尾附下一步：销毁该实例后重新执行 `run`，
+   有卡开机失败时，错误消息末尾附下一步：销毁该实例后重新执行 `run-deploy`，
    `run` 按 `cloneSourceInstanceName` 克隆一台新的有卡实例。控制台只给自由文本提示，
    所以不按文案判定，所有有卡开机失败都附同一句。
 5. 控制台截图落 `<状态目录>/power/<instanceId>/`；起止时刻与耗时追加一行到 `<状态目录>/actions.jsonl`。
@@ -582,7 +582,7 @@ deploydeck switch <instanceId> (--gpu | --no-gpu) [--json]
    运行中且没有 `无卡模式` 标记时也按有卡算 —— 有卡运行实例正占着 GPU，控制台不打标记。
 7. 实例不在控制台列表里即 `CONFIG_INVALID`（退出码 2），在第一步之前就失败。
 8. 有卡开机失败报 `POWER_ON_FAILED`（退出码 1），实例保留、不销毁。
-   错误消息末尾给下一步：销毁该实例后重新执行 `run`，按 `cloneSourceInstanceName`
+   错误消息末尾给下一步：销毁该实例后重新执行 `run-deploy`，按 `cloneSourceInstanceName`
    克隆一台新的有卡实例。原地重试 `switch --gpu` 或等待都拿不到卡。
 
 `--json` 输出形状：
@@ -713,12 +713,47 @@ deploydeck addresses <instanceId> [--json]
 
 1. 启停不归 deploydeck。用 `pm2 start|stop|restart deploydeck-service`。
 2. 同时只能有一个服务。第二个进程因端口被占用而拒绝启动（退出码 2）。
-3. 命令在同一个服务进程里执行，可以并行。每条命令用自己的控制台标签页，互不干扰。
+3. 命令与执行共用一个控制台页面，一次只跑一条。页面被占时新命令立即失败，
+   错误里带占用者名称与已运行时长（退出码 2）。页面归服务所有，服务退出时关闭。
 4. 服务把输出与退出码逐帧回传，重定向与管道行为与本地执行一致。
 5. 连不上服务时抛 `SERVICE_UNAVAILABLE`（退出码 2），不拉起，不退化成让 CLI 自己执行。
 6. 交互式 `shell` 经服务没有 stdin 通道。Web PTY 落地前，这条路径不完整。
 
-### 2.17 HTTP 接口
+### 2.17 `pages`
+
+```bash
+deploydeck pages [--json]
+```
+
+列出浏览器标签页。只读：不导航、不新建、不关页，也不消耗控制台访问额度。
+
+| 字段 | 含义 |
+|---|---|
+| `id` | 标签页 id |
+| `url` | 当前地址 |
+| `title` | 页面标题 |
+| `servicePage` | 是不是服务持有的控制台页面 |
+
+判据：
+
+1. Chrome 没在运行时 `chromeRunning` 为 false，`pages` 为空，退出码 0。
+2. 不提供「是否前台」：CDP 页面清单里没有这个事实。用 `servicePage` 判断哪一页归 deploydeck。
+
+### 2.18 `kill`
+
+```bash
+deploydeck kill [--json]
+```
+
+中止当前占用控制台页面的命令或执行，并释放页面。
+
+判据：
+
+1. 没有占用者时输出「当前没有命令占用控制台页面」，退出码 0。中止是幂等的。
+2. 有占用者时输出命令名与已运行时长；被中止的命令退出码 1，错误码 `COMMAND_ABORTED`。
+3. 只中止占用者，不关页面：页面归服务所有。
+
+### 2.19 HTTP 接口
 
 服务只监听 TCP 端口，不写 socket。默认 `http://127.0.0.1:8787`。
 
@@ -728,6 +763,8 @@ deploydeck addresses <instanceId> [--json]
 | `POST` | `/v1/exec` | 执行一条命令。请求体 `{"argv":["status","--json"],"cwd":"."}` |
 | `GET` | `/v1/access/status` | 控制台访问额度、用量与下次可用时刻 |
 | `POST` | `/v1/access/permit` | 追加一次固定许可额度（+1000）。无请求体；带字段即拒绝 |
+| `GET` | `/v1/pages` | 标签页清单：`chromeRunning` 与 `pages` |
+| `POST` | `/v1/kill` | 中止当前占用者。返回 `{killed, occupant}` |
 
 `/v1/exec` 的响应是 NDJSON，每行一个 JSON 对象：
 
@@ -766,7 +803,7 @@ deploydeck addresses <instanceId> [--json]
 
 ```bash
 deploydeck plan create --profile asyncproxy-dev
-deploydeck run --plan <planId>
+deploydeck run-deploy --plan <planId>
 deploydeck status
 ```
 
@@ -783,11 +820,11 @@ deploydeck teardown <planId>
 
 ### 3.4 未登录
 
-`run`、`status`、`teardown` 遇到未登录返回 2，且不改动任何实例：
+`run-deploy`、`status`、`teardown` 遇到未登录返回 2，且不改动任何实例：
 
 ```bash
 deploydeck login
-deploydeck run --plan <planId>
+deploydeck run-deploy --plan <planId>
 ```
 
 ### 3.5 机器读者
