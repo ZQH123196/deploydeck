@@ -706,10 +706,13 @@ ${buildIdentityTextsExpression({
 /**
  * 读实例状态用到的上下文。
  *
- * 只需要页面通道与等刷新窗口用的时钟。读状态不写日志、不截图，
+ * 只需要页面通道、等刷新窗口用的时钟与可选的页面就绪等待上限。读状态不写日志、不截图，
  * 所以不要整个 `ConsoleActionContext`。
  */
-export type InstanceStatusProbeContext = Pick<ConsoleActionContext, 'channel' | 'clock'>
+export type InstanceStatusProbeContext = Pick<ConsoleActionContext, 'channel' | 'clock'> & {
+  /** 提供时先等实例列表表格与刷新按钮渲染出来，避免刚导航完的 SPA 页面被误判为改版。 */
+  readonly timeoutMs?: number
+}
 
 /**
  * 页内直查一次。目标行在页面里返回探针，页面里没有目标行返回 `undefined`。
@@ -761,6 +764,12 @@ export async function readInstanceStatus(
   instanceId: string,
 ): Promise<InstanceStatusProbe> {
   const clock = context.clock ?? systemClock
+  if (context.timeoutMs !== undefined) {
+    // 刚导航到列表页时 SPA 还在渲染，表格与刷新按钮尚未挂载；
+    // 先等它们出现，再直查行状态，避免把加载中间态误报成页面改版。
+    await context.channel.waitFor(INSTANCE_LIST.table, context.timeoutMs)
+    await context.channel.waitFor(INSTANCE_LIST.refreshButton, context.timeoutMs)
+  }
   for (let attempt = 0; ; attempt += 1) {
     const probe = await readInstanceStatusOnce(context.channel, instanceId)
     if (probe !== undefined) {

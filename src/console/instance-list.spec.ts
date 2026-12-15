@@ -14,6 +14,7 @@ import {
   readInstanceStatus,
 } from './instance-list.js'
 import type { ConsoleChannel } from './ports.js'
+import { INSTANCE_LIST } from './selectors.js'
 
 /** 固定基准时刻。倒计时换算由调用方给时刻，判定不读时钟。 */
 const NOW = new Date('2026-11-25T01:00:00+08:00')
@@ -584,15 +585,18 @@ describe('readInstanceStatus：只读状态', () => {
   function makeSequencedChannel(answers: readonly unknown[]): {
     readonly channel: ConsoleChannel
     readonly clicked: string[]
+    readonly waited: string[]
     readonly evaluateCount: () => number
   } {
     let index = 0
     const clicked: string[] = []
+    const waited: string[] = []
     const unsupported = async (): Promise<never> => {
       throw new Error('本用例不应走到这里')
     }
     return {
       clicked,
+      waited,
       evaluateCount: () => index,
       channel: {
         goto: async (): Promise<void> => undefined,
@@ -614,7 +618,9 @@ describe('readInstanceStatus：只读状态', () => {
         },
         countVisible: async (): Promise<number> => 1,
         type: unsupported,
-        waitFor: async (): Promise<void> => undefined,
+        waitFor: async (selector: string): Promise<void> => {
+          waited.push(selector)
+        },
         waitForGone: async (): Promise<void> => undefined,
         screenshot: unsupported,
         close: async (): Promise<void> => undefined,
@@ -696,6 +702,18 @@ describe('readInstanceStatus：只读状态', () => {
       status: 'running',
       statusRaw: '运行中',
     })
+  })
+
+  it('提供 timeoutMs 时先等表格与刷新按钮渲染，再读状态，避免导航后的加载中间态误判', async () => {
+    const page = makeSequencedChannel([RUNNING])
+
+    const probe = await readInstanceStatus(
+      { channel: page.channel, timeoutMs: 12_000 },
+      INSTANCE_ID,
+    )
+
+    expect(probe).toEqual({ instanceId: INSTANCE_ID, status: 'running', statusRaw: '运行中' })
+    expect(page.waited).toEqual([INSTANCE_LIST.table, INSTANCE_LIST.refreshButton])
   })
 })
 
