@@ -748,6 +748,7 @@ deploydeck status --json
 | `BALANCE_INSUFFICIENT` | 1 | 账户余额不足 |
 | `PROBE_FAILED` | 1 | 探测未通过：连不上实例、命令超时（30 秒）、或探测命令退出码非 0 |
 | `LOGIN_REQUIRED` | 2 | 控制台未登录 |
+| `PLATFORM_MAINTENANCE` | 2 | 控制台弹出平台维护/下架弹窗（如「服务器下架维护 / 服务器正在检修维护，请稍后重试」）。已停止动作，未创建/改动资源；等待平台恢复后重试 |
 | `CONFIG_INVALID` | 2 | 配置目录里的文件非法，或命令行参数非法 |
 | `CLONE_QUOTA_EXHAUSTED` | 2 | 当日克隆次数用尽 |
 | `CLONE_TIMEOUT` | 2 | 克隆超时 |

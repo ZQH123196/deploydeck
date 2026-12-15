@@ -2,7 +2,8 @@ import type { ConsoleChannel } from './ports.js'
 import { jsString } from './dom.js'
 import { buildVerifiedSelectorExpression } from './locate.js'
 import { CONSOLE_BUTTON_TAG, MESSAGE_BOX, MESSAGE_BOX_BUTTON } from './selectors.js'
-import { ConsoleParseError, HumanRequiredError } from '../errors.js'
+import { ConsoleParseError, HumanRequiredError, PlatformMaintenanceError } from '../errors.js'
+import { isPlatformMaintenanceText } from './platform-alert.js'
 import { systemClock, type Clock } from '../util/clock.js'
 import { pollUntil } from '../util/poll.js'
 
@@ -134,6 +135,9 @@ export async function confirmMessageBoxIfAsked(
   }
   const state = asked.value
   if (state.kind === 'unrecognized') {
+    if (isPlatformMaintenanceText(state.text)) {
+      throw new PlatformMaintenanceError(state.text)
+    }
     throw new HumanRequiredError(
       `点「${actionText}」后控制台弹出了未识别的确认框：` +
         `「${state.text}」。它不是「${questionPrefix}」确认，deploydeck 不会替你点，请人工确认后重试。`,

@@ -14,6 +14,7 @@ import {
 import { jsString } from './dom.js'
 import { buildVerifiedSelectorExpression } from './locate.js'
 import { confirmMessageBoxIfAsked } from './confirm.js'
+import { assertNoBlockingAlert } from './platform-alert.js'
 import { buildLocateButtonScript, buildLocateRowScript, parseLocatedSelector } from './power.js'
 import type { ConsoleRuntimeContext, PricePort, PriceQuote, TimedShutdownReceipt } from './ports.js'
 import {
@@ -457,6 +458,7 @@ export function createPriceActions(context: ConsoleRuntimeContext): PricePort {
       now: () => clock.now(),
       sleep: (milliseconds) => clock.sleep(milliseconds),
       probe: async () => {
+        await assertNoBlockingAlert(channel, `等待「${TIMED_SHUTDOWN_DIALOG.title}」对话框渲染`)
         try {
           return await readDialogSnapshot()
         } catch (error: unknown) {
@@ -480,6 +482,7 @@ export function createPriceActions(context: ConsoleRuntimeContext): PricePort {
     label: string,
   ): Promise<TimedShutdownDialogSnapshot> {
     await channel.goto(context.consoleUrl ?? CONSOLE_INSTANCE_LIST_URL)
+    await assertNoBlockingAlert(channel, '打开定时关机对话框')
     const snapshots = await context.instances.listInstances()
     if (!snapshots.some((snapshot) => snapshot.instanceId === instanceId)) {
       throw new InstanceNotFoundError(instanceId)

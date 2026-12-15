@@ -10,6 +10,7 @@ import {
   ConsoleParseError,
   HumanRequiredError,
   InstanceNotFoundError,
+  PlatformMaintenanceError,
   StrayInstanceError,
 } from '../errors.js'
 import type { Logger } from '../logging/logger.js'
@@ -34,6 +35,7 @@ import {
   readCloneHostSourceId,
   readHostCpuCores,
 } from './clone.js'
+import { buildVisibleBlockingAlertScript } from './platform-alert.js'
 import type { ClonePort, ConsoleChannel, ConsoleRuntimeContext, ListInstancesOptions } from './ports.js'
 import {
   CLONE_HOST_PAGE,
@@ -135,6 +137,8 @@ interface FakeConsoleOptions {
   readonly renameIgnored?: boolean
   /** 点「创建并开机」后列表里不出现新实例。用来模拟平台受理克隆但列表读不到。 */
   readonly hideCreatedInstance?: boolean
+  /** 点「克隆实例新」后页面弹出可见 message-box 的文字（模拟平台维护/未知弹窗）。 */
+  readonly messageBoxOnCloneClick?: string
 }
 
 const DEFAULT_GPU_MODELS: readonly FakeGpuModelConfig[] = [
@@ -213,6 +217,9 @@ class FakeConsole implements ConsoleChannel {
   readonly clicks: string[] = []
   readonly screenshots: string[] = []
   readonly navigations: string[] = []
+  readonly pageTitle = 'AutoDL算力云'
+  blockingAlerts: { readonly kind: 'message-box' | 'message' | 'notification'; readonly title: string; readonly text: string }[] = []
+  readonly messageBoxOnCloneClick: string | undefined
   readonly listCalls: { readonly refresh: boolean; readonly afterConfirm: boolean }[] = []
   private readonly sourceInstanceId = SOURCE_INSTANCE_ID
   private readonly omitSourceInstance: boolean
@@ -257,6 +264,7 @@ class FakeConsole implements ConsoleChannel {
     this.createFailureNotice = options.createFailureNotice
     this.renameIgnored = options.renameIgnored ?? false
     this.hideCreatedInstance = options.hideCreatedInstance ?? false
+    this.messageBoxOnCloneClick = options.messageBoxOnCloneClick
     this.renamedName = options.createdInstanceName ?? null
     this.regionTexts = options.regionTexts ?? DEFAULT_REGION_TEXTS
     this.createdInstanceId = options.createdInstanceId ?? CREATED_INSTANCE_ID
@@ -329,6 +337,9 @@ class FakeConsole implements ConsoleChannel {
 
   async evaluate<Result>(script: string): Promise<Result> {
     this.evaluateCount += 1
+    if (script === buildVisibleBlockingAlertScript()) {
+      return { pageTitle: this.pageTitle, alerts: this.blockingAlerts } as Result
+    }
     // 改名：失焦脚本只做 blur；读 value 脚本按输入框是否出现返回 null 或字符串。
     if (script.includes('input.blur()')) {
       return this.blurRenameInput() as Result
@@ -382,6 +393,17 @@ class FakeConsole implements ConsoleChannel {
         throw new Error('下拉没展开就点了「克隆实例新」')
       }
       this.dropdownOpen = false
+      if (this.messageBoxOnCloneClick !== undefined) {
+        this.blockingAlerts = [
+          {
+            kind: 'message-box',
+            title: this.messageBoxOnCloneClick.startsWith('服务器下架维护') ? '服务器下架维护' : '',
+            text: this.messageBoxOnCloneClick,
+          },
+        ]
+        this.dialogOpen = false
+        return
+      }
       this.dialogOpen = true
       return
     }
@@ -729,6 +751,62 @@ describe('readCloneQuota', () => {
     expect(fixture.console.clicks).toContain(DIALOG_CLOSE_SELECTOR)
     expect(fixture.console.screenshots.some((path) => path.endsWith('clone-quota-01-open.png'))).toBe(true)
   })
+
+  it('遇到平台维护弹窗立即抛 PLATFORM_MAINTENANCE，并保存失败截图与弹窗文字', async () => {
+    const maintenanceText = '服务器下架维护 抱歉，服务器正在检修维护，请稍后重试 扫码联系微信客服 取消确定'
+    const fixture = await createFixture({ messageBoxOnCloneClick: maintenanceText })
+
+    const error = await captureError(fixture.actions.readCloneQuota(SOURCE_INSTANCE_ID))
+
+    expect(error).toBeInstanceOf(PlatformMaintenanceError)
+    expect((error as PlatformMaintenanceError).code).toBe('PLATFORM_MAINTENANCE')
+    expect((error as PlatformMaintenanceError).exitCode).toBe(2)
+    expect(messageOf(error)).toContain('服务器正在检修维护')
+    expect(
+      fixture.console.screenshots.some((path) =>
+        path.endsWith('screenshots/clone-failure-read-quota.png'),
+      ),
+    ).toBe(true)
+    const evidence = JSON.parse(
+      await readFile(join(fixture.logDir, 'screenshots', 'clone-failure-read-quota.json'), 'utf8'),
+    ) as {
+      readonly errorCode: string
+      readonly url: string
+      readonly alerts: readonly { readonly text: string }[]
+    }
+    expect(evidence.errorCode).toBe('PLATFORM_MAINTENANCE')
+    expect(evidence.url).toBe(CONSOLE_INSTANCE_LIST_URL)
+    expect(evidence.alerts[0]?.text).toContain('服务器正在检修维护')
+    const stepLog = await readStepLog(fixture.logDir)
+    expect(stepLog).toContain('clone.failure')
+    expect(stepLog).toContain('服务器正在检修维护')
+  })
+
+  it('未知 message-box 弹窗快速报 HUMAN_REQUIRED，不盲等超时', async () => {
+    const fixture = await createFixture({ messageBoxOnCloneClick: '账号存在异常，请联系客服处理' })
+
+    const error = await captureError(fixture.actions.readCloneQuota(SOURCE_INSTANCE_ID))
+
+    expect(error).toBeInstanceOf(HumanRequiredError)
+    expect(messageOf(error)).toContain('账号存在异常')
+    expect(messageOf(error)).toContain('未识别的弹窗')
+  })
+
+  it('失败截图失败时不掩盖原始错误，证据 JSON 记录截图失败原因', async () => {
+    const fixture = await createFixture({ omitSourceInstance: true })
+    fixture.console.screenshot = async () => {
+      throw new Error('shot failed')
+    }
+
+    const error = await captureError(fixture.actions.clone(buildCloneRequest({})))
+
+    expect(error).toBeInstanceOf(InstanceNotFoundError)
+    const evidence = JSON.parse(
+      await readFile(join(fixture.logDir, 'screenshots', 'clone-failure-clone.json'), 'utf8'),
+    ) as { readonly screenshotError: string | null; readonly errorCode: string }
+    expect(evidence.errorCode).toBe('INSTANCE_NOT_FOUND')
+    expect(evidence.screenshotError).toContain('shot failed')
+  })
 })
 
 describe('clone 前置校验', () => {
@@ -744,14 +822,23 @@ describe('clone 前置校验', () => {
     expect(fixture.console.clicks).not.toContain(CONFIRM_SELECTOR)
   })
 
-  it('源实例不在列表里时抛错，且没有点任何按钮', async () => {
+  it('源实例不在列表里时抛错，且没有点任何按钮，但保留失败截图与证据', async () => {
     const fixture = await createFixture({ omitSourceInstance: true })
 
     const error = await captureError(fixture.actions.clone(buildCloneRequest({})))
 
     expect(error).toBeInstanceOf(InstanceNotFoundError)
     expect(fixture.console.clicks).toEqual([])
-    expect(fixture.console.screenshots).toEqual([])
+    expect(
+      fixture.console.screenshots.some((path) =>
+        path.endsWith('screenshots/clone-failure-clone.png'),
+      ),
+    ).toBe(true)
+    const evidence = JSON.parse(
+      await readFile(join(fixture.logDir, 'screenshots', 'clone-failure-clone.json'), 'utf8'),
+    ) as Record<string, unknown>
+    expect(evidence['errorCode']).toBe('INSTANCE_NOT_FOUND')
+    expect(evidence['url']).toBe(CONSOLE_INSTANCE_LIST_URL)
   })
 
   it('源实例不是已关机时抛错，且没有点任何按钮', async () => {
@@ -767,6 +854,26 @@ describe('clone 前置校验', () => {
 })
 
 describe('clone 正常路径', () => {
+  it('遇到平台维护弹窗立即抛 PLATFORM_MAINTENANCE，不创建实例并保存证据', async () => {
+    const maintenanceText = '服务器下架维护 抱歉，服务器正在检修维护，请稍后重试'
+    const fixture = await createFixture({ messageBoxOnCloneClick: maintenanceText })
+
+    const error = await captureError(fixture.actions.clone(buildCloneRequest({})))
+
+    expect(error).toBeInstanceOf(PlatformMaintenanceError)
+    expect(messageOf(error)).toContain('服务器正在检修维护')
+    expect(fixture.console.confirmed).toBe(false)
+    expect(
+      fixture.console.screenshots.some((path) =>
+        path.endsWith('screenshots/clone-failure-clone.png'),
+      ),
+    ).toBe(true)
+    const evidence = JSON.parse(
+      await readFile(join(fixture.logDir, 'screenshots', 'clone-failure-clone.json'), 'utf8'),
+    ) as { readonly alerts: readonly { readonly text: string }[] }
+    expect(evidence.alerts[0]?.text).toContain('服务器正在检修维护')
+  })
+
   it('设置选项、选地区与型号、选主机、创建并等到新实例', async () => {
     const fixture = await createFixture({
       extraInstanceIds: ['other-0001'],

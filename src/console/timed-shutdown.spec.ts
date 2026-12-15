@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConsoleInstanceSnapshot } from '../domain/instance.js'
+import { PlatformMaintenanceError } from '../errors.js'
 import type { Clock } from '../util/clock.js'
 import {
   addMinutesIso,
@@ -9,6 +10,7 @@ import {
   parseBeijingDateTimeText,
 } from '../util/time.js'
 import type { Logger } from '../logging/logger.js'
+import { buildVisibleBlockingAlertScript } from './platform-alert.js'
 import { buildLocateRowScript } from './power.js'
 import type { ConsoleChannel, ConsoleRuntimeContext, InstanceListPort } from './ports.js'
 import {
@@ -125,6 +127,7 @@ class FakeConsoleChannel implements ConsoleChannel {
   confirmedShutdownAt: string | null = null
   /** 静态对话框夹具。设置后求值直接返回它。 */
   dialogFixture: FakeDialogRead | undefined
+  blockingAlerts: { readonly kind: 'message-box' | 'message' | 'notification'; readonly title: string; readonly text: string }[] = []
   dialog: FakeDialogState | null = null
   private readonly shutdownAtByInstance = new Map<string, string>()
 
@@ -143,6 +146,9 @@ class FakeConsoleChannel implements ConsoleChannel {
   }
 
   async evaluate<Result>(script: string): Promise<Result> {
+    if (script === buildVisibleBlockingAlertScript()) {
+      return { pageTitle: 'AutoDL算力云', alerts: this.blockingAlerts } as unknown as Result
+    }
     if (script === buildVisibleDialogCountScript()) {
       return (this.dialog === null ? 0 : 1) as unknown as Result
     }
@@ -413,6 +419,29 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+})
+
+describe('readBalance / 平台弹窗', () => {
+  it('遇到平台维护弹窗立即抛 PLATFORM_MAINTENANCE，不打开/等待定时关机对话框', async () => {
+    const { channel, actions } = createFixture()
+    channel.blockingAlerts = [
+      {
+        kind: 'message-box',
+        title: '服务器下架维护',
+        text: '服务器下架维护 抱歉，服务器正在检修维护，请稍后重试 扫码联系微信客服 取消确定',
+      },
+    ]
+
+    const error = await actions.readBalance().then(
+      () => undefined,
+      (caught: unknown) => caught,
+    )
+
+    expect(error).toBeInstanceOf(PlatformMaintenanceError)
+    expect((error as PlatformMaintenanceError).code).toBe('PLATFORM_MAINTENANCE')
+    expect((error as PlatformMaintenanceError).message).toContain('服务器正在检修维护')
+    expect(channel.clickedSelectors).toEqual([])
+  })
 })
 
 describe('readPriceQuote', () => {

@@ -1,3 +1,4 @@
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ConsoleInstanceSnapshot } from '../domain/instance.js'
 import {
@@ -22,6 +23,11 @@ import { resolveGpuModelPageName, stripGpuAvailability } from './gpu-models.js'
 import { resolveProCloneGpuLabel } from './gpu-models.js'
 import type { CloneOutcome, ClonePort, CloneRequest, ConsoleRuntimeContext } from './ports.js'
 import { buildLocateButtonScript, buildLocateRowScript, parseLocatedSelector } from './power.js'
+import {
+  assertNoBlockingAlert,
+  readVisibleBlockingAlerts,
+  type VisibleBlockingAlert,
+} from './platform-alert.js'
 import { buildLocateVisibleMenuItemScript, parseVisibleMenuItemProbe } from './release.js'
 import {
   CLONE_CREATE_FAILURE_NOTICE,
@@ -939,6 +945,91 @@ export function createCloneActions(context: ConsoleRuntimeContext): ClonePort {
   }
 
   /**
+   * 克隆流程失败证据：截图落 `runs/<runId>/screenshots/`，并把 URL、页面标题、
+   * 可见弹窗文字与原始错误写进 JSON/JSONL。任何取证失败都不得掩盖原始错误。
+   */
+  async function captureFailureEvidence(stage: string, error: unknown): Promise<void> {
+    let url = '未读取'
+    try {
+      url = await channel.currentUrl()
+    } catch {
+      // 取 URL 失败不影响原始错误。
+    }
+    let pageTitle = ''
+    let alerts: readonly VisibleBlockingAlert[] = []
+    try {
+      const snapshot = await readVisibleBlockingAlerts(channel)
+      pageTitle = snapshot.pageTitle
+      alerts = snapshot.alerts
+    } catch {
+      // 弹窗读数失败时仍保存截图与日志。
+    }
+    const screenshotsDirectory = join(context.logDir, 'screenshots')
+    const screenshotPath = join(screenshotsDirectory, `clone-failure-${stage}.png`)
+    let savedScreenshotPath: string | null = null
+    let screenshotError: string | null = null
+    try {
+      await mkdir(screenshotsDirectory, { recursive: true })
+      await channel.screenshot(screenshotPath)
+      savedScreenshotPath = screenshotPath
+    } catch (shotError: unknown) {
+      screenshotError = messageOf(shotError)
+    }
+    const errorCode =
+      error instanceof DeploydeckError
+        ? error.code
+        : error instanceof Error
+          ? error.name
+          : null
+    const evidence = {
+      event: 'clone.failure',
+      time: new Date(clock.now()).toISOString(),
+      stage,
+      errorCode,
+      error: messageOf(error),
+      url,
+      pageTitle,
+      alerts,
+      screenshotPath: savedScreenshotPath,
+      screenshotError,
+    }
+    try {
+      logger.error('clone.failure', evidence)
+    } catch {
+      // 日志失败不掩盖原始错误。
+    }
+    try {
+      await mkdir(screenshotsDirectory, { recursive: true })
+      await writeFile(
+        join(screenshotsDirectory, `clone-failure-${stage}.json`),
+        `${JSON.stringify(evidence, null, 2)}\n`,
+        'utf8',
+      )
+    } catch (writeError: unknown) {
+      try {
+        logger.warn('clone.failure-evidence-write-failed', {
+          stage,
+          reason: messageOf(writeError),
+        })
+      } catch {
+        // 取证失败不掩盖原始错误。
+      }
+    }
+  }
+
+  async function withFailureEvidence<Result>(
+    stage: string,
+    action: () => Promise<Result>,
+  ): Promise<Result> {
+    try {
+      return await action()
+    } catch (error: unknown) {
+      await captureFailureEvidence(stage, error)
+      throw error
+    }
+  }
+
+  /**
    * 点「创建并开机」后若平台给出错误提示，立即停下。
    *
    * 平台点击后的失败行为未实测；这里不猜文案，只按错误态类名识别。命中即抛错，
@@ -974,7 +1065,15 @@ export function createCloneActions(context: ConsoleRuntimeContext): ClonePort {
       timeoutMs: context.timeoutMs,
       ...pollOptions(),
       probe: async () => {
+        await assertNoBlockingAlert(channel, '等待「克隆实例」对话框出现')
         const dialog = await readCloneDialogOnPage()
+        if (dialog !== undefined && dialog.title !== CLONE_DIALOG.title) {
+          throw new HumanRequiredError(
+            `控制台弹出了未识别的对话框「${dialog.title === '' ? '无标题' : dialog.title}」` +
+              `${dialog.footerText === '' ? '' : `：${dialog.footerText}`}。` +
+              'deploydeck 不会替你点击，请人工处理后在控制台确认，再重试。',
+          )
+        }
         return dialog !== undefined && dialog.title === CLONE_DIALOG.title ? dialog : undefined
       },
     })
@@ -1095,6 +1194,7 @@ export function createCloneActions(context: ConsoleRuntimeContext): ClonePort {
    */
   async function openCloneDialog(sourceInstanceId: string): Promise<CloneDialogSnapshot> {
     await channel.goto(context.consoleUrl ?? CONSOLE_INSTANCE_LIST_URL)
+    await assertNoBlockingAlert(channel, '打开克隆对话框前清理残留弹层')
     await closeVisibleDialog('打开克隆对话框前清理残留弹层')
     const rowSelector = await locateInstanceRow(sourceInstanceId)
     const menuItemSelector = await locateCloneMenuItem(rowSelector)
@@ -1212,6 +1312,7 @@ export function createCloneActions(context: ConsoleRuntimeContext): ClonePort {
       timeoutMs: context.timeoutMs,
       ...pollOptions(),
       probe: async () => {
+        await assertNoBlockingAlert(channel, '等待选主机页就绪')
         const snapshot = await readHostPage()
         return snapshot.gpuModels.length > 0 ? snapshot : undefined
       },
@@ -1235,6 +1336,7 @@ export function createCloneActions(context: ConsoleRuntimeContext): ClonePort {
       timeoutMs: context.timeoutMs,
       ...pollOptions(),
       probe: async () => {
+        await assertNoBlockingAlert(channel, '等待进入选主机页')
         const url = await channel.currentUrl()
         return url.startsWith(CONSOLE_CLONE_HOST_URL_PREFIX) ? url : undefined
       },
@@ -1546,6 +1648,7 @@ export function createCloneActions(context: ConsoleRuntimeContext): ClonePort {
       timeoutMs: CONFIRM_NAVIGATION_WAIT_MS,
       ...pollOptions(),
       probe: async () => {
+        await assertNoBlockingAlert(channel, '等待回到实例列表页')
         await assertNoCreateFailureNotice()
         return (await channel.currentUrl()).startsWith(context.consoleUrl ?? CONSOLE_INSTANCE_LIST_URL) ? true : undefined
       },
@@ -1565,6 +1668,7 @@ export function createCloneActions(context: ConsoleRuntimeContext): ClonePort {
       timeoutMs: CLONE_CREATE_TIMEOUT_MS,
       ...pollOptions(),
       probe: async () => {
+        await assertNoBlockingAlert(channel, '等待新实例出现在列表')
         await assertNoCreateFailureNotice()
         const snapshots = await context.instances.listInstances({ refresh: true })
         const created = snapshots.filter((snapshot) => !beforeIds.has(snapshot.instanceId))
@@ -1685,6 +1789,7 @@ export function createCloneActions(context: ConsoleRuntimeContext): ClonePort {
       timeoutMs: CLONE_COMPLETE_TIMEOUT_MS,
       ...pollOptions(),
       probe: async () => {
+        await assertNoBlockingAlert(channel, `等待实例 ${instanceId} 结束克隆锁定`)
         const snapshots = await context.instances.listInstances({ refresh: true })
         const target = snapshots.find((snapshot) => snapshot.instanceId === instanceId)
         if (target === undefined) {
@@ -1839,6 +1944,7 @@ export function createCloneActions(context: ConsoleRuntimeContext): ClonePort {
   /** 打开 Pro 的克隆面板：定位源实例所在行 → 「更多」→「克隆实例新」。 */
   async function openProClonePanel(sourceInstanceId: string): Promise<ProClonePanelSnapshot> {
     await channel.goto(context.consoleUrl ?? CONSOLE_INSTANCE_LIST_URL)
+    await assertNoBlockingAlert(channel, '打开克隆面板前清理残留弹层')
     await closeVisibleDialog('打开克隆面板前清理残留弹层')
     const rowSelector = await locateInstanceRow(sourceInstanceId)
     const menuItemSelector = await locateCloneMenuItem(rowSelector)
@@ -1850,6 +1956,7 @@ export function createCloneActions(context: ConsoleRuntimeContext): ClonePort {
       timeoutMs: context.timeoutMs,
       ...pollOptions(),
       probe: async () => {
+        await assertNoBlockingAlert(channel, '等待克隆面板出现')
         const panel = await readProClonePanel()
         // 面板骨架先出现、型号后渲染。没有型号就没有可点的东西，算没就绪。
         if (panel === undefined || panel.models.length === 0) {
@@ -1958,7 +2065,7 @@ export function createCloneActions(context: ConsoleRuntimeContext): ClonePort {
     return { instanceId: created.instanceId, sourceInstanceId: request.sourceInstanceId }
   }
 
-  async function readCloneQuota(sourceInstanceId: string): Promise<number | null> {
+  async function readCloneQuotaImpl(sourceInstanceId: string): Promise<number | null> {
     if (onProListPage()) {
       // 容器实例Pro 的克隆面板没有配额这一项。null 表示平台不限额。
       logger.info('clone.quota.not-applicable', { sourceInstanceId, reason: '容器实例Pro 不限额' })
@@ -1974,7 +2081,7 @@ export function createCloneActions(context: ConsoleRuntimeContext): ClonePort {
     return remaining
   }
 
-  async function clone(request: CloneRequest): Promise<CloneOutcome> {
+  async function cloneImpl(request: CloneRequest): Promise<CloneOutcome> {
     logger.info('clone.start', {
       sourceInstanceId: request.sourceInstanceId,
       // 克隆不复制实例名（实测 2026-11-25）：选主机页没有改名入口，request.instanceName
@@ -2121,5 +2228,10 @@ export function createCloneActions(context: ConsoleRuntimeContext): ClonePort {
     return { instanceId: completed.instanceId, sourceInstanceId: request.sourceInstanceId }
   }
 
-  return { readCloneQuota, clone }
+  return {
+    readCloneQuota: async (sourceInstanceId) =>
+      await withFailureEvidence('read-quota', () => readCloneQuotaImpl(sourceInstanceId)),
+    clone: async (request) =>
+      await withFailureEvidence('clone', () => cloneImpl(request)),
+  }
 }

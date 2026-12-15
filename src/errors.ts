@@ -16,6 +16,7 @@ export type DeploydeckErrorCode =
   | 'CLI_ALREADY_RUNNING'
   | 'SERVICE_UNAVAILABLE'
   | 'LOGIN_REQUIRED'
+  | 'PLATFORM_MAINTENANCE'
   | 'CONSOLE_PARSE_FAILED'
   | 'CLONE_QUOTA_EXHAUSTED'
   | 'CLONE_TIMEOUT'
@@ -174,6 +175,24 @@ export class CliAlreadyRunningError extends DeploydeckError {
       EXIT_HUMAN_REQUIRED,
     )
     this.name = 'CliAlreadyRunningError'
+  }
+}
+
+/**
+ * 平台维护/下架弹窗。
+ *
+ * 判据（2026-12-16 真机）：克隆入口点击后 AutoDL 弹出 `.el-message-box`
+ * 「服务器下架维护 / 抱歉，服务器正在检修维护，请稍后重试」。它不是页面改版，
+ * 也不能靠等 120 秒超时解决；立即停止动作并交人工等待平台恢复。
+ */
+export class PlatformMaintenanceError extends DeploydeckError {
+  constructor(detail: string) {
+    super(
+      'PLATFORM_MAINTENANCE',
+      `AutoDL 控制台提示平台维护：「${detail}」。已停止操作，未执行后续步骤；请等待平台恢复后重试。`,
+      EXIT_HUMAN_REQUIRED,
+    )
+    this.name = 'PlatformMaintenanceError'
   }
 }
 

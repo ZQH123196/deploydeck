@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ConsoleInstanceSnapshot, InstanceStatus } from '../domain/instance.js'
-import { HumanRequiredError, InstanceNotFoundError, PowerOffTimeoutError } from '../errors.js'
+import { HumanRequiredError, InstanceNotFoundError, PlatformMaintenanceError, PowerOffTimeoutError } from '../errors.js'
 import type { Clock } from '../util/clock.js'
 import {
   buildConfirmMessageBoxScript,
@@ -399,6 +399,33 @@ describe('powerOn', () => {
 
     await expect(power.powerOn(INSTANCE_ID, 'gpu')).rejects.toBeInstanceOf(HumanRequiredError)
     // 只点了开机按钮，没有点任何确认框里的按钮。
+    expect(fake.clicks).toEqual([POWER_ON_BUTTON_SELECTOR])
+  })
+
+  it('弹出的确认框是平台维护弹窗时抛 PLATFORM_MAINTENANCE，不点确定', async () => {
+    const fake = createFakeChannel({
+      rowSelector: ROW_SELECTOR,
+      powerOnButtonSelector: POWER_ON_BUTTON_SELECTOR,
+      powerOffButtonSelector: null,
+      pageStates: [EMPTY_PAGE_STATE],
+      confirmStates: [
+        { kind: 'unrecognized', text: '服务器下架维护 抱歉，服务器正在检修维护，请稍后重试' },
+      ],
+    })
+    const power = createPowerActions(
+      createContext({
+        channel: fake.channel,
+        instances: createSnapshotListPort(['stopped', 'running']),
+        clock: createFakeClock(),
+      }),
+    )
+
+    const error = await power.powerOn(INSTANCE_ID, 'gpu').then(
+      () => undefined,
+      (caught: unknown) => caught,
+    )
+    expect(error).toBeInstanceOf(PlatformMaintenanceError)
+    expect((error as PlatformMaintenanceError).message).toContain('服务器正在检修维护')
     expect(fake.clicks).toEqual([POWER_ON_BUTTON_SELECTOR])
   })
 })
