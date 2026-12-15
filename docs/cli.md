@@ -44,6 +44,10 @@ deploydeck status --json
 | `DEPLOYDECK_PLAN_GUARD_ENABLED` | `0` | 是否随服务启动 `plan-guard` |
 | `DEPLOYDECK_SERVICE_HOST` | `127.0.0.1` | 服务监听地址 |
 | `DEPLOYDECK_SERVICE_PORT` | `8787` | 服务监听端口 |
+| `DEPLOYDECK_PTY_MAX_SESSIONS` | `4` | Web PTY 并发会话上限 |
+| `DEPLOYDECK_PTY_IDLE_TIMEOUT_MS` | `600000` | Web PTY 空闲超时（毫秒） |
+| `DEPLOYDECK_PTY_SESSION_TIMEOUT_MS` | `7200000` | Web PTY 单会话最长存活时间（毫秒） |
+| `DEPLOYDECK_SERVICE_ALLOWED_ORIGINS` | 按实际端口的回环 Origin | WebSocket Origin 白名单，逗号分隔精确 Origin |
 
 配置目录下 `profiles/<id>.jsonc` 与 `projects/<id>.jsonc` 分别放部署配置与项目清单。
 完整布局见 [状态目录布局](state-layout.md)。
@@ -763,7 +767,7 @@ deploydeck addresses <instanceId> [--json]
    错误里带占用者名称与已运行时长（退出码 2）。页面归服务所有，服务退出时关闭。
 4. 服务把输出与退出码逐帧回传，重定向与管道行为与本地执行一致。
 5. 连不上服务时抛 `SERVICE_UNAVAILABLE`（退出码 2），不拉起，不退化成让 CLI 自己执行。
-6. 交互式 `shell` 经服务没有 stdin 通道。Web PTY 落地前，这条路径不完整。
+6. 交互式 `shell` 经 `/v1/exec` 仍没有 stdin 通道；浏览器交互终端走 Web PTY 入口（`/terminal` 与 `/v1/instances/:instanceId/pty`）。
 
 ### 2.17 `pages`
 
@@ -811,6 +815,20 @@ deploydeck kill [--json]
 | `POST` | `/v1/access/permit` | 追加一次固定许可额度（+1000）。无请求体；带字段即拒绝 |
 | `GET` | `/v1/pages` | 标签页清单：`chromeRunning` 与 `pages` |
 | `POST` | `/v1/kill` | 中止当前占用者。返回 `{killed, occupant}` |
+| `GET` | `/v1/instances/:instanceId/pty` | WebSocket 直连实例 PTY；升级前校验 Origin 白名单 |
+| `GET` | `/terminal?instance=<instanceId>` | 最小 Web 终端页面（xterm.js + FitAddon） |
+
+WebSocket 升级前校验 Origin 白名单；缺失或不匹配返回 HTTP 403
+`{"error":{"code":"FORBIDDEN_ORIGIN","message":"..."}}`。
+Web PTY 协议帧：客户端发 `{"type":"input","data":"..."}`（UTF-8 ≤64 KiB）与
+`{"type":"resize","cols":1..500,"rows":1..300}`；服务端发
+`{"type":"ready","sessionId":"...","cols":80,"rows":24}`、`{"type":"data","data":"..."}`、
+`{"type":"exit","code":0|null,"transportFailure":null|"..."}`、
+`{"type":"error","code":"...","message":"...","exitCode":2}`。
+`ready` 前的 `input`/`resize` 会排队并在就绪后回放；远端退出码只由终态产生一次，socket 关闭不覆盖。
+非法消息返回 `CONFIG_INVALID` 错误帧；建连失败保留既有 `DeploydeckError` 错误码。
+默认并发 4 条、空闲 10 分钟、最长 2 小时，可用环境变量覆盖；会话只在内存中，关闭页或服务退出即清理。
+完整决策与安全边界见 [ADR-0006](adr/0006-web-pty-service.md)。
 
 `/v1/exec` 的响应是 NDJSON，每行一个 JSON 对象：
 

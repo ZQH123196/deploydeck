@@ -177,6 +177,51 @@ describe('deploydeck 服务：端口入口', () => {
     expect(body.error.code).toBe('CONFIG_INVALID')
   })
 
+  it('请求体超过 1 MiB 时返回 413 与稳定错误码', async () => {
+    const handle = await start(async () => 0)
+    const big = JSON.stringify({ argv: ['status'], cwd: '/tmp', padding: 'x'.repeat(1024 * 1024) })
+
+    const response = await fetch(`${handle.url}/v1/exec`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: big,
+    })
+    const body = (await response.json()) as { error: { code: string } }
+
+    expect(response.status).toBe(413)
+    expect(body.error.code).toBe('CONFIG_INVALID')
+  })
+
+  it('permit 请求体为空时仍然合法', async () => {
+    let grants = 0
+    const handle = await start(async () => 0, {
+      status: async () => {
+        throw new Error('本用例不应读状态')
+      },
+      permit: async () => {
+        grants += 1000
+        return {
+          domain: 'www.autodl.com',
+          profileKey: 'chrome-profile',
+          tenMinuteCount: 0,
+          tenMinuteLimit: 100,
+          dayCount: 0,
+          dayLimit: 1000,
+          hardStopAt: 1500,
+          remaining: 1500,
+          grants,
+          nextTenMinuteAt: null,
+          nextAllowedAt: null,
+          warnings: [],
+        }
+      },
+    })
+
+    const response = await fetch(`${handle.url}/v1/access/permit`, { method: 'POST' })
+    expect(response.status).toBe(200)
+    expect(((await response.json()) as Record<string, unknown>)['grants']).toBe(1000)
+  })
+
   it('未知路径返回 404', async () => {
     const handle = await start(async () => 0)
 

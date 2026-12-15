@@ -1,8 +1,15 @@
 import { createRequire } from 'node:module'
 import { createRealCliDependencies } from '../cli/dependencies.js'
 import { executeCommand } from '../cli/main.js'
-import { resolveCdpPort, resolveServiceHost, resolveServicePort } from '../config/paths.js'
+import {
+  resolveCdpPort,
+  resolvePtyServiceLimits,
+  resolveServiceAllowedOrigins,
+  resolveServiceHost,
+  resolveServicePort,
+} from '../config/paths.js'
 import { DeploydeckError } from '../errors.js'
+import type { InteractiveShellSession, OpenShellOptions, ShellSessionHandlers, SshShellPort } from '../ssh/ports.js'
 import { beijingNowIso } from '../util/time.js'
 import { startDaemonLoops, type DaemonHandle } from './daemons.js'
 import { createPageCoordinator, formatRunningFor } from './page-coordinator.js'
@@ -36,6 +43,8 @@ function createOutputWriter(writeText: (text: string) => void): NodeJS.WriteStre
 
 const host = resolveServiceHost()
 const port = resolveServicePort()
+const ptyLimits = resolvePtyServiceLimits()
+const ptyAllowedOrigins = resolveServiceAllowedOrigins()
 const startedAt = beijingNowIso()
 
 /**
@@ -79,6 +88,55 @@ const consolePage: { targetId: string | null } = { targetId: null }
 
 const pageCoordinator = createPageCoordinator()
 
+/**
+ * 服务端 Web PTY 的远端连接入口。
+ *
+ * 凭据与实例状态只在服务进程内经既有控制台上下文与 `readSshCredentials` 读取，
+ * 不启动 `deploydeck creds` 子进程；known-hosts 使用与 CLI 相同的状态目录文件。
+ * 控制台页面只在读状态与凭据时短暂占用，读完立即还页，SSH 会话本身不依赖页面。
+ * 密码只留在内存闭包里，不写日志、不进错误、不出现在页面。
+ */
+const ptyProvider: SshShellPort = {
+  async openShell(
+    instanceId: string,
+    handlers: ShellSessionHandlers,
+    shellOptions: OpenShellOptions,
+  ): Promise<InteractiveShellSession> {
+    const lease = pageCoordinator.acquire('shell', COMMAND_TIMEOUT_MS)
+    try {
+      const deps = createRealCliDependencies({
+        accessGate,
+        commandOrigin: 'service',
+        stdout: { write: () => undefined },
+        stderr: { write: () => undefined },
+        terminalStreams: {
+          stdin: process.stdin,
+          stdout: createOutputWriter(() => undefined),
+        },
+        pageBinding: 'dedicated',
+        keepPage: true,
+        consolePage,
+        abortSignal: lease.signal,
+        backgroundLaunch: true,
+      })
+      const session = await deps.openShell({
+        logDir: daemonDeps.stateDir,
+        term: shellOptions.term,
+        instanceId,
+      })
+      // 状态与凭据已读完并还页；SSH 建连与交互不再占控制台页面。
+      lease.release()
+      try {
+        return await session.shell.openShell(instanceId, handlers, shellOptions)
+      } finally {
+        await session.close()
+      }
+    } finally {
+      lease.release()
+    }
+  },
+}
+
 const handle = await startHttpService({
   host,
   port,
@@ -96,6 +154,12 @@ const handle = await startHttpService({
   },
   kill: {
     kill: () => pageCoordinator.kill(),
+  },
+  pty: {
+    provider: ptyProvider,
+    limits: ptyLimits,
+    logger: daemonDeps.logger,
+    ...(ptyAllowedOrigins === undefined ? {} : { allowedOrigins: ptyAllowedOrigins }),
   },
   execute: async ({ argv, cwd, write }) => {
     const name = commandNameOf(argv)

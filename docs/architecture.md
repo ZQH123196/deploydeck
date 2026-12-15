@@ -80,7 +80,7 @@ TUI、Web、Agent 都必须经过 L5 命令服务。
 
 TUI、Web、Agent 与 CLI 都调用 `POST /v1/exec`。
 
-判据：任何界面能做的事，都能用一条 HTTP 请求做到。
+判据：任何界面能做的事，都能用一条 HTTP 请求做到；交互式终端经同一服务的 WebSocket `/v1/instances/:instanceId/pty` 提供。
 
 理由：机器可读、可测试、可进入 CI。CLI 只是这一层的排障客户端。
 
@@ -192,6 +192,14 @@ agent 需要一条不受命令面约束的路。站点改版时，它要能自�
 5. 守护循环复用同一个标签页，每轮只点刷新按钮，不整页刷新。
 
 决策见 ADR-0003。
+
+## 5.3 Web PTY
+
+L5 服务新增 Web PTY：`GET /v1/instances/:instanceId/pty` 建立服务端直连实例的 SSH PTY，
+`GET /terminal` 托管最小 xterm.js 页面。服务在进程内复用既有控制台凭据读取与 known-hosts 校验，
+不启动 `deploydeck creds` 子进程；凭据只在内存中使用。会话注册表负责并发、空闲与最长存活限制，
+关闭/错误/服务退出统一清理。执行模型是 Fastify + `@fastify/websocket` + `@fastify/static`，
+既有 HTTP 入口与 `/v1/exec` NDJSON 契约保持不变。协议与决策见 ADR-0006。
 
 ## 6. 术语
 

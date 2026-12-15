@@ -382,6 +382,10 @@ deploydeck login
 | `DEPLOYDECK_PLAN_GUARD_ENABLED` | `0` | 是否随服务启动 `plan-guard` | 服务进程 |
 | `DEPLOYDECK_SERVICE_HOST` | `127.0.0.1` | 服务监听地址 | 服务进程 |
 | `DEPLOYDECK_SERVICE_PORT` | `8787` | 服务监听端口 | 服务进程与调用方 |
+| `DEPLOYDECK_SERVICE_ALLOWED_ORIGINS` | 按实际端口的回环 Origin | Web PTY 的 WebSocket Origin 白名单，逗号分隔精确 Origin | 服务进程 |
+| `DEPLOYDECK_PTY_MAX_SESSIONS` | `4` | Web PTY 并发会话上限 | 服务进程 |
+| `DEPLOYDECK_PTY_IDLE_TIMEOUT_MS` | `600000` | Web PTY 无输入输出的空闲超时（毫秒） | 服务进程 |
+| `DEPLOYDECK_PTY_SESSION_TIMEOUT_MS` | `7200000` | Web PTY 单条会话最长存活时间（毫秒） | 服务进程 |
 
 判据：`DEPLOYDECK_BALANCE_WARN_BELOW_YUAN` 没有默认值。不配置时 `plan-guard` 启动即报错（退出码 2）。
 
@@ -600,6 +604,21 @@ deploydeck shell <instanceId>
 3. 不校验计划。计划外手工开机的实例照样能连。
 4. 必须在真终端里跑。管道、重定向、CI 里没有 tty，报 `INTERACTIVE_TERMINAL_REQUIRED`，退出码 2。
 5. 交互形态不能与 `--json` 一起用。同时给出即报 `SHELL_FAILED`，退出码 2。
+
+#### Web 终端（服务端 PTY）
+
+浏览器打开 `http://127.0.0.1:8787/terminal?instance=<instanceId>`（也可在页面顶部输入实例 ID）。
+页面用 xterm.js + FitAddon，键盘输入与窗口尺寸同步到远端，状态栏显示连接状态与远端退出码。
+
+判据：
+
+1. WebSocket 入口为 `GET /v1/instances/:instanceId/pty`，升级前校验 Origin 白名单；
+   服务默认仍监听 `127.0.0.1`，不要把端口直接暴露到公网。
+2. 凭据由服务进程内经既有控制台上下文、`readSshCredentials` 与 known-hosts 读取，不启动 `deploydeck creds` 子进程；
+   密码只在内存里使用，不落盘、不进日志、不进错误消息、不出现在页面。
+3. 会话只在内存中登记；页面关闭、socket 错误、远端退出、超限或服务退出都会关闭远端 PTY。
+4. 默认并发 4 条、空闲 10 分钟、最长 2 小时；可用上节环境变量覆盖。
+5. 协议帧、错误码与退出码语义见 [ADR-0006](adr/0006-web-pty-service.md)。
 
 ### 6.2 用一条命令执行
 

@@ -222,6 +222,113 @@ export function resolveServiceUrl(env: NodeJS.ProcessEnv = process.env): string 
 }
 
 /**
+ * Web PTY 服务的会话限制。
+ *
+ * 限制可以在服务启动时用环境变量覆盖；非法值即启动失败，不猜默认值。
+ */
+export interface PtyServiceLimits {
+  /** 同时在线的终端会话上限。 */
+  readonly maxSessions: number
+  /** 双向都没有输入/输出的空闲超时，毫秒。 */
+  readonly idleTimeoutMs: number
+  /** 单条会话从就绪起的最长存活时间，毫秒。 */
+  readonly sessionTimeoutMs: number
+}
+
+/** Web PTY 默认限制。 */
+export const DEFAULT_PTY_SERVICE_LIMITS: PtyServiceLimits = Object.freeze({
+  maxSessions: 4,
+  idleTimeoutMs: 10 * 60_000,
+  sessionTimeoutMs: 2 * 60 * 60_000,
+})
+
+function resolvePositiveIntegerEnv(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  fallback: number,
+): number {
+  const raw = (env[name] ?? '').trim()
+  if (raw.length === 0) {
+    return fallback
+  }
+  if (!/^\d+$/.test(raw)) {
+    throw new ConfigError(`${name} 必须是正整数，当前值：${raw}`)
+  }
+  const value = Number(raw)
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new ConfigError(`${name} 必须是正整数，当前值：${raw}`)
+  }
+  return value
+}
+
+/**
+ * 读 Web PTY 的并发、空闲与最长会话限制。
+ *
+ * 判据：终端会话占用 SSH 连接与远端进程，服务必须能兜住泄漏和挂死；
+ * 缺省给出一组保守值，部署方可显式覆盖。
+ */
+export function resolvePtyServiceLimits(env: NodeJS.ProcessEnv = process.env): PtyServiceLimits {
+  return {
+    maxSessions: resolvePositiveIntegerEnv(
+      env,
+      'DEPLOYDECK_PTY_MAX_SESSIONS',
+      DEFAULT_PTY_SERVICE_LIMITS.maxSessions,
+    ),
+    idleTimeoutMs: resolvePositiveIntegerEnv(
+      env,
+      'DEPLOYDECK_PTY_IDLE_TIMEOUT_MS',
+      DEFAULT_PTY_SERVICE_LIMITS.idleTimeoutMs,
+    ),
+    sessionTimeoutMs: resolvePositiveIntegerEnv(
+      env,
+      'DEPLOYDECK_PTY_SESSION_TIMEOUT_MS',
+      DEFAULT_PTY_SERVICE_LIMITS.sessionTimeoutMs,
+    ),
+  }
+}
+
+/**
+ * Web PTY 允许的浏览器 Origin 列表。
+ *
+ * 缺省不配置，由服务按实际监听地址生成回环 Origin（`127.0.0.1` / `localhost` / `[::1]`）。
+ * 显式配置时每项必须是一个纯 Origin（协议 + 主机 + 端口，不带路径），避免宽泛匹配。
+ */
+export function resolveServiceAllowedOrigins(
+  env: NodeJS.ProcessEnv = process.env,
+): readonly string[] | undefined {
+  const raw = (env['DEPLOYDECK_SERVICE_ALLOWED_ORIGINS'] ?? '').trim()
+  if (raw.length === 0) {
+    return undefined
+  }
+  const origins = raw
+    .split(',')
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0)
+  if (origins.length === 0) {
+    throw new ConfigError(
+      'DEPLOYDECK_SERVICE_ALLOWED_ORIGINS 不能为空列表；请填逗号分隔的 http(s) Origin。',
+    )
+  }
+  for (const origin of origins) {
+    let parsed: URL
+    try {
+      parsed = new URL(origin)
+    } catch {
+      throw new ConfigError(`DEPLOYDECK_SERVICE_ALLOWED_ORIGINS 含非法 Origin：${origin}。`)
+    }
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      parsed.origin !== origin
+    ) {
+      throw new ConfigError(
+        `DEPLOYDECK_SERVICE_ALLOWED_ORIGINS 的每一项必须是 http(s) Origin（不带路径或结尾斜杠），当前值：${origin}。`,
+      )
+    }
+  }
+  return origins
+}
+
+/**
  * 真机测试 profile 副本的 Windows 落点。
  *
  * 判据：副本必须落 Windows 本地磁盘。Chrome 在 `\\wsl.localhost\\...` 上无法给 LevelDB 加锁，

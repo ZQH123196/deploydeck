@@ -119,12 +119,18 @@ deploydeck service status         # 在不在、地址、pid、版本
 | `POST` | `/v1/exec` | 执行命令，响应 NDJSON：`stream` 帧与 `exit` 帧 |
 | `GET` | `/v1/access/status` | 当前控制台访问额度、用量与下次可用时刻 |
 | `POST` | `/v1/access/permit` | 追加一次固定许可额度（+1000）。无请求体；带字段即拒绝 |
+| `GET` | `/v1/pages` | 浏览器标签页清单 |
+| `POST` | `/v1/kill` | 中止当前占用控制台页面的命令或执行 |
+| `GET` | `/v1/instances/:instanceId/pty` | WebSocket 直连实例交互式 PTY（Origin 白名单校验） |
+| `GET` | `/terminal?instance=<instanceId>` | 最小 Web 终端页面（xterm.js + FitAddon） |
 
 ```bash
 curl -sS http://127.0.0.1:8787/v1/exec \
   -H 'content-type: application/json' \
   -d '{"argv":["status","--json"],"cwd":"."}'
 ```
+
+Web 终端协议与限制见 [ADR-0006](docs/adr/0006-web-pty-service.md)。
 
 配置目录默认是 `~/.config/deploydeck`。你可以用环境变量覆盖：
 
@@ -140,6 +146,10 @@ curl -sS http://127.0.0.1:8787/v1/exec \
 | `DEPLOYDECK_PLAN_GUARD_ENABLED` | `0` | 是否随服务启动 `plan-guard`。`1` 开启 |
 | `DEPLOYDECK_SERVICE_HOST` | `127.0.0.1` | 服务监听地址 |
 | `DEPLOYDECK_SERVICE_PORT` | `8787` | 服务监听端口 |
+| `DEPLOYDECK_PTY_MAX_SESSIONS` | `4` | Web PTY 并发会话上限 |
+| `DEPLOYDECK_PTY_IDLE_TIMEOUT_MS` | `600000` | Web PTY 空闲超时，毫秒 |
+| `DEPLOYDECK_PTY_SESSION_TIMEOUT_MS` | `7200000` | Web PTY 单会话最长存活时间，毫秒 |
+| `DEPLOYDECK_SERVICE_ALLOWED_ORIGINS` | 按实际端口的回环 Origin | WebSocket Origin 白名单，逗号分隔精确 Origin |
 
 仓库里的 `examples/` 是一份配置样例。把 `examples/profiles/` 与 `examples/projects/`
 复制到配置目录后即可被识别（目录名必须分别是 `profiles` 与 `projects`）。

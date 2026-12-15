@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>deploydeck Web Terminal</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/vendor/xterm/css/xterm.css">
+  <style>
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: #0d1117;
+      color: #c9d1d9;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    body {
+      display: flex;
+      flex-direction: column;
+    }
+    #bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      background: #161b22;
+      color: #79c0ff;
+      font-size: 13px;
+    }
+    #bar input {
+      background: #0d1117;
+      color: #c9d1d9;
+      border: 1px solid #30363d;
+      border-radius: 4px;
+      padding: 4px 6px;
+      font-family: monospace;
+    }
+    #bar button {
+      background: #238636;
+      border: 0;
+      border-radius: 4px;
+      color: #fff;
+      padding: 5px 10px;
+      cursor: pointer;
+    }
+    #status {
+      padding: 4px 12px;
+      background: #161b22;
+      color: #7ee787;
+      font-size: 12px;
+      white-space: pre-wrap;
+    }
+    #status[data-state="error"] { color: #ff7b72; }
+    #status[data-state="closed"] { color: #d29922; }
+    #term-wrap {
+      box-sizing: border-box;
+      flex: 1;
+      min-height: 0;
+      padding: 8px;
+    }
+    #term {
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+</head>
+<body>
+  <div id="bar">
+    <span>deploydeck Web Terminal</span>
+    <input id="instance-input" placeholder="实例 ID" aria-label="实例 ID">
+    <button id="connect-btn" type="button">连接</button>
+    <span id="instance-label"></span>
+  </div>
+  <div id="status" data-state="connecting">初始化...</div>
+  <div id="term-wrap"><div id="term"></div></div>
+  <script src="/vendor/xterm/lib/xterm.js"></script>
+  <script src="/vendor/addon-fit/lib/addon-fit.js"></script>
+  <script>
+    (function () {
+      'use strict';
+
+      var statusEl = document.getElementById('status');
+      var instanceInput = document.getElementById('instance-input');
+      var instanceLabel = document.getElementById('instance-label');
+      var connectBtn = document.getElementById('connect-btn');
+      var params = new URLSearchParams(window.location.search);
+      var instanceId = (params.get('instance') || params.get('instanceId') || '').trim();
+      instanceInput.value = instanceId;
+      instanceLabel.textContent = instanceId ? '实例 ' + instanceId : '';
+
+      function setStatus(state, text) {
+        statusEl.dataset.state = state;
+        statusEl.textContent = text;
+      }
+
+      connectBtn.addEventListener('click', function () {
+        var next = instanceInput.value.trim();
+        if (!next) return;
+        var nextParams = new URLSearchParams(window.location.search);
+        nextParams.set('instance', next);
+        window.location.search = nextParams.toString();
+      });
+
+      if (typeof Terminal !== 'function' || typeof FitAddon !== 'object' ||
+          typeof FitAddon.FitAddon !== 'function') {
+        setStatus('error', 'xterm 资源加载失败');
+        return;
+      }
+
+      var terminal = new Terminal({
+        cursorBlink: true,
+        fontSize: 14,
+        fontFamily: 'monospace',
+        theme: { background: '#0d1117', foreground: '#c9d1d9' },
+        scrollback: 2000
+      });
+      var fitAddon = new FitAddon.FitAddon();
+      terminal.loadAddon(fitAddon);
+      terminal.open(document.getElementById('term'));
+      fitAddon.fit();
+
+      var ws = null;
+      var resizeTimer = null;
+      var lastSent = { cols: 0, rows: 0 };
+      var exitReceived = false;
+      var remoteExitCode = null;
+      var transportFailure = null;
+      var errorMessage = null;
+      var resizeObserver = null;
+      var cleanedUp = false;
+
+      function send(message) {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify(message));
+        }
+      }
+
+      function currentSize() {
+        return { cols: terminal.cols, rows: terminal.rows };
+      }
+
+      function sendSize(force) {
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        fitAddon.fit();
+        var size = currentSize();
+        if (!force && size.cols === lastSent.cols && size.rows === lastSent.rows) return;
+        lastSent = size;
+        send({ type: 'resize', cols: size.cols, rows: size.rows });
+        if (statusEl.dataset.state === 'open') {
+          setStatus('open', '已连接 · ' + size.cols + 'x' + size.rows);
+        }
+      }
+
+      function scheduleResize() {
+        if (resizeTimer !== null) clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(function () {
+          resizeTimer = null;
+          sendSize(false);
+        }, 80);
+      }
+
+      function cleanup() {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        if (resizeTimer !== null) {
+          clearTimeout(resizeTimer);
+          resizeTimer = null;
+        }
+        if (resizeObserver) {
+          resizeObserver.disconnect();
+          resizeObserver = null;
+        }
+        window.removeEventListener('resize', scheduleResize);
+        window.removeEventListener('beforeunload', onBeforeUnload);
+      }
+
+      function onBeforeUnload() {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          try { ws.close(1000, 'page_unload'); } catch (_) {}
+        }
+        cleanup();
+      }
+
+      terminal.onData(function (data) {
+        send({ type: 'input', data: data });
+      });
+
+      window.addEventListener('resize', scheduleResize);
+      window.addEventListener('beforeunload', onBeforeUnload);
+      if (typeof ResizeObserver === 'function') {
+        resizeObserver = new ResizeObserver(scheduleResize);
+        resizeObserver.observe(document.getElementById('term-wrap'));
+      }
+
+      if (!instanceId) {
+        setStatus('error', '缺少实例 ID：请在地址加 ?instance=<实例ID> 或在上方输入后连接。');
+      } else {
+        instanceLabel.textContent = '实例 ' + instanceId;
+        setStatus('connecting', '正在连接实例 ' + instanceId + ' ...');
+        var protocol = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
+        var wsUrl = protocol + window.location.host +
+          '/v1/instances/' + encodeURIComponent(instanceId) + '/pty';
+        ws = new WebSocket(wsUrl);
+
+        ws.onopen = function () {
+          setStatus('connecting', 'WebSocket 已连接，正在建立远端终端...');
+          // ready 之前也可以发 resize：服务端会排队并在 PTY 就绪后回放。
+          sendSize(true);
+          terminal.focus();
+        };
+
+        ws.onmessage = function (event) {
+          var msg;
+          try { msg = JSON.parse(event.data); } catch (_) { return; }
+          if (msg.type === 'ready') {
+            sendSize(true);
+            setStatus('open', '已连接 · ' + terminal.cols + 'x' + terminal.rows);
+            terminal.focus();
+          } else if (msg.type === 'data') {
+            terminal.write(msg.data);
+          } else if (msg.type === 'exit') {
+            exitReceived = true;
+            remoteExitCode = typeof msg.code === 'number' ? msg.code : null;
+            transportFailure = typeof msg.transportFailure === 'string' ? msg.transportFailure : null;
+            if (remoteExitCode !== null) {
+              terminal.write('\r\n[会话结束，远端退出码 ' + String(remoteExitCode) + ']\r\n');
+              setStatus('closed', '会话结束 · 远端退出码 ' + String(remoteExitCode));
+            } else {
+              var reason = transportFailure === null ? '连接断开' : transportFailure;
+              terminal.write('\r\n[会话结束，未拿到远端退出码：' + reason + ']\r\n');
+              setStatus('closed', '会话结束 · 远端退出码未知（' + reason + '）');
+            }
+          } else if (msg.type === 'error') {
+            errorMessage = (msg.code ? '[' + msg.code + '] ' : '') + (msg.message || '未知错误');
+            terminal.write('\r\n[错误] ' + errorMessage + '\r\n');
+            setStatus('error', '错误：' + errorMessage);
+          }
+        };
+
+        ws.onerror = function () {
+          if (errorMessage === null && !exitReceived) {
+            setStatus('error', 'WebSocket 连接错误');
+          }
+        };
+
+        ws.onclose = function () {
+          // 只清理定时器与监听；状态栏保留已收到的远端退出码或错误，不被 socket 关闭覆盖。
+          cleanup();
+          if (!exitReceived && errorMessage === null) {
+            setStatus('closed', '连接已断开');
+          }
+          ws = null;
+        };
+      }
+
+      window.__deploydeckTerminal = {
+        getStatus: function () { return statusEl.textContent; },
+        getState: function () { return statusEl.dataset.state; },
+        getSize: currentSize,
+        getText: function () {
+          var buffer = terminal.buffer.active;
+          var lines = [];
+          for (var i = 0; i < buffer.length; i++) {
+            var line = buffer.getLine(i);
+            lines.push(line ? line.translateToString(true) : '');
+          }
+          return lines.join('\n');
+        },
+        getExitCode: function () { return exitReceived ? remoteExitCode : undefined; },
+        hasExit: function () { return exitReceived; },
+        hasXterm: function () {
+          return typeof Terminal === 'function' &&
+            typeof FitAddon === 'object' &&
+            typeof FitAddon.FitAddon === 'function';
+        }
+      };
+    })();
+  </script>
+</body>
+</html>

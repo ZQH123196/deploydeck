@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ConfigError } from '../errors.js'
 import {
+  DEFAULT_PTY_SERVICE_LIMITS,
   isE2eProcess,
   resolveBalanceWarnBelowYuan,
   resolveChromeExecutableOverride,
@@ -10,6 +11,8 @@ import {
   resolveCdpPort,
   resolveConfigDir,
   resolveConsoleInstanceListUrl,
+  resolvePtyServiceLimits,
+  resolveServiceAllowedOrigins,
   resolveStateDir,
   resolveWslDistroName,
 } from './paths.js'
@@ -186,6 +189,51 @@ describe('resolveConsoleInstanceListUrl：控制台列表页地址', () => {
   it('协议不是 http 或 https 时抛 ConfigError', () => {
     expect(() =>
       resolveConsoleInstanceListUrl({ DEPLOYDECK_CONSOLE_INSTANCE_LIST_URL: 'file:///tmp/x' }),
+    ).toThrow(ConfigError)
+  })
+})
+
+describe('Web PTY 限制与 Origin 白名单配置', () => {
+  it('缺省给出一组保守限制', () => {
+    expect(resolvePtyServiceLimits({})).toEqual(DEFAULT_PTY_SERVICE_LIMITS)
+  })
+
+  it('并发、空闲与最长会话限制可分别覆盖', () => {
+    expect(
+      resolvePtyServiceLimits({
+        DEPLOYDECK_PTY_MAX_SESSIONS: '8',
+        DEPLOYDECK_PTY_IDLE_TIMEOUT_MS: '30000',
+        DEPLOYDECK_PTY_SESSION_TIMEOUT_MS: '600000',
+      }),
+    ).toEqual({ maxSessions: 8, idleTimeoutMs: 30000, sessionTimeoutMs: 600000 })
+  })
+
+  it('非法限制值启动失败，不静默回退', () => {
+    expect(() => resolvePtyServiceLimits({ DEPLOYDECK_PTY_MAX_SESSIONS: '0' })).toThrow(ConfigError)
+    expect(() => resolvePtyServiceLimits({ DEPLOYDECK_PTY_IDLE_TIMEOUT_MS: 'abc' })).toThrow(
+      ConfigError,
+    )
+    expect(() => resolvePtyServiceLimits({ DEPLOYDECK_PTY_SESSION_TIMEOUT_MS: '-1' })).toThrow(
+      ConfigError,
+    )
+  })
+
+  it('Origin 白名单缺省不配置，由服务按监听地址生成', () => {
+    expect(resolveServiceAllowedOrigins({})).toBeUndefined()
+  })
+
+  it('Origin 白名单接受逗号分隔的纯 Origin，拒绝带路径或非法项', () => {
+    expect(
+      resolveServiceAllowedOrigins({
+        DEPLOYDECK_SERVICE_ALLOWED_ORIGINS: 'http://127.0.0.1:8788, https://web.example.com',
+      }),
+    ).toEqual(['http://127.0.0.1:8788', 'https://web.example.com'])
+
+    expect(() =>
+      resolveServiceAllowedOrigins({ DEPLOYDECK_SERVICE_ALLOWED_ORIGINS: 'http://x.test/path' }),
+    ).toThrow(ConfigError)
+    expect(() =>
+      resolveServiceAllowedOrigins({ DEPLOYDECK_SERVICE_ALLOWED_ORIGINS: 'not-a-url' }),
     ).toThrow(ConfigError)
   })
 })

@@ -11,6 +11,9 @@
 | 配置目录 | Profile、Project | 人写，机器只读 | `~/.config/deploydeck` |
 | 状态目录 | Plan、Run、账本、日志、截图 | 机器写 | `~/.local/state/deploydeck` |
 
+Web PTY 会话只登记在服务进程内存中，不写入状态目录；服务重启或会话关闭即清理。
+终端读取 SSH 凭据时密码只留在内存，不落盘、不写日志，也不进入状态文件。
+
 环境变量 `DEPLOYDECK_CONFIG_DIR`、`DEPLOYDECK_STATE_DIR` 可以覆盖默认位置，见 `src/config/paths.ts`。
 
 判据：机器不得改写配置目录里的文件。
