@@ -1,13 +1,10 @@
+import { listProfiles } from '../../app/profiles.js'
 import { writeJson, writeLine, writeTable } from '../output.js'
 import { formatOnDeployFailure, formatPowerOnMode, type CommandContext } from './shared.js'
 
-/**
- * `profile list`：列出配置目录里的全部部署配置。
- *
- * 只读配置目录，不碰状态目录，不连控制台。任一配置文件非法时加载器一次报完全部问题。
- */
+/** `profile list`：列出配置目录里的全部部署配置。只读配置目录，不碰状态目录。 */
 export async function runProfileListCommand(context: CommandContext): Promise<void> {
-  const profiles = await context.deps.loadProfiles()
+  const { profiles } = await listProfiles(context.deps)
 
   if (context.json) {
     writeJson(context.deps.stdout, { profiles })

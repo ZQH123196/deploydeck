@@ -1,15 +1,19 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { InstanceStatusProbe } from '../../console/instance-list.js'
 import {
-  InstanceNotRunningError,
   InteractiveTerminalRequiredError,
   ShellFailedError,
 } from '../../errors.js'
-import type { SshCommandPort, SshExecResult, SshShellPort, TerminalSize } from '../../ssh/ports.js'
+import type { SshExecResult, SshShellPort, TerminalSize } from '../../ssh/ports.js'
 import { formatShellBanner, readTerminalSize } from '../../ssh/shell-channel.js'
 import { writeJson, writeLine } from '../output.js'
 import { type CommandContext } from './shared.js'
+import {
+  execNonInteractiveCommand,
+  SHELL_COMMAND_OUTPUT_FILE,
+  SHELL_COMMAND_TIMEOUT_SECONDS,
+  SHELL_EVIDENCE_DIRECTORY,
+} from '../../app/command.js'
 
 /**
  * `shell`：连到运行中实例的交互式终端。
@@ -34,20 +38,14 @@ import { type CommandContext } from './shared.js'
  *   摘要只属于 `--json` 的 tail 字段。
  */
 
-/** 终端会话的证据目录名。它落在本次会话自己的目录下。 */
-export const SHELL_EVIDENCE_DIRECTORY = 'shell'
-
-/** 非交互形态的完整输出落盘文件名。它落在证据目录里，与 `run` 的逐字日志同样对待。 */
-export const SHELL_COMMAND_OUTPUT_FILE = 'command.log'
-
-/**
- * 非交互形态的超时，秒。
- *
- * 判据：`shell -- <command>` 是运维入口，跑的是能在人眼前完成的动作（看状态、清缓存、
- * 重启进程）。装环境、拉代码、起服务不归引擎，由使用者自己在实例上执行；
- * 耗时超过这个上限的长任务改走交互终端，不要靠调大它。
- */
-export const SHELL_COMMAND_TIMEOUT_SECONDS = 600
+export {
+  SHELL_EVIDENCE_DIRECTORY,
+  SHELL_COMMAND_OUTPUT_FILE,
+  SHELL_COMMAND_TIMEOUT_SECONDS,
+  loginShellCommand,
+  requireRunningInstance,
+  shellQuote,
+} from '../../app/command.js'
 
 /** 本地输入与输出流。生产用 `process.stdin` / `process.stdout`。 */
 export interface TerminalStreams {
@@ -192,22 +190,20 @@ async function runSingleCommand(
     options.instanceId,
     SHELL_COMMAND_OUTPUT_FILE,
   )
-  const ssh = await openCommandPort(context, options)
-  // 退出码先落变量：失败路径也要把它带进命令记录，两种结局共用一个值。
   let exitCode: number | null = null
   try {
-    requireRunningInstance(await ssh.readStatus(options.instanceId))
-    const result = await ssh.exec(options.instanceId, loginShellCommand(remoteCommand), {
+    const { result } = await execNonInteractiveCommand(context.deps, {
+      instanceId: options.instanceId,
+      command: remoteCommand,
       timeoutSeconds: SHELL_COMMAND_TIMEOUT_SECONDS,
       logPath,
+      term: options.term,
     })
     exitCode = result.exitCode
     await emitCommandResult(context, options, remoteCommand, result, logPath, streams)
   } catch (error) {
     context.deps.commandJournal?.note({ remoteExitCode: exitCode })
     throw error
-  } finally {
-    await ssh.close()
   }
   context.deps.commandJournal?.note({ remoteExitCode: exitCode })
 }
@@ -262,29 +258,6 @@ async function emitCommandResult(
   }
 }
 
-/**
- * 远端要执行的完整命令行：命令原文包进交互 shell。
- *
- * 判据：包的是 `bash -ic '<原文>'`，原文里的单引号先按 shell 规则转义，
- * 因此 `echo 'a b'` 到远端还是 `echo 'a b'`，不会被本地解析一遍。
- *
- * 为什么是 `-ic` 而不是 `-lc`：
- * `-l`（登录 shell）读 `~/.bash_profile` / `~/.profile`，**不读 `~/.bashrc`**。
- * 实例上的 node、pm2 等工具由 nvm 安装，nvm 的初始化写在 `~/.bashrc` 里，
- * 登录 shell 读不到它们。改用 `-i` 后读 `~/.bashrc`，与交互终端环境一致。
- *
- * 判据：本命令的存在意义就是「给使用者一条能跑他交互终端里能跑的命令」。
- * 读不到使用者在 `~/.bashrc` 里配的环境，这条命令就是陷阱。
- */
-export function loginShellCommand(rawCommand: string): string {
-  return `bash -ic ${shellQuote(rawCommand)} 2>/dev/null`
-}
-
-/** 把一个字符串包成单引号形式，供 POSIX shell 逐字还原。 */
-export function shellQuote(raw: string): string {
-  return `'${raw.split("'").join(`'\\''`)}'`
-}
-
 /** 空命令是参数错误：远端会拿它开一个没有任何东西可跑的登录 shell。 */
 function requireCommandText(rawCommand: string): string {
   if (rawCommand.trim().length === 0) {
@@ -313,51 +286,9 @@ async function readCompleteOutput(logPath: string): Promise<Buffer> {
   }
 }
 
-/**
- * 取一次数据面会话。
- *
- * 非交互形态与交互形态共用 `openShell` 这一个入口：凭据来源、主机密钥指纹校验、
- * 浏览器通道都只有一份。差别只在拿 `exec` 还是拿 PTY。
- * 实例是否运行中由命令自己判一次（`readStatus`）：`exec` 通道不带这条判断，
- * 而终端通道带了。判据仍是「只连运行中的实例」，两种形态各自守一遍。
- */
-async function openCommandPort(
-  context: CommandContext,
-  options: ShellCommandOptions,
-): Promise<{
-  readonly exec: SshCommandPort['exec']
-  readonly readStatus: (instanceId: string) => Promise<InstanceStatusProbe>
-  readonly close: () => Promise<void>
-}> {
-  const session = await context.deps.openShell({
-    logDir: context.deps.stateDir,
-    term: options.term,
-    instanceId: options.instanceId,
-  })
-  return {
-    exec: async (instanceId, command, execOptions) =>
-      await session.exec(instanceId, command, execOptions),
-    readStatus: async (instanceId) => await session.readInstanceStatus(instanceId),
-    close: async () => {
-      await session.close()
-    },
-  }
-}
-
 /** 判断一个流是不是真实终端。拿不到 `isTTY` 时按「不是」处理。 */
 export function isTty(stream: { readonly isTTY?: boolean }): boolean {
   return stream.isTTY === true
-}
-
-/** 供 `shell` 命令判断实例状态时复用的形状。 */
-export type ShellInstanceStatus = InstanceStatusProbe
-
-/** 实例状态不是运行中时的错误构造。放在这里，命令与测试共用同一个错误。 */
-export function requireRunningInstance(probe: InstanceStatusProbe): InstanceStatusProbe {
-  if (probe.status !== 'running') {
-    throw new InstanceNotRunningError(probe.instanceId, probe.statusRaw)
-  }
-  return probe
 }
 
 /** 终端尺寸的默认展示。人读模式下打出来便于排查排版问题。 */

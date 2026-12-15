@@ -9,6 +9,7 @@ import type { Project } from '../domain/project.js'
 import type { Run, RunMode, RunState, StepResult } from '../domain/run.js'
 import {
   CloneQuotaExhaustedError,
+  CommandAbortedError,
   ConfigError,
   DeploydeckError,
   HumanRequiredError,
@@ -127,6 +128,8 @@ export interface RunEngineOptions {
    * `null` 只允许假 provider 使用：它不写截图与动作日志。
    */
   readonly providerLogDir: string | null
+  /** 可选中止信号。取消/超时在中止时于动作边界或等待中抛出，失败收尾仍尝试停机。 */
+  readonly abortSignal?: AbortSignal
 }
 
 export interface RunRequest {
@@ -189,6 +192,7 @@ async function runOnce(
   const { provider, plans, planStore, runs, ledger, clock, logger } = options
   const { profile, project } = request
   const clockIso = (): string => beijingIso(new Date(clock.now()))
+  throwIfAborted(options.abortSignal)
 
   // ── 1. 计划校验 ──
   // 没有生效计划时不得开机或克隆实例（spec 第 9.1 节）。
@@ -316,6 +320,8 @@ async function runOnce(
     /** 动作达成目标返回 0。返回非 0 表示没达成但流程还要继续（例如开机失败转克隆）。 */
     readonly exitCodeOf: (result: Result) => number
     readonly summaryOf: (result: Result) => Record<string, unknown>
+    /** 失败收尾的停机动作不受中止信号影响。 */
+    readonly abortable?: boolean
   }): Promise<Result> {
     logger.info('run.step.start', {
       runId,
@@ -334,7 +340,14 @@ async function runOnce(
 
     let result: Result
     try {
-      result = await input.action()
+      if (input.abortable !== false) {
+        throwIfAborted(options.abortSignal)
+      }
+      const actionPromise = input.action()
+      result =
+        options.abortSignal !== undefined && input.abortable !== false
+          ? await raceWithAbort(actionPromise, options.abortSignal)
+          : await actionPromise
     } catch (error: unknown) {
       const finishedStepAt = clockIso()
       await appendFile(
@@ -417,6 +430,7 @@ async function runOnce(
         action: () => provider.powerOff(instanceId),
         exitCodeOf: () => 0,
         summaryOf: () => ({ instanceId }),
+        abortable: false,
       })
     } catch (error: unknown) {
       logger.error('run.money-safety.power-off-failed', {
@@ -1044,6 +1058,47 @@ async function runOnce(
     // 判据：失败一律停机保留、不销毁，销毁只由 teardown 执行。
     return await finishWithFailure(error)
   }
+}
+
+
+function abortReasonOf(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason
+  if (reason instanceof Error) {
+    return reason
+  }
+  return new CommandAbortedError('killed', '执行已被取消或中止。')
+}
+
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted === true) {
+    throw abortReasonOf(signal)
+  }
+}
+
+function raceWithAbort<Result>(promise: Promise<Result>, signal: AbortSignal): Promise<Result> {
+  if (signal.aborted) {
+    return Promise.reject(abortReasonOf(signal))
+  }
+  return new Promise<Result>((resolve, reject) => {
+    const onAbort = (): void => {
+      cleanup()
+      reject(abortReasonOf(signal))
+    }
+    const cleanup = (): void => {
+      signal.removeEventListener('abort', onAbort)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        cleanup()
+        resolve(value)
+      },
+      (error: unknown) => {
+        cleanup()
+        reject(error)
+      },
+    )
+  })
 }
 
 /**

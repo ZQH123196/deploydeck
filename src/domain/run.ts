@@ -87,6 +87,11 @@ export const RunSchema = z.object({
   /** 观测到的单价，元/小时。账本结算用。没读到单价时为空。 */
   unitPriceYuanPerHour: z.number().nonnegative().nullable().default(null),
   steps: z.array(StepResultSchema).default([]),
+  /** REST 异步执行补充的失败信息；旧记录没有这些可选字段。 */
+  errorCode: z.string().min(1).nullable().optional(),
+  errorMessage: z.string().nullable().optional(),
+  /** REST 取消请求到达时刻；旧记录没有。 */
+  cancelRequestedAt: z.string().min(1).nullable().optional(),
 })
 
 export type Run = z.infer<typeof RunSchema>
