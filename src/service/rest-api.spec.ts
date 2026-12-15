@@ -3,18 +3,27 @@ import { describe, expect, it } from 'vitest'
 import { createFixture, FakeProvider, makeInstance, INSTANCE_ID } from '../cli/spec-harness.js'
 import type { CliDependencies } from '../cli/dependencies.js'
 import type { TimedShutdownReceipt } from '../console/ports.js'
-import { InstanceNotRunningError, PlanInvalidError } from '../errors.js'
+import { ConfigError, InstanceNotRunningError, PlanInvalidError, SshError } from '../errors.js'
 import { createPageCoordinator } from './page-coordinator.js'
 import { createRestApi, type RestRunView } from './rest-api.js'
 import { HttpError } from './http-errors.js'
 import type { ShellSession } from '../cli/dependencies.js'
+import type { ConsoleChannel } from '../console/ports.js'
+import type { ConsoleSession } from '../console/channel-factory.js'
+import type { ForwardedPort } from '../ssh/ssh-channel.js'
 
-function deferred<T>(): { readonly promise: Promise<T>; resolve(value: T): void } {
+function deferred<T>(): {
+  readonly promise: Promise<T>
+  resolve(value: T): void
+  reject(error: unknown): void
+} {
   let resolve: (value: T) => void = () => undefined
-  const promise = new Promise<T>((res) => {
+  let reject: (error: unknown) => void = () => undefined
+  const promise = new Promise<T>((res, rej) => {
     resolve = res
+    reject = rej
   })
-  return { promise, resolve }
+  return { promise, resolve, reject }
 }
 
 class BlockingProvider extends FakeProvider {
@@ -382,6 +391,7 @@ describe('REST API：共享依赖工厂', () => {
     const controller = new AbortController()
     factory(controller.signal)
     factory()
+    factory(undefined, { backgroundLaunch: false })
     expect(captured[0]).toMatchObject({
       accessGate: fakeGate,
       consolePage,
@@ -394,5 +404,351 @@ describe('REST API：共享依赖工厂', () => {
     expect(captured[1]).not.toHaveProperty('abortSignal')
     expect((captured[1] as { accessGate?: unknown }).accessGate).toBe(fakeGate)
     expect((captured[1] as { consolePage?: unknown }).consolePage).toBe(consolePage)
+    expect((captured[2] as { backgroundLaunch?: unknown }).backgroundLaunch).toBe(false)
+  })
+})
+
+describe('阶段 3 REST API：creds / login / tunnel / guards', () => {
+  it('credentials 读取复用 openCredentials，日志与错误不含密码，租约释放', async () => {
+    const fixture = await createFixture()
+    const password = 'sentinel-cred-pass-9f2c'
+    const logs: string[] = []
+    const closed = { count: 0 }
+    const deps: CliDependencies = {
+      ...fixture.deps,
+      logger: {
+        info: (event, fields) => logs.push(JSON.stringify({ event, fields })),
+        warn: (event, fields) => logs.push(JSON.stringify({ event, fields })),
+        error: (event, fields) => logs.push(JSON.stringify({ event, fields })),
+      },
+      commandEvidenceDir: async (command, instanceId) =>
+        `/state/${command}/${instanceId}`,
+      openCredentials: async () => ({
+        readCredentials: async () => ({
+          host: 'region-cred.autodl.com',
+          port: 2222,
+          user: 'root',
+          password,
+        }),
+        close: async () => {
+          closed.count += 1
+        },
+      }),
+    }
+    const coordinator = createPageCoordinator()
+    const api = createRestApi({ createDeps: () => deps, pageCoordinator: coordinator })
+
+    const result = await api.readCredentials(INSTANCE_ID)
+    expect(result).toEqual({
+      instanceId: INSTANCE_ID,
+      host: 'region-cred.autodl.com',
+      port: 2222,
+      user: 'root',
+      password,
+    })
+    expect(closed.count).toBe(1)
+    expect(logs.join('\n')).not.toContain(password)
+    expect(logs.join('\n')).not.toContain('root')
+    expect(logs.join('\n')).toContain('region-cred.autodl.com')
+    expect(coordinator.current()).toBeNull()
+
+    await expect(api.readCredentials('')).rejects.toBeInstanceOf(ConfigError)
+  })
+
+  function makeLoginApi(
+    fixture: Awaited<ReturnType<typeof createFixture>>,
+    mode: 'success' | 'timeout',
+    id: string,
+  ): { readonly api: ReturnType<typeof createRestApi>; readonly state: { closed: number } } {
+    const state = { closed: 0 }
+    const probe =
+      mode === 'success'
+        ? {
+            url: 'https://www.autodl.com/console/instance/list',
+            readyState: 'complete',
+            loginEntryTexts: [],
+          }
+        : {
+            url: 'https://www.autodl.com/login',
+            readyState: 'complete',
+            loginEntryTexts: ['登录'],
+          }
+    const channel = {
+      goto: async () => undefined,
+      currentUrl: async () => probe.url,
+      evaluate: async <Result,>() => probe as Result,
+      click: async () => undefined,
+      type: async () => undefined,
+      clickAndWaitForResponse: async () => true,
+      countVisible: async () => 1,
+      waitFor: async () => undefined,
+      waitForGone: async () => undefined,
+      screenshot: async () => undefined,
+      close: async () => undefined,
+    } satisfies ConsoleChannel
+    const session = {
+      channel,
+      chrome: {} as never,
+      pageTargetId: 'PAGE-LOGIN',
+      mcp: undefined,
+      isLoggedIn: async () => mode === 'success',
+      ensureLoggedIn: async () => undefined,
+      close: async () => {
+        state.closed += 1
+      },
+    } as unknown as ConsoleSession
+    const deps: CliDependencies = {
+      ...fixture.deps,
+      openConsoleSession: async () => session,
+    }
+    const api = createRestApi({
+      createDeps: (_signal, overrides) => {
+        expect(overrides?.backgroundLaunch).toBe(false)
+        return deps
+      },
+      pageCoordinator: createPageCoordinator(),
+      loginIdGenerator: () => id,
+    })
+    return { api, state }
+  }
+
+  it('login 后台执行并可查询状态：成功路径释放租约与关闭会话', async () => {
+    const fixture = await createFixture()
+    const { api, state } = makeLoginApi(fixture, 'success', 'login-ok')
+    const started = await api.startLogin({ timeoutSeconds: 30 })
+    expect(started.loginId).toBe('login-ok')
+    expect(['pending', 'running', 'succeeded']).toContain(started.state)
+
+    const deadline = Date.now() + 2000
+    let job = await api.getLogin('login-ok')
+    while (job.state === 'pending' || job.state === 'running') {
+      if (Date.now() > deadline) throw new Error('login success timeout')
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      job = await api.getLogin('login-ok')
+    }
+    expect(job.state).toBe('succeeded')
+    expect(job.url).toContain('/console/instance/list')
+    expect(job.error).toBeNull()
+    expect(state.closed).toBe(1)
+    expect((await api.listLogins()).logins.map((item) => item.loginId)).toContain('login-ok')
+    expect(await api.getLogin('missing').catch((error: unknown) => error)).toMatchObject({
+      status: 404,
+      code: 'LOGIN_NOT_FOUND',
+    })
+  })
+
+  it('login 超时落 timed_out + LOGIN_REQUIRED，且拒绝并发占用', async () => {
+    const fixture = await createFixture()
+    const { api, state } = makeLoginApi(fixture, 'timeout', 'login-timeout')
+    await api.startLogin({ timeoutSeconds: 2 })
+    const deadline = Date.now() + 2000
+    let job = await api.getLogin('login-timeout')
+    while (job.state === 'pending' || job.state === 'running') {
+      if (Date.now() > deadline) throw new Error('login timeout wait')
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      job = await api.getLogin('login-timeout')
+    }
+    expect(job.state).toBe('timed_out')
+    expect(job.error?.code).toBe('LOGIN_REQUIRED')
+    expect(state.closed).toBe(1)
+
+    const coordinator = createPageCoordinator()
+    const held = coordinator.acquire('other', 1000)
+    const busyApi = createRestApi({
+      createDeps: () => fixture.deps,
+      pageCoordinator: coordinator,
+    })
+    await expect(busyApi.startLogin({})).rejects.toMatchObject({ code: 'CONSOLE_PAGE_BUSY' })
+    held.release()
+  })
+
+  function createTunnelHarness(fixture: Awaited<ReturnType<typeof createFixture>>) {
+    const opens: Array<{
+      instanceId: string
+      localPort: number
+      remotePort: number
+      listenHost: string
+      remoteHost: string
+      logDir: string
+      signal: AbortSignal
+    }> = []
+    const state = {
+      closeCalls: 0,
+      wait: deferred<void>(),
+      rejectWait: null as ((error: unknown) => void) | null,
+      failWith: null as Error | null,
+    }
+    const deps: CliDependencies = {
+      ...fixture.deps,
+      openForward: async (request) => {
+        opens.push(request)
+        if (state.failWith !== null) {
+          throw state.failWith
+        }
+        const forwarding: ForwardedPort = {
+          localPort: request.localPort,
+          wait: async () => {
+            if (state.failWith !== null) throw state.failWith
+            await state.wait.promise
+          },
+          close: async () => {
+            state.closeCalls += 1
+            state.wait.resolve()
+          },
+        }
+        return forwarding
+      },
+      commandEvidenceDir: async (command, instanceId) => `/state/${command}/${instanceId}`,
+    }
+    return { deps, opens, state }
+  }
+
+  it('tunnel 启停/列表/超时清理：只绑回环并复用 openForward，服务关闭清理', async () => {
+    const fixture = await createFixture()
+    const harness = createTunnelHarness(fixture)
+    const coordinator = createPageCoordinator()
+    const api = createRestApi({
+      createDeps: () => harness.deps,
+      pageCoordinator: coordinator,
+      tunnelIdGenerator: () => 'tunnel-1',
+      tunnelTimeoutMs: 40,
+    })
+
+    const started = await api.startTunnel({ instanceId: INSTANCE_ID, localPort: 16006, remotePort: 6006 })
+    expect(started).toMatchObject({
+      tunnelId: 'tunnel-1',
+      state: 'open',
+      listenHost: '127.0.0.1',
+      remoteHost: '127.0.0.1',
+    })
+    expect(harness.opens[0]).toMatchObject({
+      instanceId: INSTANCE_ID,
+      localPort: 16006,
+      remotePort: 6006,
+      listenHost: '127.0.0.1',
+      remoteHost: '127.0.0.1',
+    })
+    expect(coordinator.current()).toBeNull()
+    expect((await api.listTunnels({ state: 'open' })).tunnels).toHaveLength(1)
+    expect((await api.getTunnel('tunnel-1')).state).toBe('open')
+
+    const stopped = await api.stopTunnel('tunnel-1')
+    expect(stopped).toMatchObject({ state: 'closed', closeReason: 'requested' })
+    expect(harness.opens[0]?.signal.aborted).toBe(true)
+    expect(harness.state.closeCalls).toBe(1)
+    expect((await api.stopTunnel('tunnel-1')).state).toBe('closed')
+    expect(harness.state.closeCalls).toBe(1)
+    await expect(api.getTunnel('missing')).rejects.toMatchObject({
+      status: 404,
+      code: 'TUNNEL_NOT_FOUND',
+    })
+
+    // 超时清理
+    const timeoutHarness = createTunnelHarness(fixture)
+    const timeoutApi = createRestApi({
+      createDeps: () => timeoutHarness.deps,
+      pageCoordinator: createPageCoordinator(),
+      tunnelIdGenerator: () => 'tunnel-timeout',
+      tunnelTimeoutMs: 30,
+    })
+    await timeoutApi.startTunnel({ instanceId: INSTANCE_ID, localPort: 16007, remotePort: 6007 })
+    await new Promise((resolve) => setTimeout(resolve, 70))
+    const timedOut = await timeoutApi.getTunnel('tunnel-timeout')
+    expect(timedOut).toMatchObject({ state: 'closed', closeReason: 'timeout' })
+    await timeoutApi.close()
+
+    // 服务关闭清理 open 隧道
+    const closeHarness = createTunnelHarness(fixture)
+    const closeApi = createRestApi({
+      createDeps: () => closeHarness.deps,
+      pageCoordinator: createPageCoordinator(),
+      tunnelIdGenerator: () => 'tunnel-close',
+    })
+    await closeApi.startTunnel({ instanceId: INSTANCE_ID, localPort: 16008, remotePort: 6008 })
+    await closeApi.close()
+    expect(await closeApi.getTunnel('tunnel-close')).toMatchObject({
+      state: 'closed',
+      closeReason: 'service_shutdown',
+    })
+    expect(closeHarness.state.closeCalls).toBe(1)
+  })
+
+  it('tunnel 异常断开标记 failed 并保留错误语义；端口/非法输入校验', async () => {
+    const fixture = await createFixture()
+    const harness = createTunnelHarness(fixture)
+    const api = createRestApi({
+      createDeps: () => harness.deps,
+      pageCoordinator: createPageCoordinator(),
+      tunnelIdGenerator: () => 'tunnel-fail',
+    })
+    await api.startTunnel({ instanceId: INSTANCE_ID, localPort: 16009, remotePort: 6009 })
+    harness.state.wait.reject(new SshError('SSH_CONNECT_FAILED', '转发通道断开'))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const failed = await api.getTunnel('tunnel-fail')
+    expect(failed).toMatchObject({
+      state: 'failed',
+      closeReason: 'forward_failed',
+      error: { code: 'SSH_CONNECT_FAILED', message: '转发通道断开' },
+    })
+    await api.close()
+
+    const failHarness = createTunnelHarness(fixture)
+    failHarness.state.failWith = new SshError('SSH_CONNECT_FAILED', '转发建连失败')
+    const failApi = createRestApi({
+      createDeps: () => failHarness.deps,
+      pageCoordinator: createPageCoordinator(),
+    })
+    await expect(
+      failApi.startTunnel({ instanceId: INSTANCE_ID, localPort: 16010, remotePort: 6010 }),
+    ).rejects.toMatchObject({ code: 'SSH_CONNECT_FAILED' })
+
+    await expect(
+      failApi.startTunnel({ instanceId: INSTANCE_ID, localPort: 0, remotePort: 6006 }),
+    ).rejects.toBeInstanceOf(ConfigError)
+    await expect(
+      failApi.startTunnel({ instanceId: '', localPort: 16006, remotePort: 6006 }),
+    ).rejects.toBeInstanceOf(ConfigError)
+  })
+
+  it('guards 只读状态：默认关闭/项目配置校验/缺失阈值报告', async () => {
+    const fixture = await createFixture()
+    const api = createRestApi({
+      createDeps: () => fixture.deps,
+      pageCoordinator: createPageCoordinator(),
+      planGuardEnabled: false,
+    })
+    const status = await api.getGuards()
+    expect(status.planGuard).toMatchObject({
+      enabled: false,
+      defaultEnabled: false,
+      balanceWarnBelowYuan: 10,
+      configValid: true,
+      mutationEndpoints: false,
+    })
+    expect(status.idleGuard).toMatchObject({
+      enabled: true,
+      defaultEnabled: true,
+      configValid: true,
+      mutationEndpoints: false,
+    })
+    expect(status.idleGuard.projects.length).toBeGreaterThan(0)
+
+    const missingApi = createRestApi({
+      createDeps: () => ({
+        ...fixture.deps,
+        readBalanceWarnBelowYuan: () => {
+          throw new ConfigError('缺少余额告警阈值')
+        },
+      }),
+      pageCoordinator: createPageCoordinator(),
+      planGuardEnabled: true,
+    })
+    const missing = await missingApi.getGuards()
+    expect(missing.planGuard).toMatchObject({
+      enabled: true,
+      balanceWarnBelowYuan: null,
+      configValid: false,
+    })
+    expect(missing.planGuard.configError).toContain('缺少余额告警阈值')
   })
 })

@@ -58,6 +58,65 @@ const sampleRunView = {
   links: { self: '/v1/runs/run-1', cancel: '/v1/runs/run-1/cancel' },
 }
 
+const sampleCredentials = {
+  instanceId: 'inst-1',
+  host: 'region-1.autodl.com',
+  port: 2222,
+  user: 'root',
+  password: 'sentinel-password-route-7f3a',
+}
+
+const sampleLoginJob = {
+  loginId: 'login-1',
+  state: 'pending' as const,
+  startedAt: '2026-12-16T05:00:00+08:00',
+  finishedAt: null,
+  timeoutSeconds: 300,
+  url: null,
+  elapsedMs: null,
+  error: null,
+  links: { self: '/v1/login/login-1' },
+}
+
+const sampleTunnel = {
+  tunnelId: 'tunnel-1',
+  instanceId: 'inst-1',
+  localPort: 16006,
+  remotePort: 6006,
+  listenHost: '127.0.0.1',
+  remoteHost: '127.0.0.1',
+  state: 'open' as const,
+  openedAt: '2026-12-16T05:00:00+08:00',
+  closedAt: null,
+  closeReason: null,
+  error: null,
+  links: { self: '/v1/tunnels/tunnel-1', stop: '/v1/tunnels/tunnel-1/stop' },
+}
+
+const sampleGuards = {
+  planGuard: {
+    name: 'plan-guard' as const,
+    enabled: false,
+    defaultEnabled: false as const,
+    intervalMinutes: 5,
+    balanceWarnBelowYuan: 10,
+    configValid: true,
+    configError: null,
+    mutationEndpoints: false as const,
+  },
+  idleGuard: {
+    name: 'idle-guard' as const,
+    enabled: true,
+    defaultEnabled: true as const,
+    intervalMinutes: 5,
+    backoffMinutes: 60,
+    projects: [{ projectId: 'proj', apps: ['app'], idleMinutes: 15 }],
+    configValid: true,
+    configError: null,
+    mutationEndpoints: false as const,
+  },
+}
+
 interface FakeApi {
   listProfiles: ReturnType<typeof vi.fn>
   listPlans: ReturnType<typeof vi.fn>
@@ -75,6 +134,15 @@ interface FakeApi {
   getAddresses: ReturnType<typeof vi.fn>
   execInstance: ReturnType<typeof vi.fn>
   teardownPlan: ReturnType<typeof vi.fn>
+  readCredentials: ReturnType<typeof vi.fn>
+  startLogin: ReturnType<typeof vi.fn>
+  getLogin: ReturnType<typeof vi.fn>
+  listLogins: ReturnType<typeof vi.fn>
+  startTunnel: ReturnType<typeof vi.fn>
+  listTunnels: ReturnType<typeof vi.fn>
+  getTunnel: ReturnType<typeof vi.fn>
+  stopTunnel: ReturnType<typeof vi.fn>
+  getGuards: ReturnType<typeof vi.fn>
   close: ReturnType<typeof vi.fn>
 }
 
@@ -147,6 +215,20 @@ function makeApi(): FakeApi {
       budgetCapYuan: 10,
       budgetExhausted: false,
     })),
+    readCredentials: vi.fn(async () => sampleCredentials),
+    startLogin: vi.fn(async () => sampleLoginJob),
+    getLogin: vi.fn(async () => sampleLoginJob),
+    listLogins: vi.fn(async () => ({ logins: [sampleLoginJob] })),
+    startTunnel: vi.fn(async () => sampleTunnel),
+    listTunnels: vi.fn(async () => ({ tunnels: [sampleTunnel] })),
+    getTunnel: vi.fn(async () => sampleTunnel),
+    stopTunnel: vi.fn(async () => ({
+      ...sampleTunnel,
+      state: 'closed',
+      closedAt: '2026-12-16T05:01:00+08:00',
+      closeReason: 'requested',
+    })),
+    getGuards: vi.fn(async () => sampleGuards),
     close: vi.fn(async () => undefined),
   }
 }
@@ -487,5 +569,140 @@ describe('REST：校验失败与统一错误体', () => {
       headers: { Origin: 'https://evil.example' },
     })
     expect(read.status).toBe(200)
+  })
+})
+
+describe('阶段 3 REST：creds / login / tunnel / guards', () => {
+  it('credentials 仅 POST+confirm+JSON 显式读取，响应禁止缓存', async () => {
+    const api = makeApi()
+    const { handle } = await start(api)
+
+    const ok = await jsonRequest(`${handle.url}/v1/instances/inst-1/credentials`, {
+      method: 'POST',
+      body: { confirm: true },
+    })
+    expect(ok.status).toBe(200)
+    expect(ok.headers.get('cache-control')).toContain('no-store')
+    expect(ok.headers.get('pragma')).toBe('no-cache')
+    expect(ok.headers.get('expires')).toBe('0')
+    expect(ok.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(await ok.json()).toEqual(sampleCredentials)
+    expect(api.readCredentials).toHaveBeenCalledWith('inst-1')
+
+    for (const body of [{}, { confirm: false }, { confirm: true, extra: 1 }]) {
+      const response = await jsonRequest(`${handle.url}/v1/instances/inst-1/credentials`, {
+        method: 'POST',
+        body,
+      })
+      expect(response.status).toBe(400)
+    }
+    const query = await jsonRequest(`${handle.url}/v1/instances/inst-1/credentials?leak=1`, {
+      method: 'POST',
+      body: { confirm: true },
+    })
+    expect(query.status).toBe(400)
+    const wrongContent = await fetch(`${handle.url}/v1/instances/inst-1/credentials`, {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain' },
+      body: JSON.stringify({ confirm: true }),
+    })
+    expect(wrongContent.status).toBe(415)
+    const evilOrigin = await jsonRequest(`${handle.url}/v1/instances/inst-1/credentials`, {
+      method: 'POST',
+      body: { confirm: true },
+      headers: { Origin: 'https://evil.example' },
+    })
+    expect(evilOrigin.status).toBe(403)
+    expect(api.readCredentials).toHaveBeenCalledTimes(1)
+  })
+
+  it('login / tunnels / guards 路由与校验', async () => {
+    const api = makeApi()
+    const { handle } = await start(api)
+
+    const login = await jsonRequest(`${handle.url}/v1/login`, { method: 'POST' })
+    expect(login.status).toBe(202)
+    expect(login.headers.get('location')).toBe('/v1/login/login-1')
+    expect(api.startLogin).toHaveBeenCalledWith({})
+
+    const loginWithTimeout = await jsonRequest(`${handle.url}/v1/login`, {
+      method: 'POST',
+      body: { timeoutSeconds: 60 },
+    })
+    expect(loginWithTimeout.status).toBe(202)
+    expect(api.startLogin).toHaveBeenLastCalledWith({ timeoutSeconds: 60 })
+
+    for (const body of [{ timeoutSeconds: 0 }, { timeoutSeconds: 3601 }, { password: 'x' }]) {
+      const response = await jsonRequest(`${handle.url}/v1/login`, { method: 'POST', body })
+      expect(response.status).toBe(400)
+    }
+    const listLogins = await jsonRequest(`${handle.url}/v1/login`)
+    expect(listLogins.status).toBe(200)
+    expect(await listLogins.json()).toMatchObject({ logins: [{ loginId: 'login-1' }] })
+    const getLogin = await jsonRequest(`${handle.url}/v1/login/login-1`)
+    expect(getLogin.status).toBe(200)
+    expect(api.getLogin).toHaveBeenCalledWith('login-1')
+
+    const tunnel = await jsonRequest(`${handle.url}/v1/tunnels`, {
+      method: 'POST',
+      body: { instanceId: 'inst-1', localPort: 16006, remotePort: 6006 },
+    })
+    expect(tunnel.status).toBe(201)
+    expect(tunnel.headers.get('location')).toBe('/v1/tunnels/tunnel-1')
+    expect(api.startTunnel).toHaveBeenCalledWith({
+      instanceId: 'inst-1',
+      localPort: 16006,
+      remotePort: 6006,
+    })
+    for (const body of [
+      { instanceId: 'inst-1', localPort: 0, remotePort: 6006 },
+      { instanceId: 'inst-1', localPort: 16006, remotePort: 70000 },
+      {
+        instanceId: 'inst-1',
+        localPort: 16006,
+        remotePort: 6006,
+        remoteHost: 'evil.example',
+      },
+    ]) {
+      const response = await jsonRequest(`${handle.url}/v1/tunnels`, { method: 'POST', body })
+      expect(response.status).toBe(400)
+    }
+    const listTunnels = await jsonRequest(`${handle.url}/v1/tunnels?state=open`)
+    expect(listTunnels.status).toBe(200)
+    expect(api.listTunnels).toHaveBeenCalledWith({ state: 'open' })
+    expect((await jsonRequest(`${handle.url}/v1/tunnels/tunnel-1`)).status).toBe(200)
+    const stop = await jsonRequest(`${handle.url}/v1/tunnels/tunnel-1/stop`, { method: 'POST' })
+    expect(stop.status).toBe(200)
+    expect(api.stopTunnel).toHaveBeenCalledWith('tunnel-1')
+
+    const guards = await jsonRequest(`${handle.url}/v1/guards`)
+    expect(guards.status).toBe(200)
+    expect(await guards.json()).toMatchObject({
+      planGuard: { enabled: false, mutationEndpoints: false },
+      idleGuard: { enabled: true, mutationEndpoints: false },
+    })
+  })
+
+  it('阶段3错误映射：未知资源与凭证/隧道错误保留 code', async () => {
+    const api = makeApi()
+    const { handle } = await start(api)
+
+    api.readCredentials.mockRejectedValueOnce(new ProbeFailedError('读取失败', {}))
+    let response = await jsonRequest(`${handle.url}/v1/instances/inst-1/credentials`, {
+      method: 'POST',
+      body: { confirm: true },
+    })
+    expect(response.status).toBe(502)
+    expect(await response.json()).toMatchObject({ error: { code: 'PROBE_FAILED' } })
+
+    api.getLogin.mockRejectedValueOnce(new HttpError(404, 'LOGIN_NOT_FOUND', '不存在'))
+    response = await fetch(`${handle.url}/v1/login/nope`)
+    expect(response.status).toBe(404)
+    expect(await response.json()).toMatchObject({ error: { code: 'LOGIN_NOT_FOUND' } })
+
+    api.getTunnel.mockRejectedValueOnce(new HttpError(404, 'TUNNEL_NOT_FOUND', '不存在'))
+    response = await fetch(`${handle.url}/v1/tunnels/nope`)
+    expect(response.status).toBe(404)
+    expect(await response.json()).toMatchObject({ error: { code: 'TUNNEL_NOT_FOUND' } })
   })
 })
