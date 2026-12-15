@@ -29,11 +29,16 @@ export interface ServiceDepsFactoryOptions {
  * - 同一个服务页面与 keepPage=true（页面归服务所有）；
  * - dedicated 绑定与后台启动（不抢前台）。
  */
+export interface ServiceDepsOverrides {
+  /** login 需要可见窗口（false）；普通命令保持后台启动（true）。 */
+  readonly backgroundLaunch?: boolean
+}
+
 export function createServiceDepsFactory(
   options: ServiceDepsFactoryOptions,
-): (abortSignal?: AbortSignal) => CliDependencies {
+): (abortSignal?: AbortSignal, overrides?: ServiceDepsOverrides) => CliDependencies {
   const create = options.createDependencies ?? createRealCliDependencies
-  return (abortSignal?: AbortSignal): CliDependencies => {
+  return (abortSignal?: AbortSignal, overrides?: ServiceDepsOverrides): CliDependencies => {
     const depsOptions: RealCliDependenciesOptions = {
       accessGate: options.accessGate,
       commandOrigin: 'service',
@@ -46,7 +51,7 @@ export function createServiceDepsFactory(
       pageBinding: 'dedicated',
       keepPage: true,
       consolePage: options.consolePage,
-      backgroundLaunch: true,
+      backgroundLaunch: overrides?.backgroundLaunch ?? true,
       ...(abortSignal === undefined ? {} : { abortSignal }),
     }
     return create(depsOptions)

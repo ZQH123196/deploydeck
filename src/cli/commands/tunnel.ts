@@ -1,5 +1,10 @@
-import { ConfigError } from '../../errors.js'
 import type { ForwardedPort } from '../../ssh/ssh-channel.js'
+import {
+  parseTunnelPorts,
+  TUNNEL_EVIDENCE_DIRECTORY,
+  TUNNEL_LISTEN_HOST,
+  TUNNEL_REMOTE_HOST,
+} from '../../app/tunnels.js'
 import { writeJson, writeLine } from '../output.js'
 import type { CommandContext } from './shared.js'
 
@@ -23,79 +28,26 @@ import type { CommandContext } from './shared.js'
  * 不承担长期服务。转发异常断开即报错，不静默保持一个断掉的监听。
  */
 
-/**
- * 转发证据目录名。它落在状态目录下。
- *
- * 控制台证据（取凭据时的两张截图）由 `openForward` 的装配写在这里，
- * 本命令不直接写这个目录。
- */
-export const TUNNEL_EVIDENCE_DIRECTORY = 'tunnel'
-
-/** 只监听回环地址。转发不得暴露到局域网，这是判据，不是可配置默认值。 */
-export const TUNNEL_LISTEN_HOST = '127.0.0.1'
-
-/**
- * 转发目标恒为实例自己的回环地址。
- *
- * 判据：本地端口转发按定义把「远端实例的回环」接到本机。放开远端主机等于把它变成
- * 一台通用的跳板机，那属于另一种命令，不在本命令范围内。
- */
-export const TUNNEL_REMOTE_HOST = '127.0.0.1'
+export {
+  parsePort,
+  parseTunnelPorts,
+  TUNNEL_EVIDENCE_DIRECTORY,
+  TUNNEL_LISTEN_HOST,
+  TUNNEL_REMOTE_HOST,
+  type TunnelPorts,
+} from '../../app/tunnels.js'
 
 export interface TunnelCommandOptions {
-  /** 目标实例 ID。 */
   readonly instanceId: string
-  /** 转发说明，形如 `<本地端口>:<远端端口>`。 */
   readonly portsSpec: string
 }
 
-/** 解析后的端口对。 */
-export interface TunnelPorts {
-  readonly localPort: number
-  readonly remotePort: number
-}
-
-/** `tunnel` 的启动输出。前台命令没有最终结果，所以启动时输出一次。 */
 export interface TunnelCommandResult {
   readonly instanceId: string
   readonly localPort: number
   readonly remotePort: number
   readonly listenHost: string
   readonly remoteHost: string
-}
-
-/**
- * 解析一个端口号。
- *
- * 判据：纯十进制数字、1–65535。`+22`、` 22`、`0x16`、`0022` 以外的写法都不是合法输入：
- * 端口号是用户意图，纠正它就是替用户猜另一种意图。
- */
-export function parsePort(raw: string, optionName: string): number {
-  if (!/^\d+$/.test(raw)) {
-    throw new ConfigError(`${optionName} 必须是十进制整数端口号，当前值：${JSON.stringify(raw)}。`)
-  }
-  const port = Number(raw)
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new ConfigError(`${optionName} 必须在 1–65535 之间，当前值：${JSON.stringify(raw)}。`)
-  }
-  return port
-}
-
-/**
- * 解析 `<本地端口>:<远端端口>`。
- *
- * 判据：只接受恰好一个冒号。三段输入（`a:b:c`）与空段都不是本命令的参数形式，
- * 含糊的输入立即报错，不取其中一部分。
- */
-export function parseTunnelPorts(spec: string): TunnelPorts {
-  const parts = spec.split(':')
-  if (parts.length !== 2) {
-    throw new ConfigError(`端口转发参数必须是 <本地端口>:<远端端口>，当前值：${JSON.stringify(spec)}。`)
-  }
-  return {
-    localPort: parsePort(parts[0] ?? '', '本地端口'),
-    remotePort: parsePort(parts[1] ?? '', '远端端口'),
-  }
 }
 
 /**

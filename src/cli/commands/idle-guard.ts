@@ -16,7 +16,16 @@ import {
 import type { Provider } from '../../providers/provider.js'
 import type { StateStore } from '../../state/ports.js'
 import { beijingIso, parseIso } from '../../util/time.js'
+import {
+  DEFAULT_IDLE_GUARD_INTERVAL_MINUTES,
+  IDLE_GUARD_BACKOFF_MINUTES,
+} from '../../app/guards.js'
 import { createCommandStores, emitProgress, emitResult, type CommandContext } from './shared.js'
+
+export {
+  DEFAULT_IDLE_GUARD_INTERVAL_MINUTES,
+  IDLE_GUARD_BACKOFF_MINUTES,
+} from '../../app/guards.js'
 
 /**
  * `idle-guard`：有卡机闲置停机。
@@ -36,11 +45,6 @@ import { createCommandStores, emitProgress, emitResult, type CommandContext } fr
 
 export const IDLE_GUARD_EVIDENCE_DIRECTORY = 'idle-guard'
 
-/** 默认巡检间隔，分钟。与 `plan-guard` 同节奏。 */
-export const DEFAULT_IDLE_GUARD_INTERVAL_MINUTES = 5
-
-/** 没有任务也没有运行中实例时，下一次控制台访问的间隔，分钟。 */
-export const IDLE_GUARD_BACKOFF_MINUTES = 60
 
 /** 空闲退避的落点。它只记一个时刻，不进 run 目录。 */
 export const IDLE_GUARD_NEXT_ACCESS_PATH = 'idle-guard/next-access.json'

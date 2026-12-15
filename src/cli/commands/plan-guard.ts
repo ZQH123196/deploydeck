@@ -1,10 +1,10 @@
 import { ConfigError } from '../../errors.js'
 import { runPlanGuardLoop, type PlanGuardDependencies, type PlanGuardRoundReport } from '../../guard/plan-guard.js'
+import { DEFAULT_PLAN_GUARD_INTERVAL_MINUTES } from '../../app/guards.js'
 import { formatYuan, writeJson, writeLine } from '../output.js'
 import { createCommandStores, emitProgress, type CommandContext } from './shared.js'
 
-/** 默认巡检间隔，分钟。spec 第 9.3 节要求「每 5 分钟检查过期计划」。 */
-export const DEFAULT_PLAN_GUARD_INTERVAL_MINUTES = 5
+export { DEFAULT_PLAN_GUARD_INTERVAL_MINUTES } from '../../app/guards.js'
 
 export interface PlanGuardCommandOptions {
   /** 巡检间隔，分钟。来自 `--interval-minutes`，默认 5。 */
