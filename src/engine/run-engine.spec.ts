@@ -1328,8 +1328,8 @@ describe('run：失败报错的现场信息', () => {
     expect(error.message).not.toContain('项目目录')
     expect(error.message).toContain('SSH 登录列')
     expect(error.message).toContain(run.logDir)
-    expect(error.message).toContain('deploydeck plan-guard')
-    expect(error.message).toContain('deploydeck teardown')
+    expect(error.message).toContain('plan-guard')
+    expect(error.message).toContain('/v1/plans/')
   })
 
   it('destroy-container 也不再销毁：stray 报错给出本机 run 目录', async () => {

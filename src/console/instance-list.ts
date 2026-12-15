@@ -807,7 +807,7 @@ export const GPU_AVAILABLE_TIP_TEXT = 'GPU充足'
  * 判据：
  * 1. 先读标记文字，不读状态词。无卡开机中的状态词也是 `开机中`，与有卡完全相同。
  * 2. 运行中没有 `无卡模式` 标记时有卡。控制台只在无卡运行实例上打这个标记；
- *    不这样判，`switch --gpu` 开机后永远读不到形态，会把成功的切换判成不一致。
+ *    不这样判，切换形态开机后永远读不到形态，会把成功的切换判成不一致。
  * 3. 其余情况返回 `null`：已关机且没有 `GPU充足` 时，看不出那台主机的卡被谁占着，不猜。
  */
 export function detectNoGpuMode(gpuTipsText: string, status: InstanceStatus): boolean | null {

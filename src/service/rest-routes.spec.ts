@@ -8,7 +8,7 @@ import {
 } from '../errors.js'
 import { HttpError } from './http-errors.js'
 import type { RestApi } from './rest-api.js'
-import { startHttpService, type ExecExecutor, type ServiceHandle } from './server.js'
+import { startHttpService, type ServiceHandle } from './server.js'
 
 const handles: ServiceHandle[] = []
 
@@ -102,7 +102,7 @@ const sampleGuards = {
     balanceWarnBelowYuan: 10,
     configValid: true,
     configError: null,
-    mutationEndpoints: false as const,
+    mutationEndpoints: true as const,
   },
   idleGuard: {
     name: 'idle-guard' as const,
@@ -113,7 +113,7 @@ const sampleGuards = {
     projects: [{ projectId: 'proj', apps: ['app'], idleMinutes: 15 }],
     configValid: true,
     configError: null,
-    mutationEndpoints: false as const,
+    mutationEndpoints: true as const,
   },
 }
 
@@ -143,6 +143,8 @@ interface FakeApi {
   getTunnel: ReturnType<typeof vi.fn>
   stopTunnel: ReturnType<typeof vi.fn>
   getGuards: ReturnType<typeof vi.fn>
+  runPlanGuard: ReturnType<typeof vi.fn>
+  runIdleGuard: ReturnType<typeof vi.fn>
   close: ReturnType<typeof vi.fn>
 }
 
@@ -229,19 +231,39 @@ function makeApi(): FakeApi {
       closeReason: 'requested',
     })),
     getGuards: vi.fn(async () => sampleGuards),
+    runPlanGuard: vi.fn(async () => ({
+      report: {
+        startedAt: '2026-12-16T05:00:00+08:00',
+        activePlanCount: 0,
+        expiredPlanIds: [],
+        overBudgetPlanIds: [],
+        closedPlanIds: [],
+        stoppedPendingSettlementPlanIds: [],
+        escalatedPlanIds: [],
+        balanceYuan: 100,
+        balanceWarning: false,
+        degraded: false,
+      },
+    })),
+    runIdleGuard: vi.fn(async () => ({
+      report: {
+        startedAt: '2026-12-16T05:00:00+08:00',
+        instances: [],
+        poweredOffInstanceIds: [],
+      },
+      hadRunningInstance: false,
+    })),
     close: vi.fn(async () => undefined),
   }
 }
 
 async function start(
   api: FakeApi,
-  execute: ExecExecutor = async () => 0,
 ): Promise<{ readonly handle: ServiceHandle; readonly origin: string }> {
   const handle = await startHttpService({
     host: '127.0.0.1',
     port: 0,
     meta: { version: 'test', startedAt: '2026-12-16T05:00:00+08:00' },
-    execute,
     api: api as unknown as RestApi,
   })
   handles.push(handle)
@@ -489,7 +511,7 @@ describe('REST：校验失败与统一错误体', () => {
     expect(response.status).toBe(409)
     expect(await response.json()).toMatchObject({ error: { code: 'PLAN_INVALID' } })
 
-    api.getPlan.mockRejectedValueOnce(new PlanInvalidError('计划不存在：plan-x。请先执行 plan create。'))
+    api.getPlan.mockRejectedValueOnce(new PlanInvalidError('计划不存在：plan-x。请先通过 POST /v1/plans 创建计划。'))
     response = await fetch(`${handle.url}/v1/plans/plan-x`)
     expect(response.status).toBe(404)
     expect(await response.json()).toMatchObject({
@@ -534,11 +556,7 @@ describe('REST：校验失败与统一错误体', () => {
 
   it('跨源写请求被 Origin 白名单拒绝，同源与无 Origin 的本机调用放行', async () => {
     const api = makeApi()
-    let executed = 0
-    const { handle, origin } = await start(api, async () => {
-      executed += 1
-      return 0
-    })
+    const { handle, origin } = await start(api)
 
     const evil = await jsonRequest(`${handle.url}/v1/plans`, {
       method: 'POST',
@@ -555,15 +573,6 @@ describe('REST：校验失败与统一错误体', () => {
       headers: { Origin: origin },
     })
     expect(sameOrigin.status).toBe(201)
-
-    // 旧 /v1/exec 也受跨源写保护。
-    const evilExec = await fetch(`${handle.url}/v1/exec`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', Origin: 'https://evil.example' },
-      body: JSON.stringify({ argv: ['status'], cwd: '/tmp' }),
-    })
-    expect(evilExec.status).toBe(403)
-    expect(executed).toBe(0)
 
     const read = await fetch(`${handle.url}/v1/plans`, {
       headers: { Origin: 'https://evil.example' },
@@ -678,9 +687,27 @@ describe('阶段 3 REST：creds / login / tunnel / guards', () => {
     const guards = await jsonRequest(`${handle.url}/v1/guards`)
     expect(guards.status).toBe(200)
     expect(await guards.json()).toMatchObject({
-      planGuard: { enabled: false, mutationEndpoints: false },
-      idleGuard: { enabled: true, mutationEndpoints: false },
+      planGuard: { enabled: false, mutationEndpoints: true },
+      idleGuard: { enabled: true, mutationEndpoints: true },
     })
+
+    const planRun = await jsonRequest(`${handle.url}/v1/guards/plan-guard/run`, {
+      method: 'POST',
+    })
+    expect(planRun.status).toBe(200)
+    expect(await planRun.json()).toMatchObject({ report: { activePlanCount: 0 } })
+    expect(api.runPlanGuard).toHaveBeenCalledTimes(1)
+    const idleRun = await jsonRequest(`${handle.url}/v1/guards/idle-guard/run`, {
+      method: 'POST',
+    })
+    expect(idleRun.status).toBe(200)
+    expect(await idleRun.json()).toMatchObject({ hadRunningInstance: false })
+    expect(api.runIdleGuard).toHaveBeenCalledTimes(1)
+    const badRunBody = await jsonRequest(`${handle.url}/v1/guards/plan-guard/run`, {
+      method: 'POST',
+      body: { force: true },
+    })
+    expect(badRunBody.status).toBe(400)
   })
 
   it('阶段3错误映射：未知资源与凭证/隧道错误保留 code', async () => {

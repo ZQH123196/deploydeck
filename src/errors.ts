@@ -13,7 +13,6 @@ export type DeploydeckErrorCode =
   | 'CONFIG_INVALID'
   | 'NOT_IMPLEMENTED'
   | 'HUMAN_REQUIRED'
-  | 'CLI_ALREADY_RUNNING'
   | 'SERVICE_UNAVAILABLE'
   | 'LOGIN_REQUIRED'
   | 'PLATFORM_MAINTENANCE'
@@ -45,7 +44,6 @@ export type DeploydeckErrorCode =
   | 'INSTANCE_NOT_RUNNING'
   | 'PROBE_FAILED'
   | 'ADDRESSES_UNAVAILABLE'
-  | 'INTERACTIVE_TERMINAL_REQUIRED'
   | 'SHELL_FAILED'
   | 'POWER_ON_FAILED'
   | 'POWER_OFF_FAILED'
@@ -156,25 +154,6 @@ export class ServiceUnavailableError extends DeploydeckError {
     if (options?.cause !== undefined) {
       this.cause = options.cause
     }
-  }
-}
-
-/**
- * 已有另一个 deploydeck 在跑。
- *
- * 判据：deploydeck 是单实例工具。两个进程会争同一个 Chrome 页面、同一份状态目录，
- * 结果是互相换掉对方正在读的 DOM（实测 `CONSOLE_PARSE_FAILED` 与 `SSH_AUTH_FAILED`）。
- * 因此第二个进程一律拒绝启动，不排队、不降级、不并行。
- */
-export class CliAlreadyRunningError extends DeploydeckError {
-  constructor(holder: string) {
-    super(
-      'CLI_ALREADY_RUNNING',
-      `另一个 deploydeck 正在运行（${holder}）。本工具只能同时运行一个实例，本次拒绝启动。`
-      + '等它结束后重试；确认它已死掉时删除锁文件。',
-      EXIT_HUMAN_REQUIRED,
-    )
-    this.name = 'CliAlreadyRunningError'
   }
 }
 
@@ -538,24 +517,6 @@ export class InstanceNotRunningError extends DeploydeckError {
 }
 
 /**
- * 需要交互式终端，但当前进程没有终端。
- *
- * 判据：`shell` 与 `shell run` 要转发 stdin 与窗口尺寸，没有 tty 就转发不了。
- * 这不是可以自动降级的场景：静默退化成非交互会让需要确认的命令假装执行成功。
- */
-export class InteractiveTerminalRequiredError extends DeploydeckError {
-  constructor() {
-    super(
-      'INTERACTIVE_TERMINAL_REQUIRED',
-      '当前进程没有交互式终端（stdin 不是 tty），无法转发键盘输入与窗口尺寸。' +
-        '请在真正的终端里运行本命令。不带参数的 `shell run` 与本错误无关。',
-      EXIT_HUMAN_REQUIRED,
-    )
-    this.name = 'InteractiveTerminalRequiredError'
-  }
-}
-
-/**
  * SSH shell 会话失败：通道建立失败、会话中途断开、或命令超时。
  *
  * 它不是 `SSH_COMMAND_TIMEOUT`：那条属于非交互的 `exec`，判据是「命令被杀」。
@@ -579,16 +540,16 @@ export class ShellFailedError extends DeploydeckError {
  * deploydeck 只把这段原文透传进 `detail`。所以这里不解析文案：
  * 所有有卡开机失败都附同一句下一步，判据只看 `mode === 'gpu'`。
  *
- * 判据：按量计费实例关机后 GPU 已释放给其他主机，原地重试 `switch --gpu`
+ * 判据：按量计费实例关机后 GPU 已释放给其他主机，原地重试切换为有卡形态
  * 或等待都拿不到卡。可行路径只有销毁这台实例，再让 `run` 走克隆。
  *
- * 判据：提示里的命令必须可直接执行。`teardown` 要计划 id，`run` 要 `--plan`
- * 或 `--profile`；`teardown` 之后计划已关闭，只能带 `--create-plan` 新建计划。
+ * 判据：提示里的 REST 动作必须可直接执行。teardown 要计划 id，创建执行要给
+ * `planId` 或 `profileId`；teardown 之后计划已关闭，只能配 `createPlan: true` 新建计划。
  */
 const GPU_POWER_ON_FAILED_NEXT_STEP =
-  '下一步：先销毁这台实例（deploydeck teardown <planId>），' +
-  '再执行 deploydeck run --profile <profileId> --create-plan 新建计划并克隆。' +
-  'run 按部署配置的 cloneSourceInstanceName 克隆一台新的有卡实例。' +
+  '下一步：先销毁这台实例（POST /v1/plans/:planId/teardown），' +
+  '再用 profileId 且 createPlan: true 创建新的执行（POST /v1/runs）新建计划并克隆。' +
+  '执行按部署配置的 cloneSourceInstanceName 克隆一台新的有卡实例。' +
   '关机后 GPU 已释放给其他主机，原地重试或等待都拿不到卡。'
 
 /**
@@ -614,7 +575,7 @@ export class PowerOnFailedError extends DeploydeckError {
       'POWER_ON_FAILED',
       `实例 ${instanceId} 按${mode === 'no-gpu' ? '无卡' : '有卡'}模式开机失败` +
         `（原因：${reason}，最后状态：${lastStatusRaw}）：${detail}` +
-        '未做任何降级：目标形态是显式给出的，换形态请重新执行命令并指定。' +
+        '未做任何降级：目标形态是显式给出的，换形态请重新发起请求并指定目标形态。' +
         (mode === 'gpu' ? GPU_POWER_ON_FAILED_NEXT_STEP : ''),
       EXIT_BUSINESS_FAILURE,
     )
@@ -709,7 +670,7 @@ export class ConsolePageBusyError extends DeploydeckError {
     super(
       'CONSOLE_PAGE_BUSY',
       `控制台页面正被 ${occupant} 占用，已运行 ${runningFor}。` +
-        '等它结束再重试；确认它该停时执行 `deploydeck kill`。',
+        '等它结束再重试；确认它该停时调用 POST /v1/kill。',
       EXIT_HUMAN_REQUIRED,
     )
     this.name = 'ConsolePageBusyError'

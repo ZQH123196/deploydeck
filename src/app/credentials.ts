@@ -1,4 +1,4 @@
-import type { CliDependencies } from '../cli/dependencies.js'
+import type { AppDependencies } from '../app/dependencies.js'
 import { ConfigError } from '../errors.js'
 import type { SshCredentials } from '../ssh/ports.js'
 
@@ -11,7 +11,7 @@ export const CREDS_EVIDENCE_DIRECTORY = 'creds'
  * 日志只记 instanceId/host/port，绝不写 password/username；调用方负责不落盘、不进页面。
  */
 export async function readInstanceCredentials(
-  deps: CliDependencies,
+  deps: AppDependencies,
   options: { readonly instanceId: string },
 ): Promise<SshCredentials> {
   if (options.instanceId.trim().length === 0) {

@@ -1,4 +1,4 @@
-import type { CliDependencies } from '../cli/dependencies.js'
+import type { AppDependencies } from '../app/dependencies.js'
 import type { Plan } from '../domain/plan.js'
 import type { Profile } from '../domain/profile.js'
 import type { Project } from '../domain/project.js'
@@ -27,16 +27,16 @@ export interface RunExecutionResult {
   readonly createdPlanId?: string
 }
 
-/** 校验 planId/profileId/createPlan 的组合，与 CLI run-deploy 同一规则。 */
+/** 校验 planId/profileId/createPlan 的组合。 */
 export function assertRunSource(options: RunSourceOptions): void {
   const hasPlan = options.planId !== undefined
   const hasProfile = options.profileId !== undefined
   if (hasPlan === hasProfile) {
-    throw new ConfigError('必须且只能给出 --plan <planId> 或 --profile <profileId> 其中之一。')
+    throw new ConfigError('必须且只能给出 planId 或 profileId 其中之一。')
   }
   if (options.createPlan === true && !hasProfile) {
     throw new ConfigError(
-      '--create-plan 只能与 --profile 一起用：它表示「允许为这份部署配置新建计划」。',
+      'createPlan 只能与 profileId 一起用：它表示「允许为这份部署配置新建计划」。',
     )
   }
 }
@@ -60,7 +60,7 @@ function requirePlanProfile(profiles: readonly Profile[], plan: Plan): Profile {
  * `createPlan=true` 才新建计划（授权窗口必须显式）。
  */
 export async function resolveRunLaunch(
-  deps: CliDependencies,
+  deps: AppDependencies,
   options: RunSourceOptions,
 ): Promise<RunLaunch> {
   assertRunSource(options)
@@ -81,7 +81,7 @@ export async function resolveRunLaunch(
       throw new PlanInvalidError(
         `部署配置 ${profile.id} 有 ${String(activePlans.length)} 份生效计划：` +
           `${activePlans.map((candidate) => candidate.id).join('、')}。` +
-          '无法判定该用哪一份，请用 --plan 指定其中一份。未做任何动作。',
+          '无法判定该用哪一份，请指定 planId 为其中一份。未做任何动作。',
       )
     }
     const existing = activePlans[0]
@@ -91,8 +91,8 @@ export async function resolveRunLaunch(
       if (options.createPlan !== true) {
         throw new PlanInvalidError(
           `部署配置 ${profile.id} 没有生效计划，拒绝创建或开机实例（spec 第 9.1 节）。` +
-            `先执行 deploydeck plan create --profile ${profile.id}，` +
-            '或用 --create-plan 显式授权本次自动建计划。未做任何动作。',
+            `先通过 POST /v1/plans 为配置 ${profile.id} 创建计划，` +
+            '或用 createPlan: true 显式授权本次自动建计划。未做任何动作。',
         )
       }
       const created = await stores.planService.createPlan({
@@ -123,7 +123,7 @@ export async function resolveRunLaunch(
  * 中止发生在动作边界或等待中。
  */
 export async function executeRun(
-  deps: CliDependencies,
+  deps: AppDependencies,
   launch: RunLaunch,
   options: {
     readonly runId: string

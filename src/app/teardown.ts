@@ -1,4 +1,4 @@
-import type { CliDependencies } from '../cli/dependencies.js'
+import type { AppDependencies } from '../app/dependencies.js'
 import type { ConsoleInstanceSnapshot } from '../domain/instance.js'
 import type { Plan, PlanState } from '../domain/plan.js'
 import { RUNS_DIRECTORY } from '../engine/run-store.js'
@@ -20,7 +20,7 @@ import type { LedgerSnapshot } from '../state/ledger-store.js'
 import { beijingIso } from '../util/time.js'
 import { createAppStores, type AppStores } from './stores.js'
 
-/** `teardown` 的结果形状。 */
+/** teardown 的结果形状。 */
 export interface TeardownCommandResult {
   readonly planId: string
   readonly instanceId: string
@@ -40,7 +40,7 @@ export interface TeardownCommandResult {
  * 账本每封口一行同步投影回计划 spentYuan。
  */
 export async function teardownPlan(
-  deps: CliDependencies,
+  deps: AppDependencies,
   planId: string,
 ): Promise<TeardownCommandResult> {
   const stores = createAppStores(deps)
@@ -127,7 +127,7 @@ function teardownResult(
 }
 
 function recordTeardownClosed(
-  deps: CliDependencies,
+  deps: AppDependencies,
   planId: string,
   instanceId: string,
   runId: string,
@@ -162,7 +162,7 @@ async function readPlanForTeardown(stores: AppStores, planId: string): Promise<P
     plan = await stores.planStore.read(planId)
   } catch (error: unknown) {
     if (error instanceof StateFileMissingError) {
-      throw new PlanInvalidError(`计划不存在：${planId}。请先执行 plan create。`)
+      throw new PlanInvalidError(`计划不存在：${planId}。请先通过 POST /v1/plans 创建计划。`)
     }
     throw error
   }

@@ -171,7 +171,7 @@ describe('login 子命令', () => {
     ])
   })
 
-  it('不传 timeoutMs 时用唯一常量 300 秒，CLI 与动作模块不各写一份', async () => {
+  it('不传 timeoutMs 时用唯一常量 300 秒，API 与动作模块不各写一份', async () => {
     // Arrange
     const clock = createFakeClock()
     const channel = new FakeConsoleChannel([loggedOutProbe])

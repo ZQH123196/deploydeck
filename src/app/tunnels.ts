@@ -1,38 +1,10 @@
-import type { CliDependencies } from '../cli/dependencies.js'
+import type { AppDependencies } from '../app/dependencies.js'
 import { ConfigError } from '../errors.js'
 import type { ForwardedPort } from '../ssh/ssh-channel.js'
 
 export const TUNNEL_EVIDENCE_DIRECTORY = 'tunnel'
 export const TUNNEL_LISTEN_HOST = '127.0.0.1'
 export const TUNNEL_REMOTE_HOST = '127.0.0.1'
-
-export interface TunnelPorts {
-  readonly localPort: number
-  readonly remotePort: number
-}
-
-/** 解析一个端口号：纯十进制 1-65535，不纠正不猜。 */
-export function parsePort(raw: string, optionName: string): number {
-  if (!/^\d+$/.test(raw)) {
-    throw new ConfigError(`${optionName} 必须是十进制整数端口号，当前值：${JSON.stringify(raw)}。`)
-  }
-  const port = Number(raw)
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new ConfigError(`${optionName} 必须在 1–65535 之间，当前值：${JSON.stringify(raw)}。`)
-  }
-  return port
-}
-
-export function parseTunnelPorts(spec: string): TunnelPorts {
-  const parts = spec.split(':')
-  if (parts.length !== 2) {
-    throw new ConfigError(`端口转发参数必须是 <本地端口>:<远端端口>，当前值：${JSON.stringify(spec)}。`)
-  }
-  return {
-    localPort: parsePort(parts[0] ?? '', '本地端口'),
-    remotePort: parsePort(parts[1] ?? '', '远端端口'),
-  }
-}
 
 export function assertTunnelPort(port: number, optionName: string): number {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -54,7 +26,7 @@ export interface OpenTunnelInput {
  * 本地监听与远端目标恒为回环地址，只从合法实例取凭据，经既有 openForward/known-hosts 校验。
  */
 export async function openTunnelForward(
-  deps: CliDependencies,
+  deps: AppDependencies,
   input: OpenTunnelInput,
 ): Promise<ForwardedPort> {
   if (input.instanceId.trim().length === 0) {

@@ -23,26 +23,14 @@ import { registerMcpRoutes, type McpHttpService } from './mcp-http.js'
  * 对外入口：
  *
  * - `GET /v1/health`：服务在不在。
- * - `POST /v1/exec`：执行一条命令，按行返回输出与退出码。
  * - `GET /v1/access/status`：读控制台访问额度。
  * - `POST /v1/access/permit`：追加一次固定许可额度。
  * - `GET /v1/pages`：列出浏览器标签页。只读。
  * - `POST /v1/kill`：中止当前占用控制台页面的命令或执行。
  * - `GET /v1/instances/:instanceId/pty`：WebSocket 直连实例交互式 PTY。
  * - `GET /terminal`：最小 Web 终端页面（xterm.js）。
- *
- * 传输格式：`/v1/exec` 每行一个 JSON 对象，`stream` 帧带输出，`exit` 帧带退出码。
- * 客户端拿到的东西与本地执行完全相同。
+ * - 资源型 REST、MCP Streamable HTTP 入口由各自模块注册。
  */
-
-export interface ExecInput {
-  readonly argv: readonly string[]
-  readonly cwd: string
-  readonly write: (stream: 'stdout' | 'stderr', text: string) => void
-}
-
-/** 执行一条命令，返回退出码。 */
-export type ExecExecutor = (input: ExecInput) => Promise<number>
 
 export interface ServiceMeta {
   readonly version: string
@@ -68,7 +56,6 @@ export interface StartServiceOptions {
   readonly host: string
   readonly port: number
   readonly meta: ServiceMeta
-  readonly execute: ExecExecutor
   /** 控制台访问额度。缺省时不暴露额度端点。 */
   readonly access?: AccessControl
   /** 标签页清单。缺省时不暴露清单端点。 */
@@ -104,16 +91,11 @@ export interface ServiceHandle {
   close(): Promise<void>
 }
 
-/** 请求体上限。命令行参数不会接近这个量级，超过即视为错误请求。 */
+/** 请求体上限。超过即视为错误请求。 */
 const MAX_REQUEST_BODY_BYTES = 1024 * 1024
 
 /** 页面与 xterm 静态资源根目录（源码与构建产物均在模块同级的 web/ 下）。 */
 const WEB_ROOT = fileURLToPath(new URL('./web', import.meta.url))
-
-interface ExecRequestBody {
-  readonly argv: readonly string[]
-  readonly cwd: string
-}
 
 function sendJsonError(reply: FastifyReply, status: number, code: string, message: string): void {
   void reply.code(status).send(errorPayload(new HttpError(status, code, message)))
@@ -164,7 +146,7 @@ export async function startHttpService(options: StartServiceOptions): Promise<Se
   })
 
   // 对改变状态的浏览器跨源请求保持与 Web PTY 一致的 Origin 白名单策略：
-  // 浏览器跨站 POST 会带 Origin；非浏览器客户端（curl/CLI）不带，仍允许本机调用。
+  // 浏览器跨站 POST 会带 Origin；非浏览器客户端（curl/脚本）不带，仍允许本机调用。
   app.addHook('onRequest', async (request) => {
     if (request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS') {
       return
@@ -225,44 +207,6 @@ export async function startHttpService(options: StartServiceOptions): Promise<Se
     version: options.meta.version,
     startedAt: options.meta.startedAt,
   }))
-
-  app.post('/v1/exec', async (request, reply) => {
-    const body = parseExecBody(bodyTextOf(request))
-    const response = reply.raw
-    reply.hijack()
-    response.writeHead(200, {
-      'content-type': 'application/x-ndjson; charset=utf-8',
-      'cache-control': 'no-store',
-    })
-
-    // 客户端断开后继续写会触发未处理的 error 事件，把服务打挂。
-    // 命令本身继续跑：它的收尾逻辑（关机、写账本）不能因为人关了终端而停。
-    let clientGone = false
-    response.on('close', () => {
-      clientGone = true
-    })
-    response.on('error', () => {
-      clientGone = true
-    })
-    const write = (stream: 'stdout' | 'stderr', text: string): void => {
-      if (clientGone || response.writableEnded || response.destroyed) {
-        return
-      }
-      response.write(`${JSON.stringify({ type: 'stream', stream, text })}\n`)
-    }
-
-    let code: number
-    try {
-      code = await options.execute({ argv: body.argv, cwd: body.cwd, write })
-    } catch (error: unknown) {
-      write('stderr', `[UNEXPECTED] ${error instanceof Error ? error.message : String(error)}\n`)
-      code = 1
-    }
-
-    if (!clientGone && !response.writableEnded) {
-      response.end(`${JSON.stringify({ type: 'exit', code })}\n`)
-    }
-  })
 
   app.get('/v1/access/status', async () => {
     if (options.access === undefined) {
@@ -402,26 +346,4 @@ function assertPermitBody(text: string): void {
       'permit 每次固定追加 1000 次额度，不接受 count 或其他字段。',
     )
   }
-}
-
-function parseExecBody(text: string): ExecRequestBody {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(text)
-  } catch {
-    throw new HttpError(400, 'CONFIG_INVALID', '请求体不是合法 JSON。')
-  }
-  if (typeof parsed !== 'object' || parsed === null) {
-    throw new HttpError(400, 'CONFIG_INVALID', '请求体必须是对象。')
-  }
-  const record = parsed as Record<string, unknown>
-  const argv = record['argv']
-  const cwd = record['cwd']
-  if (!Array.isArray(argv) || argv.length === 0 || argv.some((item) => typeof item !== 'string')) {
-    throw new HttpError(400, 'CONFIG_INVALID', 'argv 必须是非空字符串数组。')
-  }
-  if (typeof cwd !== 'string' || cwd.length === 0) {
-    throw new HttpError(400, 'CONFIG_INVALID', 'cwd 必须是非空字符串。')
-  }
-  return { argv: argv as string[], cwd }
 }

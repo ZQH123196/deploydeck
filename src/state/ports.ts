@@ -32,7 +32,7 @@ export interface StateStore {
   /**
    * 独占锁。拿不到即等待，等到超时抛错。
    *
-   * CLI 与守护进程会同时写状态目录，所有写动作必须在锁内完成。
+   * REST 与守护进程会同时写状态目录，所有写动作必须在锁内完成。
    */
   withLock<Result>(name: string, action: () => Promise<Result>): Promise<Result>
 }

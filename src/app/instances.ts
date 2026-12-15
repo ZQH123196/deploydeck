@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import type { CliDependencies, ShellSession } from '../cli/dependencies.js'
+import type { AppDependencies, ShellSession } from '../app/dependencies.js'
 import type { ConsoleInstanceSnapshot } from '../domain/instance.js'
 import type { Profile } from '../domain/profile.js'
 import type { PowerOnMode } from '../console/ports.js'
@@ -49,24 +49,6 @@ export interface PowerCommandResult {
   readonly statusRaw: string
 }
 
-export function resolvePowerOnModeOverride(options: {
-  readonly gpu?: boolean
-  readonly noGpu?: boolean
-}): PowerOnMode | null {
-  const wantsGpu = options.gpu === true
-  const wantsNoGpu = options.noGpu === true
-  if (wantsGpu && wantsNoGpu) {
-    throw new ConfigError('--gpu 与 --no-gpu 不能同时给：开机形态只能有一个目标。')
-  }
-  if (wantsGpu) {
-    return 'gpu'
-  }
-  if (wantsNoGpu) {
-    return 'no-gpu'
-  }
-  return null
-}
-
 export function matchesTargetPowerOnMode(
   targetMode: PowerOnMode,
   observedNoGpuMode: boolean | null,
@@ -78,7 +60,7 @@ export function matchesTargetPowerOnMode(
 }
 
 async function resolveTargetMode(
-  deps: CliDependencies,
+  deps: AppDependencies,
   options: PowerCommandOptions,
 ): Promise<PowerOnMode> {
   if (options.modeOverride !== null) {
@@ -94,7 +76,7 @@ async function resolveTargetMode(
   if (plan === undefined) {
     throw new ConfigError(
       `状态目录里没有任何计划绑定实例 ${options.instanceId}，无法确定它的开机形态。` +
-        '用 --profile 指定部署配置，或用 --gpu / --no-gpu 显式指定目标形态。',
+        '用 profileId 指定部署配置，或在请求里显式给出 mode。',
     )
   }
   return requireProfile(profiles, plan.profileId).powerOnMode
@@ -136,7 +118,7 @@ async function readInstance(
 
 /** 开关机共享用例：只改电源状态，不建计划、不写账本、不销毁实例。 */
 export async function powerInstance(
-  deps: CliDependencies,
+  deps: AppDependencies,
   options: PowerCommandOptions,
 ): Promise<PowerCommandResult> {
   if (options.instanceId.trim().length === 0) {
@@ -212,8 +194,8 @@ async function requireInstance(
   const snapshot = snapshots.find((candidate) => candidate.instanceId === instanceId)
   if (snapshot === undefined) {
     throw new ConfigError(
-      `控制台实例列表里找不到实例 ${instanceId}。实例可能已被销毁，或被另一个命令换掉了。` +
-        '本命令不创建实例，请人工确认后再操作。',
+      `控制台实例列表里找不到实例 ${instanceId}。实例可能已被销毁，或被另一个动作换掉了。` +
+        '本动作不创建实例，请人工确认后再操作。',
     )
   }
   return snapshot
@@ -259,7 +241,7 @@ export async function switchInstanceForm(
 }
 
 export async function switchInstance(
-  deps: CliDependencies,
+  deps: AppDependencies,
   options: SwitchCommandOptions,
 ): Promise<SwitchCommandResult> {
   if (options.instanceId.trim().length === 0) {
@@ -359,7 +341,7 @@ async function probeWithSession(input: {
 }
 
 export async function probeInstance(
-  deps: CliDependencies,
+  deps: AppDependencies,
   options: ProbeCommandOptions,
 ): Promise<ProbeCommandResult> {
   if (options.instanceId.trim().length === 0) {
@@ -478,7 +460,7 @@ export function collectServiceAddresses(variables: ReadonlyMap<string, string>):
     throw new AddressesUnavailableError(
       '实例的环境里没有任何 AutoDL 服务地址变量（AutoDLService<端口>URL 或 AutoDLServiceURL）。' +
         '可能原因：实例还没起完，或它不是 AutoDL 实例。' +
-        '本命令的产物就是地址，没有地址时不返回空列表。',
+        '本动作的产物就是地址，没有地址时不返回空列表。',
     )
   }
   return services
@@ -490,7 +472,7 @@ function requireHttpUrl(variable: string, value: string): string {
     parsed = new URL(value)
   } catch (error: unknown) {
     throw new AddressesUnavailableError(
-      `环境变量 ${variable} 的值不是合法 URL：${value}。地址由平台给出，本命令不改写它。`,
+      `环境变量 ${variable} 的值不是合法 URL：${value}。地址由平台给出，本动作不改写它。`,
       { cause: error },
     )
   }
@@ -548,7 +530,7 @@ async function readAddresses(input: {
 }
 
 export async function addressesForInstance(
-  deps: CliDependencies,
+  deps: AppDependencies,
   options: AddressesCommandOptions,
 ): Promise<AddressesCommandResult> {
   if (options.instanceId.trim().length === 0) {
@@ -582,20 +564,6 @@ export async function addressesForInstance(
   }
 }
 
-export function formatHumanReadable(result: AddressesCommandResult): readonly string[] {
-  const lines = [`实例 ${result.instanceId} 的入口地址：`]
-  for (const service of result.services) {
-    lines.push(`${String(service.port)}  ${service.url}`)
-  }
-  if (result.region !== null) {
-    lines.push(`区域：${result.region}`)
-  }
-  if (result.containerUuid !== null) {
-    lines.push(`容器：${result.containerUuid}`)
-  }
-  return lines
-}
-
 /* ------------------------------------------------------------------ */
 /* Non-interactive instance exec                                      */
 /* ------------------------------------------------------------------ */
@@ -622,11 +590,11 @@ export interface ExecInstanceResult {
 }
 
 /**
- * REST 非交互命令执行用例：与 `shell -- <command>` 共用数据面、凭据与 known-hosts。
+ * REST 非交互命令执行用例：与 Web PTY 共用数据面、凭据与 known-hosts。
  * 远程退出码/超时原样返回结构化结果，不把非 0 包成 HTTP 错误。
  */
 export async function execInstance(
-  deps: CliDependencies,
+  deps: AppDependencies,
   options: ExecInstanceOptions,
 ): Promise<ExecInstanceResult> {
   if (options.instanceId.trim().length === 0) {

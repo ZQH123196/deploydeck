@@ -1,4 +1,4 @@
-import type { CliDependencies } from '../cli/dependencies.js'
+import type { AppDependencies } from '../app/dependencies.js'
 import type { ConsoleInstanceSnapshot } from '../domain/instance.js'
 import type { Plan, PlanState } from '../domain/plan.js'
 import { RUNS_DIRECTORY } from '../engine/run-store.js'
@@ -13,7 +13,7 @@ import type { LedgerSnapshot } from '../state/ledger-store.js'
 import { beijingIso, minutesBetweenIso } from '../util/time.js'
 import { createAppStores, type AppStores } from './stores.js'
 
-/** `status` 一份计划的展示值。字段名直接进输出。 */
+/** 状态查询一份计划的展示值。字段名直接进输出。 */
 export interface StatusPlanView {
   readonly planId: string
   readonly profileId: string
@@ -29,7 +29,7 @@ export interface StatusPlanView {
   readonly budgetCapYuan: number
 }
 
-/** `status` 的 JSON 输出形状。 */
+/** 状态查询的输出形状。 */
 export interface StatusCommandResult {
   readonly plans: readonly StatusPlanView[]
   readonly ledger: {
@@ -47,7 +47,7 @@ const LEDGER_RECENT_LIMIT = 5
  * 只读：不写状态目录；有生效计划时才打开控制台，且经由既有 provider/listInstances，
  * 控制台访问仍走共享访问闸门。
  */
-export async function getStatus(deps: CliDependencies): Promise<StatusCommandResult> {
+export async function getStatus(deps: AppDependencies): Promise<StatusCommandResult> {
   const stores = createAppStores(deps)
   const plans = await stores.planService.listActivePlans()
   const ledgerSnapshot = await stores.ledger.readSnapshot()
@@ -69,7 +69,7 @@ export async function getStatus(deps: CliDependencies): Promise<StatusCommandRes
 }
 
 async function readInstanceSnapshots(
-  deps: CliDependencies,
+  deps: AppDependencies,
   stores: AppStores,
 ): Promise<readonly ConsoleInstanceSnapshot[]> {
   const logDir = await stores.stateStore.resolve(RUNS_DIRECTORY)
@@ -82,7 +82,7 @@ async function readInstanceSnapshots(
 }
 
 async function buildPlanView(
-  deps: CliDependencies,
+  deps: AppDependencies,
   stores: AppStores,
   plan: Plan,
   snapshots: readonly ConsoleInstanceSnapshot[],

@@ -23,7 +23,7 @@ import { beijingIso, parseIso } from '../util/time.js'
  * 事件只追加，不改写；24 小时前的访问与已过期许可在读取时淘汰。
  *
  * 所有读改写都在 `StateStore.withLock('console-access', ...)` 内完成，
- * CLI 与守护进程共用同一份计数。等待一律走注入的 `Clock.sleep`。
+ * REST、Web PTY 与守护进程共用同一份计数。等待一律走注入的 `Clock.sleep`。
  */
 
 /** 事件落点。相对状态目录。 */

@@ -1,13 +1,13 @@
 import { access, readFile } from 'node:fs/promises'
 import { describe, expect, it } from 'vitest'
-import { createFixture, FakeProvider, makeInstance, INSTANCE_ID } from '../cli/spec-harness.js'
-import type { CliDependencies } from '../cli/dependencies.js'
+import { createFixture, FakeProvider, makeInstance, INSTANCE_ID } from '../test-support/fixture.js'
+import type { AppDependencies } from '../app/dependencies.js'
 import type { TimedShutdownReceipt } from '../console/ports.js'
 import { ConfigError, InstanceNotRunningError, PlanInvalidError, SshError } from '../errors.js'
 import { createPageCoordinator } from './page-coordinator.js'
 import { createRestApi, type RestRunView } from './rest-api.js'
 import { HttpError } from './http-errors.js'
-import type { ShellSession } from '../cli/dependencies.js'
+import type { ShellSession } from '../app/dependencies.js'
 import type { ConsoleChannel } from '../console/ports.js'
 import type { ConsoleSession } from '../console/channel-factory.js'
 import type { ForwardedPort } from '../ssh/ssh-channel.js'
@@ -385,7 +385,7 @@ describe('REST API：共享依赖工厂', () => {
       consolePage,
       createDependencies: (options) => {
         captured.push(options)
-        return {} as CliDependencies
+        return {} as AppDependencies
       },
     })
     const controller = new AbortController()
@@ -398,7 +398,6 @@ describe('REST API：共享依赖工厂', () => {
       keepPage: true,
       pageBinding: 'dedicated',
       backgroundLaunch: true,
-      commandOrigin: 'service',
       abortSignal: controller.signal,
     })
     expect(captured[1]).not.toHaveProperty('abortSignal')
@@ -414,7 +413,7 @@ describe('阶段 3 REST API：creds / login / tunnel / guards', () => {
     const password = 'sentinel-cred-pass-9f2c'
     const logs: string[] = []
     const closed = { count: 0 }
-    const deps: CliDependencies = {
+    const deps: AppDependencies = {
       ...fixture.deps,
       logger: {
         info: (event, fields) => logs.push(JSON.stringify({ event, fields })),
@@ -497,7 +496,7 @@ describe('阶段 3 REST API：creds / login / tunnel / guards', () => {
         state.closed += 1
       },
     } as unknown as ConsoleSession
-    const deps: CliDependencies = {
+    const deps: AppDependencies = {
       ...fixture.deps,
       openConsoleSession: async () => session,
     }
@@ -578,7 +577,7 @@ describe('阶段 3 REST API：creds / login / tunnel / guards', () => {
       rejectWait: null as ((error: unknown) => void) | null,
       failWith: null as Error | null,
     }
-    const deps: CliDependencies = {
+    const deps: AppDependencies = {
       ...fixture.deps,
       openForward: async (request) => {
         opens.push(request)
@@ -723,13 +722,13 @@ describe('阶段 3 REST API：creds / login / tunnel / guards', () => {
       defaultEnabled: false,
       balanceWarnBelowYuan: 10,
       configValid: true,
-      mutationEndpoints: false,
+      mutationEndpoints: true,
     })
     expect(status.idleGuard).toMatchObject({
       enabled: true,
       defaultEnabled: true,
       configValid: true,
-      mutationEndpoints: false,
+      mutationEndpoints: true,
     })
     expect(status.idleGuard.projects.length).toBeGreaterThan(0)
 
@@ -750,5 +749,32 @@ describe('阶段 3 REST API：creds / login / tunnel / guards', () => {
       configValid: false,
     })
     expect(missing.planGuard.configError).toContain('缺少余额告警阈值')
+  })
+
+  it('guards 单轮巡检端点保留 --once 能力：获取租约并返回报告', async () => {
+    const fixture = await createFixture()
+    const coordinator = createPageCoordinator()
+    const api = createRestApi({
+      createDeps: () => fixture.deps,
+      pageCoordinator: coordinator,
+      planGuardEnabled: false,
+    })
+    const planGuard = await api.runPlanGuard()
+    expect(planGuard.report.activePlanCount).toBe(0)
+    expect(coordinator.current()).toBeNull()
+
+    const idleGuard = await api.runIdleGuard()
+    expect(idleGuard.hadRunningInstance).toBe(false)
+    expect(Array.isArray(idleGuard.report.instances)).toBe(true)
+    expect(fixture.provider.calls).toContain('listInstances')
+    expect(coordinator.current()).toBeNull()
+
+    const held = coordinator.acquire('other', 60_000)
+    try {
+      await expect(api.runPlanGuard()).rejects.toMatchObject({ code: 'CONSOLE_PAGE_BUSY' })
+      await expect(api.runIdleGuard()).rejects.toMatchObject({ code: 'CONSOLE_PAGE_BUSY' })
+    } finally {
+      held.release()
+    }
   })
 })

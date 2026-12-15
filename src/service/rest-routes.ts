@@ -385,4 +385,14 @@ export function registerRestRoutes(app: FastifyInstance, api: RestApi): void {
   })
 
   app.get('/v1/guards', async () => await api.getGuards())
+
+  app.post('/v1/guards/plan-guard/run', async (request) => {
+    parseEmptyBody(request)
+    return await api.runPlanGuard()
+  })
+
+  app.post('/v1/guards/idle-guard/run', async (request) => {
+    parseEmptyBody(request)
+    return await api.runIdleGuard()
+  })
 }

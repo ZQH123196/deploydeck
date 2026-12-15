@@ -1,4 +1,4 @@
-import type { CliDependencies } from '../cli/dependencies.js'
+import type { AppDependencies } from '../app/dependencies.js'
 import { createPlanService, type PlanService } from '../plan/plan-service.js'
 import { createPlanStore, type PlanStore } from '../plan/plan-store.js'
 import { createRunStore, type RunStore } from '../engine/run-store.js'
@@ -14,7 +14,7 @@ export interface AppStores {
   readonly ledger: LedgerStore
 }
 
-export function createAppStores(deps: CliDependencies): AppStores {
+export function createAppStores(deps: AppDependencies): AppStores {
   const stateStore = deps.createStateStore()
   const planStore = createPlanStore(stateStore)
   return {

@@ -532,7 +532,7 @@ describe('plan-guard：控制面不可用时降级为告警', () => {
 })
 
 describe('plan-guard：常驻循环', () => {
-  it('--once 只跑一轮就返回', async () => {
+  it('单轮模式只跑一轮就返回', async () => {
     // Arrange
     const fixture = await createFixture()
     const rounds: string[] = []

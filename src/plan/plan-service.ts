@@ -76,7 +76,7 @@ export interface PlanService {
    * 执行引擎在开机与克隆之前必须过这一关。
    */
   requireActivePlan(planId: string): Promise<Plan>
-  /** 列出仍生效的计划。守护进程与 CLI 共用。 */
+  /** 列出仍生效的计划。守护进程与 REST 共用。 */
   listActivePlans(): Promise<readonly Plan[]>
 }
 

@@ -1,6 +1,6 @@
 import { resolvePlanGuardEnabled, resolveProjectsDir } from '../config/paths.js'
 import { loadProjects } from '../config/project-loader.js'
-import type { CliDependencies } from '../cli/dependencies.js'
+import type { AppDependencies } from '../app/dependencies.js'
 
 export const DEFAULT_PLAN_GUARD_INTERVAL_MINUTES = 5
 export const DEFAULT_IDLE_GUARD_INTERVAL_MINUTES = 5
@@ -21,7 +21,7 @@ export interface GuardsStatus {
     readonly balanceWarnBelowYuan: number | null
     readonly configValid: boolean
     readonly configError: string | null
-    readonly mutationEndpoints: false
+    readonly mutationEndpoints: true
   }
   readonly idleGuard: {
     readonly name: 'idle-guard'
@@ -32,7 +32,7 @@ export interface GuardsStatus {
     readonly projects: readonly GuardedProjectStatus[]
     readonly configValid: boolean
     readonly configError: string | null
-    readonly mutationEndpoints: false
+    readonly mutationEndpoints: true
   }
 }
 
@@ -48,7 +48,7 @@ export interface GuardsStatusOptions {
  * 配置非法只如实报告，不在查询端点里触发动作。
  */
 export async function getGuardsStatus(
-  deps: CliDependencies,
+  deps: AppDependencies,
   options: GuardsStatusOptions = {},
 ): Promise<GuardsStatus> {
   const planGuardEnabled = options.planGuardEnabled ?? resolvePlanGuardEnabled()
@@ -84,7 +84,7 @@ export async function getGuardsStatus(
       balanceWarnBelowYuan,
       configValid: planError === null,
       configError: planError,
-      mutationEndpoints: false,
+      mutationEndpoints: true,
     },
     idleGuard: {
       name: 'idle-guard',
@@ -95,7 +95,7 @@ export async function getGuardsStatus(
       projects,
       configValid: idleError === null,
       configError: idleError,
-      mutationEndpoints: false,
+      mutationEndpoints: true,
     },
   }
 }

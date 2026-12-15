@@ -77,7 +77,6 @@ async function startMcp(
     host: '127.0.0.1',
     port: 0,
     meta: { version: 'test', startedAt: '2026-12-16T06:00:00+08:00' },
-    execute: async () => 0,
     mcp,
   })
   handles.push(handle)

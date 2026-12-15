@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { afterEach, expect } from 'vitest'
+import { afterEach } from 'vitest'
 import { dirname, join } from 'node:path'
 import type {
   CloneOutcome,
@@ -19,14 +19,12 @@ import type { Run } from '../domain/run.js'
 import { loadProfiles } from '../config/loader.js'
 import { loadProject } from '../config/project-loader.js'
 import { createRunStore, RUNS_DIRECTORY } from '../engine/run-store.js'
-import { ConfigError, LoginRequiredError, type ExitCode } from '../errors.js'
+import { ConfigError, LoginRequiredError } from '../errors.js'
 import type { Logger } from '../logging/logger.js'
-import { createCommandJournal } from '../logging/command-journal.js'
 import { createPlanStore } from '../plan/plan-store.js'
 import type { Provider, ProviderCapabilities } from '../providers/provider.js'
 import type { SshExecOptions, SshExecResult } from '../ssh/ports.js'
 import { createLedgerStore, type LedgerStore } from '../state/ledger-store.js'
-import { createCommandJournalStore } from '../state/command-journal-store.js'
 import type { LedgerEntry } from '../state/ledger.js'
 import { createStateStore } from '../state/store.js'
 import type { StateStore } from '../state/ports.js'
@@ -36,18 +34,16 @@ import {
   formatBeijingMinute,
   parseBeijingDateTimeText,
 } from '../util/time.js'
-import type { CliDependencies, ProviderSession } from './dependencies.js'
-import { runCli } from './main.js'
-import type { OutputStream } from './output.js'
+import type { AppDependencies, ProviderSession } from '../app/dependencies.js'
 
 /**
- * CLI 验收用例的假外部依赖。
+ * 应用/服务验收用例的假外部依赖。
  *
  * provider 是手写假对象，配置目录指向仓库里的 `examples/`，状态目录是 `.tmp/` 下的真实临时目录，
  * 时钟是假时钟。不连浏览器、不连 SSH、不连真实控制台。
  *
  * 放在单独文件里：`*.spec.ts` 被 import 时整份用例会被再跑一遍，
- * 多个命令用例共用这份装配时必须把它移出 spec 文件。
+ * 多个用例共用这份装配时必须把它移出 spec 文件。
  */
 
 export const START_ISO = '2026-01-01T00:00:00+08:00'
@@ -107,7 +103,7 @@ export interface FakeProviderBehavior {
   /**
    * 让指定控制台动作失败。
    *
-   * 判据：`run` 不执行任何远端命令，所以 `exitCodeFor` / `onExec` 造不出 `run` 的失败。
+   * 判据：执行路径失败点需显式指定。
    * 失败点必须显式指定，不靠命令文本里的字样猜。
    */
   readonly failOnAction?: 'setTimedShutdown' | 'powerOff'
@@ -270,8 +266,8 @@ export interface FixtureOptions {
   readonly balanceConfigMissing?: boolean
 }
 
-export interface CliFixture {
-  readonly deps: CliDependencies
+export interface AppFixture {
+  readonly deps: AppDependencies
   readonly provider: FakeProvider
   readonly clock: FakeClock
   readonly stateDir: string
@@ -279,9 +275,6 @@ export interface CliFixture {
   /** 每次打开 provider 时收到的证据目录。 */
   readonly openedLogDirs: string[]
   readonly loginRequired: boolean
-  run(argv: readonly string[]): Promise<ExitCode>
-  stdoutText(): string
-  stderrText(): string
   createStateStore(): StateStore
   readPlan(planId: string): Promise<Plan>
   listActivePlans(): Promise<readonly Plan[]>
@@ -289,10 +282,10 @@ export interface CliFixture {
   readRun(runId: string): Promise<Run>
 }
 
-export async function createFixture(options: FixtureOptions = {}): Promise<CliFixture> {
+export async function createFixture(options: FixtureOptions = {}): Promise<AppFixture> {
   const baseDirectory = join(process.cwd(), '.tmp')
   await mkdir(baseDirectory, { recursive: true })
-  const parent = await mkdtemp(join(baseDirectory, 'cli-spec-'))
+  const parent = await mkdtemp(join(baseDirectory, 'fixture-spec-'))
   temporaryParents.push(parent)
   const stateDir = join(parent, 'state')
   const configDir = options.configDir ?? join(process.cwd(), 'examples')
@@ -304,19 +297,6 @@ export async function createFixture(options: FixtureOptions = {}): Promise<CliFi
       makeInstance(options.instanceName === undefined ? {} : { name: options.instanceName }),
     ])
   const openedLogDirs: string[] = []
-  const stdout: string[] = []
-  const stderr: string[] = []
-  const stdoutStream: OutputStream = {
-    write: (text) => {
-      stdout.push(text)
-    },
-  }
-  const stderrStream: OutputStream = {
-    write: (text) => {
-      stderr.push(text)
-    },
-  }
-
   const stateStoreFactory = (): StateStore =>
     createStateStore({
       stateDir,
@@ -331,32 +311,12 @@ export async function createFixture(options: FixtureOptions = {}): Promise<CliFi
   const ledger: LedgerStore = createLedgerStore(stateStore)
   const logger: Logger = { info: () => undefined, warn: () => undefined, error: () => undefined }
 
-  const deps: CliDependencies = {
+  const deps: AppDependencies = {
     configDir,
     stateDir,
     consoleUrl: 'https://www.autodl.com/console/instance/list',
     clock,
     logger,
-    // 验收用例也走命令记录：断言可以直接读 commands.jsonl。
-    // 页面固定为 null：假 provider 不碰浏览器。
-    commandJournal: createCommandJournal({
-      store: createCommandJournalStore(stateStore),
-      now: () => clock.now(),
-      origin: 'cli',
-      page: () => null,
-    }),
-    stdout: stdoutStream,
-    stderr: stderrStream,
-    // `shell` 的人读输出走终端流；测试里也收进 stdout，断言与以前一致。
-    terminalStreams: {
-      stdin: process.stdin,
-      stdout: {
-        write: (chunk: string | Uint8Array): boolean => {
-          stdout.push(String(chunk))
-          return true
-        },
-      } as unknown as NodeJS.WriteStream,
-    },
     openProvider: async ({ logDir }): Promise<ProviderSession> => {
       openedLogDirs.push(logDir)
       // 真实实现先建通道再判登录态；未登录时不会交回任何端口。
@@ -370,14 +330,14 @@ export async function createFixture(options: FixtureOptions = {}): Promise<CliFi
     },
     /*
      * 假终端通道：`shell -- <命令>` 与 `probe` 共用这一个入口。
-     * 判据：命令照抄到假的 `exec`，状态读数取自假 provider 的实例列表；
-     * PTY 形态不在 CLI 验收里覆盖，要开 PTY 直接失败。
+     * 判据：用例照抄到假的 `exec`，状态读数取自假 provider 的实例列表；
+     * PTY 形态不在本夹具里覆盖，要开 PTY 直接失败。
      */
     openShell: async () => {
       return {
         shell: {
           openShell: async () => {
-            throw new Error('CLI 验收不该开 PTY：交互形态不是这里的目标')
+            throw new Error('夹具不覆盖 PTY：交互形态不是这里的目标')
           },
         },
         readInstanceStatus: async (instanceId: string): Promise<InstanceStatusProbe> => {
@@ -458,14 +418,6 @@ export async function createFixture(options: FixtureOptions = {}): Promise<CliFi
     configDir,
     openedLogDirs,
     loginRequired: options.loginRequired === true,
-    run: async (argv) => {
-      // 每次调用模拟一次独立的进程：输出流从空开始。
-      stdout.length = 0
-      stderr.length = 0
-      return await runCli(argv, deps)
-    },
-    stdoutText: () => stdout.join(''),
-    stderrText: () => stderr.join(''),
     createStateStore: stateStoreFactory,
     readPlan: async (planId) => await planStore.read(planId),
     listActivePlans: async () => await planStore.listActive(new Date(clock.now())),
@@ -481,44 +433,6 @@ export async function createFixture(options: FixtureOptions = {}): Promise<CliFi
       return await store.read(runId)
     },
   }
-}
-
-/** 解析 stdout 的唯一 JSON 对象。顺带断言 stdout 里没有别的行。 */
-export function parseSingleJson(fixture: CliFixture): Record<string, unknown> {
-  const lines = fixture.stdoutText().split('\n').filter((line) => line.length > 0)
-  expect(lines).toHaveLength(1)
-  const text = lines[0] ?? ''
-  const parsed: unknown = JSON.parse(text)
-  expect(typeof parsed).toBe('object')
-  expect(Array.isArray(parsed)).toBe(false)
-  return parsed as Record<string, unknown>
-}
-
-/** 先建一份计划，返回计划 id。 */
-export async function createPlan(fixture: CliFixture, extraArgs: readonly string[] = []): Promise<string> {
-  const code = await fixture.run([
-    'plan',
-    'create',
-    '--profile',
-    'asyncproxy-dev',
-    '--json',
-    ...extraArgs,
-  ])
-  expect(code).toBe(0)
-  const payload = parseSingleJson(fixture)
-  const plan = payload['plan'] as Plan
-  return plan.id
-}
-
-/** 跑一次成功执行，返回 RunSummary 的 JSON 载荷。 */
-export async function runOnce(
-  fixture: CliFixture,
-  planId: string,
-  runId: string,
-): Promise<Record<string, unknown>> {
-  const code = await fixture.run(['run-deploy', '--plan', planId, '--json', '--run-id', runId])
-  expect(code).toBe(0)
-  return parseSingleJson(fixture)
 }
 
 export const temporaryParents: string[] = []

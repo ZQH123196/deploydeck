@@ -19,7 +19,7 @@ const PLAN_FILE_SUFFIX = '.jsonc'
  *
  * `recordSpent` 与 `teardown` 的「写账本 + 改计划」共用这一把锁：两条路径都会
  * 读-改-写整份计划，锁名不同时后写者会拿旧快照覆盖先写者刚写的状态（例如把
- * 刚 closed 的计划写回 active）。CLI 与守护进程并发时这条判据才成立。
+ * 刚 closed 的计划写回 active）。REST 与守护进程并发时这条判据才成立。
  */
 export function planSettlementLockName(planId: string): string {
   assertSinglePathSegment(planId, '计划 id')

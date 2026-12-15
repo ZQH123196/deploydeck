@@ -1,6 +1,6 @@
 import { createServer } from 'node:net'
 import { describe, expect, it } from 'vitest'
-import { TUNNEL_LISTEN_HOST } from '../cli/commands/tunnel.js'
+import { TUNNEL_LISTEN_HOST } from '../app/tunnels.js'
 import { toOpenSshSha256Fingerprint } from './ssh-channel.js'
 
 /**

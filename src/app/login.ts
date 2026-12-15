@@ -1,4 +1,4 @@
-import type { CliDependencies } from '../cli/dependencies.js'
+import type { AppDependencies } from '../app/dependencies.js'
 import { ConfigError } from '../errors.js'
 import {
   DEFAULT_LOGIN_TIMEOUT_SECONDS,
@@ -22,7 +22,7 @@ export interface LoginFlowResult extends LoginCommandResult {
  * 调用方负责提供可见窗口的依赖（backgroundLaunch=false）并在后台异步等待。
  */
 export async function loginToConsole(
-  deps: CliDependencies,
+  deps: AppDependencies,
   options: LoginFlowOptions = {},
 ): Promise<LoginFlowResult> {
   const timeoutSeconds = options.timeoutSeconds ?? DEFAULT_LOGIN_TIMEOUT_SECONDS

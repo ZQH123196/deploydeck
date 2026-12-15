@@ -1,5 +1,5 @@
 import type { InstanceStatusProbe } from '../console/instance-list.js'
-import type { CliDependencies } from '../cli/dependencies.js'
+import type { AppDependencies } from '../app/dependencies.js'
 import { InstanceNotRunningError } from '../errors.js'
 import type { SshExecResult } from '../ssh/ports.js'
 
@@ -44,7 +44,7 @@ export interface ExecNonInteractiveResult {
  * 数据面 exec，命令包进交互 shell，完整输出由 SSH 通道写入 logPath。
  */
 export async function execNonInteractiveCommand(
-  deps: CliDependencies,
+  deps: AppDependencies,
   options: {
     readonly instanceId: string
     readonly command: string

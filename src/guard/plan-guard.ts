@@ -35,7 +35,7 @@ import { beijingIso, parseIso } from '../util/time.js'
  *
  * 降级判据：浏览器不可用时**降级为告警，不静默**。记 error 日志、下一轮继续，
  * 不退出进程，也不改动任何实例状态。控制台访问硬停是例外：原样上抛，由上层按
- * `retryAt` 退避。生产形态由服务进程持有循环；CLI 只保留 `--once` 排障。
+ * `retryAt` 退避。生产形态由服务进程持有循环；单轮排障走 REST 单轮入口。
  *
  * ## 实测状态：只在假通道上验证过
  *
@@ -47,14 +47,14 @@ import { beijingIso, parseIso } from '../util/time.js'
  * 要验它就得准备一台可丢弃的实例并让它过期，属于必须专门排期的动作。
  *
  * 因此首次真机启用 `plan-guard` 时按「未验证」对待，至少做到：
- * 1. 先用 `--once` 跑一轮，确认它读到的计划、实例与余额与你人工看到的一致，
+ * 1. 先用单轮入口（`POST /v1/guards/plan-guard/run`）跑一轮，确认它读到的计划、实例与余额与你人工看到的一致，
  *    且这一轮**没有**触发任何销毁。
  * 2. 再放到后台常驻。第一次真正触发销毁时，人要在场。
  * 3. 退出码 0 只代表「这一轮跑完了」，不代表「没有需要人管的事」：
- *    告警与降级都只落日志，要看 `--once` 输出的 JSON。
+ *    告警与降级都只落日志，要看单轮入口返回的 JSON。
  */
 
-/** 一轮守护读到的全部事实与动作结果。`--once` 直接输出它。 */
+/** 一轮守护读到的全部事实与动作结果。单轮入口直接返回它。 */
 export interface PlanGuardRoundReport {
   /** 本轮开始时刻，北京时间 ISO 串。 */
   readonly startedAt: string
@@ -128,7 +128,7 @@ export interface PlanGuardRoundSettings {
 }
 
 export interface PlanGuardLoopOptions extends PlanGuardRoundSettings {
-  /** 两轮之间的间隔，毫秒。默认值由 CLI 给出（5 分钟）。 */
+  /** 两轮之间的间隔，毫秒。默认值由服务守护给出（5 分钟）。 */
   readonly intervalMs: number
   /** 只巡一轮就返回。测试与人工排查用。 */
   readonly once: boolean

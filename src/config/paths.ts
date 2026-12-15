@@ -367,7 +367,7 @@ export function resolveMcpEnabled(env: NodeJS.ProcessEnv = process.env): boolean
 /**
  * 计划守护开关。默认 false。
  *
- * 判据：它会销毁过期或超预算的实例，首次真机启用必须先跑 `--once` 观察。
+ * 判据：它会销毁过期或超预算的实例，首次真机启用必须先调用单轮 guard 接口观察。
  * 服务启动时只装配一次；开关值非法即启动失败，不猜默认值。
  */
 export function resolvePlanGuardEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -446,7 +446,7 @@ export function resolveWslDistroName(env: NodeJS.ProcessEnv = process.env): stri
  *
  * 不设默认值：工程里没有任何来源规定「余额低于多少该告警」。猜一个数会让告警线
  * 看起来像经过论证的结论。没有配置时直接抛 `ConfigError`，由人显式给出。
- * 只有 `deploydeck plan-guard` 需要它，其他命令不读。
+ * 只有 plan-guard 守护需要它，其他动作不读。
  */
 export function resolveBalanceWarnBelowYuan(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env['DEPLOYDECK_BALANCE_WARN_BELOW_YUAN'] ?? ''

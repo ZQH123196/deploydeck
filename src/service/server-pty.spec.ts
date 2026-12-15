@@ -212,7 +212,6 @@ async function startPtyService(
     host: '127.0.0.1',
     port: 0,
     meta: { version: 'test', startedAt: '2026-12-16T05:00:00+08:00' },
-    execute: async () => 0,
     pty: { provider, ...extra },
   })
   handles.push(handle)

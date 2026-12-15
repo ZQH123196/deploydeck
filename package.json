@@ -7,9 +7,6 @@
   "engines": {
     "node": ">=22"
   },
-  "bin": {
-    "deploydeck": "dist/cli/main.js"
-  },
   "files": [
     "dist",
     "docs",
@@ -18,19 +15,20 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && node -e \"const fs=require('node:fs'); fs.cpSync('src/console/scripts','dist/console/scripts',{recursive:true}); fs.cpSync('src/service/web','dist/service/web',{recursive:true});\"",
-    "dev": "tsx src/cli/main.ts",
+    "build": "node -e \"const fs=require('node:fs'); fs.rmSync('dist',{recursive:true,force:true});\" && tsc -p tsconfig.build.json && node -e \"const fs=require('node:fs'); fs.cpSync('src/console/scripts','dist/console/scripts',{recursive:true}); fs.cpSync('src/service/web','dist/service/web',{recursive:true});\"",
+    "dev": "tsx src/service/main.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "test:e2e": "vitest run -c vitest.e2e.config.ts"
+    "test:e2e": "vitest run -c vitest.e2e.config.ts",
+    "start": "node dist/service/main.js"
   },
   "dependencies": {
     "@fastify/static": "8.0.0",
     "@fastify/websocket": "11.3.8",
+    "@modelcontextprotocol/sdk": "^1.25.2",
     "@playwright/mcp": "0.0.86",
     "@xterm/addon-fit": "0.10.0",
     "@xterm/xterm": "5.5.0",
-    "commander": "^14.0.0",
     "fastify": "5.12.9",
     "jsonc-parser": "^3.3.1",
     "playwright": "1.66.0-alpha-2026-11-18",
@@ -38,7 +36,6 @@
     "zod": "^4.0.0"
   },
   "devDependencies": {
-    "@modelcontextprotocol/sdk": "^1.25.2",
     "@types/node": "^24.0.0",
     "@types/ssh2": "^1.15.6",
     "@types/ws": "8.18.2",

@@ -7,7 +7,7 @@ import type { ConsoleChannel } from './ports.js'
 import { CONSOLE_INSTANCE_LIST_URL } from './selectors.js'
 
 /**
- * 登录态检测与 `login` 子命令的动作序列。
+ * 登录态检测与登录动作序列。
  *
  * 判据来自 spec 第 6.3 节：页面出现登录入口即视为未登录。
  * 未登录时抛 `LoginRequiredError`（退出码 2，消息里带「请在专用 Chrome 窗口重新登录」）。
@@ -36,8 +36,8 @@ const LOGIN_POLL_INTERVAL_MS = 1_000
 /**
  * `login` 等待人完成登录的默认上限。
  *
- * 唯一来源：CLI 的 `--timeout` 默认值与 `runLoginCommand` 的缺省值都读它，
- * 不各自写 300。单位秒，供命令行展示；内部换算成毫秒。
+ * 唯一来源：登录 REST 入口默认值与 `runLoginCommand` 的缺省值都读它，
+ * 不各自写 300。单位秒，供 API 默认值与日志展示；内部换算成毫秒。
  */
 export const DEFAULT_LOGIN_TIMEOUT_SECONDS = 300
 
@@ -155,7 +155,7 @@ export interface LoginCommandResult {
 }
 
 /**
- * `login` 子命令的动作序列：打开控制台、等人登录、确认登录完成。
+ * 登录动作序列：打开控制台、等人登录、确认登录完成。
  *
  * 判据是页面不再出现登录入口，不是「窗口被打开过」。
  * 超时抛 `LoginRequiredError`：人没完成登录，进程不该假装成功。

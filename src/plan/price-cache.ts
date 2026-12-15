@@ -89,7 +89,7 @@ export async function readObservedPrice(
   return legacyObservation
 }
 
-/** 把观测值写回缓存。写入整段在锁内：CLI 与守护进程会同时写同一个配置。 */
+/** 把观测值写回缓存。写入整段在锁内：REST 与守护进程会同时写同一个配置。 */
 export async function recordObservedPrice(
   store: StateStore,
   profileId: string,

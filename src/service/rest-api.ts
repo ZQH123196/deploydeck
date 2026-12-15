@@ -1,4 +1,4 @@
-import type { CliDependencies } from '../cli/dependencies.js'
+import type { AppDependencies } from '../app/dependencies.js'
 import type { PowerOnMode } from '../console/ports.js'
 import { DEFAULT_LOGIN_TIMEOUT_SECONDS } from '../console/login.js'
 import type { Profile } from '../domain/profile.js'
@@ -36,12 +36,10 @@ import {
 import { teardownPlan as teardownPlanApp, type TeardownCommandResult } from '../app/teardown.js'
 import { readInstanceCredentials } from '../app/credentials.js'
 import { loginToConsole } from '../app/login.js'
-import {
-  assertTunnelPort,
-  openTunnelForward,
-  type TunnelPorts,
-} from '../app/tunnels.js'
+import { assertTunnelPort, openTunnelForward } from '../app/tunnels.js'
 import { getGuardsStatus, type GuardsStatus } from '../app/guards.js'
+import { runPlanGuardOnce } from '../app/plan-guard.js'
+import { runIdleGuardOnce } from '../app/idle-guard.js'
 import type { ForwardedPort } from '../ssh/ssh-channel.js'
 import type { PlanView } from '../plan/plan-service.js'
 import { createId } from '../util/id.js'
@@ -49,7 +47,7 @@ import { beijingIso, parseIso } from '../util/time.js'
 import { HttpError } from './http-errors.js'
 import type { PageCoordinator, PageLease } from './page-coordinator.js'
 
-/** CLI 命令层与执行层的默认超时，与常驻服务 /v1/exec 一致。 */
+/** REST 命令/执行层默认超时。 */
 export const REST_COMMAND_TIMEOUT_MS = 5 * 60_000
 export const REST_EXECUTION_TIMEOUT_MS = 35 * 60_000
 export const DEFAULT_TUNNEL_TIMEOUT_MS = 2 * 60 * 60_000
@@ -138,7 +136,7 @@ export interface RestApiOptions {
   readonly createDeps: (
     abortSignal?: AbortSignal,
     overrides?: { readonly backgroundLaunch?: boolean },
-  ) => CliDependencies
+  ) => AppDependencies
   readonly pageCoordinator: PageCoordinator
   /** 当前时刻，毫秒。测试可注入假时钟。 */
   readonly now?: () => number
@@ -195,6 +193,11 @@ export interface RestApi {
   getTunnel(tunnelId: string): Promise<TunnelView>
   stopTunnel(tunnelId: string): Promise<TunnelView>
   getGuards(): Promise<GuardsStatus>
+  runPlanGuard(): Promise<{ readonly report: Awaited<ReturnType<typeof runPlanGuardOnce>> }>
+  runIdleGuard(): Promise<{
+    readonly report: Awaited<ReturnType<typeof runIdleGuardOnce>>['report']
+    readonly hadRunningInstance: boolean
+  }>
   close(): Promise<void>
 }
 
@@ -241,7 +244,7 @@ interface ManagedTunnel {
   error: { readonly code: string; readonly message: string } | null
   readonly controller: AbortController
   readonly forwarding: ForwardedPort
-  readonly logger: CliDependencies['logger']
+  readonly logger: AppDependencies['logger']
   timer: NodeJS.Timeout | undefined
   closed: boolean
 }
@@ -331,7 +334,7 @@ export function createRestApi(options: RestApiOptions): RestApi {
   const withLease = async <Result>(
     name: string,
     timeoutMs: number,
-    action: (deps: CliDependencies, lease: PageLease) => Promise<Result>,
+    action: (deps: AppDependencies, lease: PageLease) => Promise<Result>,
   ): Promise<Result> => {
     const lease = coordinator.acquire(name, timeoutMs)
     try {
@@ -342,7 +345,7 @@ export function createRestApi(options: RestApiOptions): RestApi {
     }
   }
 
-  const depsForLocal = (): CliDependencies => options.createDeps()
+  const depsForLocal = (): AppDependencies => options.createDeps()
 
   const runLinks = (runId: string) => ({
     self: `/v1/runs/${encodeURIComponent(runId)}`,
@@ -416,7 +419,7 @@ export function createRestApi(options: RestApiOptions): RestApi {
   }
 
   const readRecordOrNull = async (
-    deps: CliDependencies,
+    deps: AppDependencies,
     runId: string,
   ): Promise<Run | null> => {
     const stores = createAppStores(deps)
@@ -489,7 +492,7 @@ export function createRestApi(options: RestApiOptions): RestApi {
   const runJob = async (
     job: ActiveRunJob,
     launch: RunLaunch,
-    deps: CliDependencies,
+    deps: AppDependencies,
   ): Promise<void> => {
     try {
       await executeRun(deps, launch, {
@@ -514,7 +517,7 @@ export function createRestApi(options: RestApiOptions): RestApi {
   }
 
   const readAllRunViews = async (
-    deps: CliDependencies,
+    deps: AppDependencies,
   ): Promise<{ readonly views: RestRunView[]; readonly byId: Map<string, RestRunView> }> => {
     const stores = createAppStores(deps)
     const plans = await stores.planStore.listAll().catch(() => [])
@@ -824,7 +827,7 @@ export function createRestApi(options: RestApiOptions): RestApi {
       const controller = new AbortController()
       const lease = coordinator.acquire('tunnel', commandTimeoutMs)
       let forwarding: ForwardedPort
-      let tunnelLogger: CliDependencies['logger']
+      let tunnelLogger: AppDependencies['logger']
       try {
         const deps = options.createDeps(lease.signal)
         tunnelLogger = deps.logger
@@ -913,6 +916,14 @@ export function createRestApi(options: RestApiOptions): RestApi {
           : { planGuardEnabled: options.planGuardEnabled }),
       }),
 
+    runPlanGuard: async () =>
+      await withLease('plan-guard', commandTimeoutMs, async (deps) => ({
+        report: await runPlanGuardOnce(deps),
+      })),
+
+    runIdleGuard: async () =>
+      await withLease('idle-guard', commandTimeoutMs, async (deps) => await runIdleGuardOnce(deps)),
+
     close: async () => {
       const openTunnels = [...tunnels.values()].filter((record) => !record.closed)
       await Promise.all(
@@ -941,7 +952,7 @@ export function createRestApi(options: RestApiOptions): RestApi {
   async function withMaybeLease<Result>(
     needsLease: boolean,
     name: string,
-    action: (deps: CliDependencies) => Promise<Result>,
+    action: (deps: AppDependencies) => Promise<Result>,
   ): Promise<Result> {
     if (!needsLease) {
       return await action(depsForLocal())

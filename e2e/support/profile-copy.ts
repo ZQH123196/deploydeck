@@ -103,7 +103,7 @@ export async function copyChromeProfile(
   if (sourceStat === undefined || !sourceStat.isDirectory()) {
     throw new ConfigError(
       `主 profile 目录不存在：${sourceDir}。\n` +
-        '先运行一次 deploydeck（或 deploydeck 的任意需要浏览器的命令）让它创建主 profile，并完成登录。',
+        '先通过服务 POST /v1/login 完成一次登录，让它创建主 profile 并写入登录态。',
     )
   }
 
@@ -128,7 +128,7 @@ export async function copyChromeProfile(
     // 没有 Default 就没有登录态：与其复制一份空的，不如让人先登录一次。
     throw new ConfigError(
       `主 profile 里没有 Default 目录：${defaultDir}。\n` +
-        '它不存在说明这个 profile 从没登录过。先用 deploydeck 的任意需要浏览器的命令登录一次。',
+        '它不存在说明这个 profile 从没登录过。先用服务 POST /v1/login 完成一次登录。',
     )
   }
   await mkdir(join(destinationDir, 'Default'), { recursive: true })

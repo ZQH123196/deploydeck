@@ -41,7 +41,7 @@ export interface StateStoreOptions {
   /**
    * 取锁的总等待上限，毫秒。
    *
-   * 必须显式给出：不同命令对锁竞争的容忍度不同（守护进程可等几十秒，CLI 不该让用户干等），
+   * 必须显式给出：不同调用方对锁竞争的容忍度不同（守护进程可等几十秒，REST 请求不该让调用方干等），
    * 猜一个默认值等于替调用方做决定。
    */
   readonly lockTimeoutMs: number

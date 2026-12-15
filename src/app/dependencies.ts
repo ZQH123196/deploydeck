@@ -27,16 +27,10 @@ import {
   type InstanceStatusProbe,
 } from '../console/instance-list.js'
 import type { ConsoleRuntimeContext } from '../console/ports.js'
-import type { CommandOrigin } from '../domain/command-journal.js'
 import type { Profile } from '../domain/profile.js'
 import type { Project } from '../domain/project.js'
 import { ConfigError, InstanceNotRunningError } from '../errors.js'
 import { createStderrLogger, type Logger } from '../logging/logger.js'
-import {
-  createCommandJournal,
-  type CommandJournal,
-  type CommandOutcomeHint,
-} from '../logging/command-journal.js'
 import { AUTODL_CAPABILITIES, AUTODL_PROVIDER_ID, openAutodlProvider } from '../providers/autodl/runtime.js'
 import type { Provider, ProviderCapabilities } from '../providers/provider.js'
 import {
@@ -59,18 +53,16 @@ import type {
   SshShellPort,
 } from '../ssh/ports.js'
 import type { StateStore } from '../state/ports.js'
-import { createCommandJournalStore } from '../state/command-journal-store.js'
 import { createStateStore } from '../state/store.js'
 import { systemClock, type Clock } from '../util/clock.js'
-import type { OutputStream } from './output.js'
 
 /**
- * CLI 的依赖装配点。
+ * 应用/服务层的依赖装配点。
  *
- * 命令实现只依赖这个接口：打开 provider、创建状态存储、时钟、输出流、配置目录与状态目录。
- * 测试注入假实现，命令的业务逻辑（计划校验、执行编排、账本结算）照常跑。
+ * 共享用例与服务只依赖这个接口：打开 provider、创建状态存储、时钟、配置目录与状态目录。
+ * 测试注入假实现，共享用例的业务逻辑（计划校验、执行编排、账本结算）照常跑。
  *
- * 判据：命令实现不直接 `new` 外部依赖，也不直接读 `process.env`；
+ * 判据：用例实现不直接 `new` 外部依赖，也不直接读 `process.env`；
  * 环境变量只在 `src/config/paths.ts` 一处读取。
  */
 
@@ -85,10 +77,10 @@ export const CONSOLE_ACTION_TIMEOUT_MS = 120_000
  */
 export const CONSOLE_POLL_INTERVAL_MS = 10_000
 
-/** CLI 取状态锁的总等待上限，毫秒。 */
+/** 取状态锁的总等待上限，毫秒。 */
 export const STATE_LOCK_TIMEOUT_MS = 10_000
 
-/** CLI 取状态锁失败后的重试间隔，毫秒。 */
+/** 取状态锁失败后的重试间隔，毫秒。 */
 export const STATE_LOCK_RETRY_INTERVAL_MS = 50
 
 /**
@@ -130,21 +122,13 @@ export interface ShellSession {
   close(): Promise<void>
 }
 
-/** provider 的静态能力声明。它不打开浏览器，`plan create` 靠它做前置校验。 */
+/** provider 的静态能力声明。它不打开浏览器，创建计划靠它做前置校验。 */
 export interface ProviderCapabilityDeclaration {
   readonly id: string
   readonly capabilities: ProviderCapabilities
 }
 
-/**
- * 终端流。交互形态把远端字节原样写进真实终端；非交互形态的人读输出也是完整输出。
- */
-export interface TerminalStreams {
-  readonly stdin: NodeJS.ReadStream
-  readonly stdout: NodeJS.WriteStream
-}
-
-export interface CliDependencies {
+export interface AppDependencies {
   /** 配置目录。人写，机器只读。 */
   readonly configDir: string
   /** 状态目录。机器写。 */
@@ -155,24 +139,6 @@ export interface CliDependencies {
   readonly clock: Clock
   /** 结构化日志。人读进度与引擎日志都走它（stderr）。 */
   readonly logger: Logger
-  /**
-   * 命令记录的切面。
-   *
-   * 判据（ADR-0006）：在 `executeCommand` 外层调用一次，覆盖全部命令。
-   * 不给时命令照常执行，只是不落命令记录。验收用例的假依赖就是这样。
-   */
-  readonly commandJournal?: CommandJournal
-  /** JSON 结果与人类可读结果的出口。 */
-  readonly stdout: OutputStream
-  /** 进度、日志与错误信息的出口。 */
-  readonly stderr: OutputStream
-  /**
-   * 终端流。`shell` 的人读输出与交互形态直接写给它，不走 `stdout` 抽象。
-   *
-   * 常驻服务必须注入：服务进程没有真实终端，写入要接成帧回给客户端。
-   * 不注入就写进服务的标准输出，客户端一个字节也收不到。
-   */
-  readonly terminalStreams: TerminalStreams
   /**
    * 打开 provider。
    *
@@ -196,14 +162,14 @@ export interface CliDependencies {
     readonly instanceId: string
   }): Promise<ShellSession>
   /**
-   * 打开只读凭据通道。`creds` 命令经它取 SSH 登录信息。
+   * 打开只读凭据通道，供凭据 REST 用例取 SSH 登录信息。
    *
    * 与 `openShell` 共用同一个控制台会话入口：开控制台、判登录只有一份实现。
    * 调用方拿到端口后在 `finally` 里 `close()`。
    */
   openCredentials(options: { readonly logDir: string }): Promise<CredentialsPort>
   /**
-   * 打开本地端口转发。`tunnel` 命令经它把远端端口接到本机。
+   * 打开本地端口转发，供 tunnel REST 用例把远端端口接到本机。
    *
    * 凭据来源与主机密钥校验和 `exec`、`shell` 同源。`signal` 中止时实现方关掉通道。
    */
@@ -219,17 +185,17 @@ export interface CliDependencies {
   /**
    * 在一条 provider 会话里跑一段动作。开、调、关三件事只在这里发生一次。
    *
-   * 判据（会话生命周期只有一个来源）：命令不自己 `openProvider`/`close`。
-   * 否则迟早有一条命令忘了关，或者关了两次。
+   * 判据（会话生命周期只有一个来源）：用例不自己 `openProvider`/`close`。
+   * 否则迟早有一个用例忘了关，或者关了两次。
    */
   withProvider<Result>(
     logDir: string,
     action: (provider: Provider) => Promise<Result>,
   ): Promise<Result>
   /**
-   * 不带 run 的命令的证据目录：`<stateDir>/<命令名>/<instanceId>`。
+   * 不带 run 的动作证据目录：`<stateDir>/<动作名>/<instanceId>`。
    *
-   * 判据：`runs/` 下只允许有 `<runId>` 一级目录。命令证据塞进 `runs/` 会让
+   * 判据：`runs/` 下只允许有 `<runId>` 一级目录。动作证据塞进 `runs/` 会让
    * 「runs 目录里有什么」这个判据失去意义。
    */
   commandEvidenceDir(command: string, instanceId: string): Promise<string>
@@ -240,7 +206,7 @@ export interface CliDependencies {
   /**
    * 本进程唯一的控制台访问闸门。
    *
-   * 判据：服务内命令、守护与额度端点必须共用同一对象，否则告警去重与等待队列会分裂。
+   * 判据：服务内 REST、守护与额度端点必须共用同一对象，否则告警去重与等待队列会分裂。
    * 测试可注入自己的闸门。
    */
   accessGate(): Promise<ConsoleAccessGate>
@@ -256,14 +222,11 @@ export interface CliDependencies {
   readBalanceWarnBelowYuan(): number
 }
 
-export interface RealCliDependenciesOptions {
+export interface RealAppDependenciesOptions {
   /** 注入环境变量。测试用；真实运行不传。 */
   readonly env?: NodeJS.ProcessEnv
   /** 注入时钟。测试用；真实运行不传。 */
   readonly clock?: Clock
-  readonly stdout?: OutputStream
-  readonly stderr?: OutputStream
-  readonly terminalStreams?: TerminalStreams
   readonly logger?: Logger
   /**
    * 是否后台启动 Chrome。必须显式给出。
@@ -274,57 +237,38 @@ export interface RealCliDependenciesOptions {
   /**
    * 控制台标签页归属。
    *
-   * `dedicated` = 每条命令一个标签页，命令之间互不干扰；常驻服务用它。
-   * `shared` = 复用同一页；只有单命令进程（排障直连）才安全。
+   * `dedicated` = 每次动作一个标签页，动作之间互不干扰；常驻服务用它。
+   * `shared` = 复用同一页；只适合测试或单动作场景。
    */
   readonly pageBinding: 'shared' | 'dedicated'
   /**
    * 服务持有的页面。给出时，页面 id 在这里读取与回写。
    *
-   * 判据（ADR-0005 第 1 条）：页面归服务所有，命令只借用。
+   * 判据（ADR-0005 第 1 条）：页面归服务所有，动作只借用。
    */
   readonly consolePage?: { targetId: string | null }
   /** 会话结束不关页面。只给服务用。 */
   readonly keepPage?: boolean
-  /** 中止信号。命令超时与 `kill` 经它传到控制台动作边界。 */
+  /** 中止信号。超时与 `kill` 经它传到控制台动作边界。 */
   readonly abortSignal?: AbortSignal
-  /**
-   * 命令记录的发起方。服务内命令传 `service`，本进程执行的传 `cli`。
-   */
-  readonly commandOrigin?: CommandOrigin
-  /**
-   * 服务给的中止结论。超时与被 `kill` 要等执行收尾才能判定，只有服务知道。
-   */
-  readonly commandOutcome?: () => CommandOutcomeHint | null
   /**
    * 复用外部已建好的访问闸门。
    *
-   * 服务进程把它传给每条命令的依赖，保证整个服务只有一份计数与告警状态。
-   * 不传时本依赖装配自己建一份，只适合单命令进程。
+   * 服务进程把它传给每个请求/动作的依赖，保证整个服务只有一份计数与告警状态。
+   * 不传时本依赖装配自己建一份，只适合测试或单动作场景。
    */
   readonly accessGate?: ConsoleAccessGate
 }
 
 /** 默认依赖：真实路径。全部环境变量读取都经 `src/config/paths.ts`。 */
-export function createRealCliDependencies(
-  options: RealCliDependenciesOptions,
-): CliDependencies {
+export function createRealAppDependencies(
+  options: RealAppDependenciesOptions,
+): AppDependencies {
   const env = options.env ?? readProcessEnv()
   const configDir = resolveConfigDir(env)
   const stateDir = resolveStateDir(env)
   const clock = options.clock ?? systemClock
   const logger = options.logger ?? createStderrLogger()
-  const stdout = options.stdout ?? {
-    write: (text: string) => {
-      process.stdout.write(text)
-    },
-  }
-  const stderr = options.stderr ?? {
-    write: (text: string) => {
-      process.stderr.write(text)
-    },
-  }
-
   // WSL 下 profile 要落 Windows 本地磁盘。Windows 目录只能问一次 cmd.exe，结果缓存起来。
   let chromeProfileDirPromise: Promise<string> | undefined
   const resolveChromeProfileDir = (): Promise<string> => {
@@ -394,7 +338,7 @@ export function createRealCliDependencies(
      *    端口由调用方按需建（`shell` 建终端与数据面端口，`creds` 建凭据端口，`tunnel` 建转发）。
      * 2. 它返回可关闭的会话。调用方必须在 `finally` 里关它：关了一个另一个还开着，
      *    就会在同一个登录态上留下两个 Chrome 标签页。
-     * 3. 一次命令调用只调一次。同一条命令开两次等于两个标签页，第二个容易读到脏状态。
+     * 3. 一次动作调用只调一次。同一个动作开两次等于两个标签页，第二个容易读到脏状态。
      */
     const openConsoleActionSession = async (
       logDir: string,
@@ -474,29 +418,12 @@ export function createRealCliDependencies(
       }
     }
 
-  // 命令记录：一次依赖装配对应一条命令的行程。服务内每条命令新建一份依赖。
-  const commandJournal = createCommandJournal({
-    store: createCommandJournalStore(newStateStore()),
-    now: () => clock.now(),
-    origin: options.commandOrigin ?? 'cli',
-    page: () => {
-      const targetId = options.consolePage?.targetId ?? null
-      return targetId === null ? null : { targetId, url: consoleInstanceListUrl }
-    },
-    ...(options.commandOutcome === undefined ? {} : { outcomeHint: options.commandOutcome }),
-  })
-
   return {
     configDir,
     stateDir,
     consoleUrl: consoleInstanceListUrl,
     clock,
     logger,
-    commandJournal,
-    stdout,
-    stderr,
-    terminalStreams: options.terminalStreams ?? { stdin: process.stdin, stdout: process.stdout },
-
     accessGate: getAccessGate,
 
     openProvider: async ({ logDir }) => await realOpenProvider(logDir),
@@ -588,9 +515,9 @@ export function createRealCliDependencies(
     },
 
     /**
-     * 开一次控制台会话，交给调用方取凭据。`creds` 命令经它读 SSH 登录信息。
+     * 开一次控制台会话，交给调用方取凭据。凭据 REST 用例经它读 SSH 登录信息。
      *
-     * 端口从这里按需建：本函数只管会话与凭据读取，不决定命令要拿凭据做什么。
+     * 端口从这里按需建：本函数只管会话与凭据读取，不决定调用方要拿凭据做什么。
      */
     openCredentials: async ({ logDir }) => {
       const session = await openConsoleActionSession(logDir)
@@ -604,7 +531,7 @@ export function createRealCliDependencies(
     },
 
     /**
-     * 开一次本地端口转发。`tunnel` 命令经它把远端端口接到本机。
+     * 开一次本地端口转发。tunnel REST 用例经它把远端端口接到本机。
      *
      * 判据：
      * - 凭据来源与 `shell`/`creds` 同一个：`readSshCredentials` 读控制台 SSH 登录列。
@@ -655,8 +582,8 @@ export function createRealCliDependencies(
      * 在一条 provider 会话里跑一段动作。
      *
      * 判据（会话生命周期只有一个来源）：开、调、关三件事只在装配方发生一次。
-     * 命令只给 `logDir` 与动作函数，不自己 `open`/`close` ——
-     * 否则迟早有一条命令忘了关，或者关了两次。
+     * 调用方只给 `logDir` 与动作函数，不自己 `open`/`close` ——
+     * 否则迟早有一个用例忘了关，或者关了两次。
      */
     withProvider: async (logDir, action) => {
       const session = await realOpenProvider(logDir)
@@ -668,10 +595,10 @@ export function createRealCliDependencies(
     },
 
     /**
-     * 不带 run 的命令的证据目录：`<stateDir>/<命令名>/<instanceId>`。
+     * 不带 run 的动作证据目录：`<stateDir>/<动作名>/<instanceId>`。
      *
      * 判据：`runs/` 下只允许有 `<runId>` 一级目录，那里是「一次 run 执行的现场」。
-     * 命令证据塞进 `runs/` 会把「runs 目录里有什么」这个判据弄脏。
+     * 动作证据塞进 `runs/` 会把「runs 目录里有什么」这个判据弄脏。
      */
     commandEvidenceDir: async (command, instanceId) => {
       assertEvidenceCommandName(command)
@@ -710,15 +637,15 @@ export function createRealCliDependencies(
 }
 
 /**
- * 证据目录的命令名只允许单段文件名。
+ * 证据目录的动作名只允许单段文件名。
  *
- * 判据：命令名会拼进状态路径，出现路径分隔符或 `..` 就会写到状态目录之外。
+ * 判据：动作名会拼进状态路径，出现路径分隔符或 `..` 就会写到状态目录之外。
  * 取值来自本文件里的常量（`power`、`switch` 等），这里防的是以后有人用外部输入拼它。
  */
 function assertEvidenceCommandName(command: string): void {
   if (!/^[a-z][a-z0-9-]*$/.test(command)) {
     throw new ConfigError(
-      `证据目录的命令名只允许小写字母、数字与连字符，当前值：${JSON.stringify(command)}。`,
+      `证据目录的动作名只允许小写字母、数字与连字符，当前值：${JSON.stringify(command)}。`,
     )
   }
 }

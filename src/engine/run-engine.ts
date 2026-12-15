@@ -145,7 +145,7 @@ export interface RunRequest {
   readonly runId?: string
 }
 
-/** 一次执行的结论。它是 CLI 唯一需要读的东西，不含内部中间状态。 */
+/** 一次执行的结论。它是 REST/存储层需要读的东西，不含内部中间状态。 */
 export interface RunSummary {
   readonly runId: string
   readonly planId: string
@@ -461,8 +461,8 @@ async function runOnce(
         : `实例 ${instanceId} 停机失败（${powerOffFailure}），已保留且可能仍在运行计费`
     return (
       `${verdict}，Run 状态为 stray，计划 ${currentPlan.id} 转 ${planStateOfPowerOff(powerOffFailure)}。` +
-      `停机不等于结算：执行 deploydeck teardown ${currentPlan.id} 销毁它并封口这笔账，` +
-      '或到控制台确认；实例留着时按计划过期时刻由 deploydeck plan-guard 处理。' +
+      `停机不等于结算：调用 POST /v1/plans/${currentPlan.id}/teardown 销毁它并封口这笔账，` +
+      '或到控制台确认；实例留着时按计划过期时刻由 plan-guard 守护处理。' +
       (powerOffFailure === null
         ? ''
         : '本次未写账本行：账要等 teardown 按实际停机时刻封口，现在封口会把之后烧的钱漏掉。')
@@ -589,7 +589,7 @@ async function runOnce(
       throw new HumanRequiredError(
         `账已记上但计划金额没回写：账本已新增一行（金额 ${String(entry.amountYuan)} 元，实例 ${instanceId}），` +
           `但计划 ${currentPlan.id} 的 spentYuan 更新失败（${describeError(error)}）。` +
-          '去执行 deploydeck status 核对计划与账本，再手工处理。' +
+          '调用 GET /v1/status 核对计划与账本，再手工处理。' +
           `本机现场：${layout.logDirectory}。`,
         { cause: error },
       )
@@ -755,7 +755,7 @@ async function runOnce(
       throw withFailureOutcome(
         error,
         `已接管实例 ${instanceId}：已绑定到计划 ${currentPlan.id}，Run 状态为 stray，计划转 escalated。` +
-          `实例状态未知且仍在计费：到控制台核对它，确认后执行 deploydeck teardown ${currentPlan.id} ` +
+          `实例状态未知且仍在计费：到控制台核对它，确认后调用 POST /v1/plans/${currentPlan.id}/teardown ` +
           '停机并封口这一笔账。' +
           instanceForensicsHint(),
       )

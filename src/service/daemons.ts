@@ -1,14 +1,12 @@
 import { loadProjects } from '../config/project-loader.js'
 import { resolvePlanGuardEnabled, resolveProjectsDir } from '../config/paths.js'
-import type { CliDependencies } from '../cli/dependencies.js'
+import type { AppDependencies } from '../app/dependencies.js'
+import { runIdleGuardServiceLoop } from '../app/idle-guard.js'
+import { runPlanGuardServiceLoop } from '../app/plan-guard.js'
 import {
   DEFAULT_IDLE_GUARD_INTERVAL_MINUTES,
-  runIdleGuardCommand,
-} from '../cli/commands/idle-guard.js'
-import {
   DEFAULT_PLAN_GUARD_INTERVAL_MINUTES,
-  runPlanGuardCommand,
-} from '../cli/commands/plan-guard.js'
+} from '../app/guards.js'
 import { ConsoleAccessBlockedError, isDeploydeckErrorWithCode } from '../errors.js'
 import type { Logger } from '../logging/logger.js'
 
@@ -24,7 +22,7 @@ import type { Logger } from '../logging/logger.js'
  */
 
 export interface DaemonOptions {
-  readonly deps: CliDependencies
+  readonly deps: AppDependencies
   readonly logger: Logger
 }
 
@@ -75,10 +73,9 @@ export async function startDaemonLoops(options: DaemonOptions): Promise<DaemonHa
     void superviseDaemonLoop(
       'idle-guard',
       async () =>
-        await runIdleGuardCommand(
-          { deps: options.deps, json: false },
-          { once: false, intervalMinutes: DEFAULT_IDLE_GUARD_INTERVAL_MINUTES },
-        ),
+        await runIdleGuardServiceLoop(options.deps, {
+          intervalMinutes: DEFAULT_IDLE_GUARD_INTERVAL_MINUTES,
+        }),
       options.logger,
       options.deps,
       () => stopped,
@@ -91,10 +88,9 @@ export async function startDaemonLoops(options: DaemonOptions): Promise<DaemonHa
     void superviseDaemonLoop(
       'plan-guard',
       async () =>
-        await runPlanGuardCommand(
-          { deps: options.deps, json: false },
-          { once: false, intervalMinutes: DEFAULT_PLAN_GUARD_INTERVAL_MINUTES },
-        ),
+        await runPlanGuardServiceLoop(options.deps, {
+          intervalMinutes: DEFAULT_PLAN_GUARD_INTERVAL_MINUTES,
+        }),
       options.logger,
       options.deps,
       () => stopped,
@@ -141,7 +137,7 @@ export async function superviseDaemonLoop(
   name: string,
   run: () => Promise<void>,
   logger: Logger,
-  deps: Pick<CliDependencies, 'clock'>,
+  deps: Pick<AppDependencies, 'clock'>,
   stopped: () => boolean,
 ): Promise<void> {
   for (;;) {
