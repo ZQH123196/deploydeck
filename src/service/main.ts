@@ -97,7 +97,7 @@ const handle = await startHttpService({
   kill: {
     kill: () => pageCoordinator.kill(),
   },
-  execute: async ({ argv, write }) => {
+  execute: async ({ argv, cwd, write }) => {
     const name = commandNameOf(argv)
     let lease: ReturnType<typeof pageCoordinator.acquire>
     try {
@@ -114,6 +114,18 @@ const handle = await startHttpService({
     try {
       const deps = createRealCliDependencies({
         accessGate,
+        commandOrigin: 'service',
+        // 超时与被 kill 在执行收尾之后才判定，结论交给命令记录写进结束行。
+        commandOutcome: () => {
+          const reason = lease.abortReason()
+          if (reason === null) {
+            return null
+          }
+          return {
+            outcome: reason === 'killed' ? 'aborted' : 'timeout',
+            detail: `${name} 已运行超过 ${formatRunningFor(timeoutFor(argv))}。`,
+          }
+        },
         stdout: { write: (text: string) => write('stdout', text) },
         stderr: { write: (text: string) => write('stderr', text) },
         terminalStreams: {
@@ -128,7 +140,7 @@ const handle = await startHttpService({
         // 服务内命令一律不抢前台。只有 login 需要人看见窗口。
         backgroundLaunch: name !== 'login',
       })
-      code = await executeCommand(argv, deps)
+      code = await executeCommand(argv, deps, { cwd })
     } finally {
       lease.release()
     }

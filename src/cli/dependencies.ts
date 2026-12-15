@@ -27,10 +27,16 @@ import {
   type InstanceStatusProbe,
 } from '../console/instance-list.js'
 import type { ConsoleRuntimeContext } from '../console/ports.js'
+import type { CommandOrigin } from '../domain/command-journal.js'
 import type { Profile } from '../domain/profile.js'
 import type { Project } from '../domain/project.js'
 import { ConfigError, InstanceNotRunningError } from '../errors.js'
 import { createStderrLogger, type Logger } from '../logging/logger.js'
+import {
+  createCommandJournal,
+  type CommandJournal,
+  type CommandOutcomeHint,
+} from '../logging/command-journal.js'
 import { AUTODL_CAPABILITIES, AUTODL_PROVIDER_ID, openAutodlProvider } from '../providers/autodl/runtime.js'
 import type { Provider, ProviderCapabilities } from '../providers/provider.js'
 import {
@@ -53,6 +59,7 @@ import type {
   SshShellPort,
 } from '../ssh/ports.js'
 import type { StateStore } from '../state/ports.js'
+import { createCommandJournalStore } from '../state/command-journal-store.js'
 import { createStateStore } from '../state/store.js'
 import { systemClock, type Clock } from '../util/clock.js'
 import type { OutputStream } from './output.js'
@@ -148,6 +155,13 @@ export interface CliDependencies {
   readonly clock: Clock
   /** 结构化日志。人读进度与引擎日志都走它（stderr）。 */
   readonly logger: Logger
+  /**
+   * 命令记录的切面。
+   *
+   * 判据（ADR-0006）：在 `executeCommand` 外层调用一次，覆盖全部命令。
+   * 不给时命令照常执行，只是不落命令记录。验收用例的假依赖就是这样。
+   */
+  readonly commandJournal?: CommandJournal
   /** JSON 结果与人类可读结果的出口。 */
   readonly stdout: OutputStream
   /** 进度、日志与错误信息的出口。 */
@@ -274,6 +288,14 @@ export interface RealCliDependenciesOptions {
   readonly keepPage?: boolean
   /** 中止信号。命令超时与 `kill` 经它传到控制台动作边界。 */
   readonly abortSignal?: AbortSignal
+  /**
+   * 命令记录的发起方。服务内命令传 `service`，本进程执行的传 `cli`。
+   */
+  readonly commandOrigin?: CommandOrigin
+  /**
+   * 服务给的中止结论。超时与被 `kill` 要等执行收尾才能判定，只有服务知道。
+   */
+  readonly commandOutcome?: () => CommandOutcomeHint | null
   /**
    * 复用外部已建好的访问闸门。
    *
@@ -452,12 +474,25 @@ export function createRealCliDependencies(
       }
     }
 
+  // 命令记录：一次依赖装配对应一条命令的行程。服务内每条命令新建一份依赖。
+  const commandJournal = createCommandJournal({
+    store: createCommandJournalStore(newStateStore()),
+    now: () => clock.now(),
+    origin: options.commandOrigin ?? 'cli',
+    page: () => {
+      const targetId = options.consolePage?.targetId ?? null
+      return targetId === null ? null : { targetId, url: consoleInstanceListUrl }
+    },
+    ...(options.commandOutcome === undefined ? {} : { outcomeHint: options.commandOutcome }),
+  })
+
   return {
     configDir,
     stateDir,
     consoleUrl: consoleInstanceListUrl,
     clock,
     logger,
+    commandJournal,
     stdout,
     stderr,
     terminalStreams: options.terminalStreams ?? { stdin: process.stdin, stdout: process.stdout },

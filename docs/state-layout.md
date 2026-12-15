@@ -36,7 +36,7 @@
 │   └── <instanceId>/
 │       └── addresses.log      读命令的完整输出
 ├── ledger.jsonl               账本，一行一个实例生命周期，只追加
-├── actions.jsonl              动作记录，一行一个 power / switch / shell --，只追加
+├── commands.jsonl             命令记录，一行一条开始或结束，只追加（ADR-0006）
 ├── access/
 │   └── events.jsonl           控制台访问与许可事件，一行一条，只追加
 ├── idle-guard/
@@ -59,7 +59,7 @@
 | `probe/<instanceId>/` | 探测的证据目录。探测命令 `true` 没有输出，目录里没有产物 | `probe` 命令 |
 | `addresses/<instanceId>/addresses.log` | 读入口地址命令的完整输出 | `addresses` 命令 |
 | `ledger.jsonl` | 账本 | 账本存储（工单 11） |
-| `actions.jsonl` | 动作记录：`power`、`switch`、`shell --` 的起止时刻、耗时、形态与退出码 | `power` / `switch` / `shell` 命令 |
+| `commands.jsonl` | 命令记录：一条命令两行（开始、结束）。含命令名、完整参数、起止时刻、耗时、退出码、结论、错误码与页面 | CLI 与服务进程，`executeCommand` 外层统一写（ADR-0006） |
 | `access/events.jsonl` | 控制台访问与许可事件：时刻、域名、profile、动作、原因、结果、许可过期时刻 | 服务进程内的访问闸门 |
 | `idle-guard/next-access.json` | 空闲退避的下一次控制台访问时刻 | `idle-guard` 循环 |
 | `ssh-known-hosts.txt` | SSH 主机密钥指纹 | SSH 通道（工单 07） |

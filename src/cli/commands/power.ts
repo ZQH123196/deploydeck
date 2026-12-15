@@ -6,7 +6,6 @@ import { writeJson, writeLine } from '../output.js'
 import {
   createCommandStores,
   formatPowerOnMode,
-  recordAction,
   requireProfile,
   type CommandContext,
 } from './shared.js'
@@ -27,7 +26,8 @@ import {
  * - 关机失败（返回后状态不是已关机）抛 `PowerOffFailedError`，不是 `PowerOnFailedError`：
  *   `--off` 路径上报「开机失败」会让读日志的人找错方向。
  * - 写入磁盘的有两处：控制台截图落 `<stateDir>/power/<instanceId>`；
- *   动作起止与耗时追加一行到 `<stateDir>/actions.jsonl`。不写计划与账本。
+ *   起止与结论由命令记录统一写 `<stateDir>/commands.jsonl`（ADR-0006）。
+ *   本命令只往记录里补目标形态。不写计划与账本。
  *
  * 证据目录只有一段固定名、不含时间戳：`power` 不是流水线动作，不需要独立现场目录。
  * 同一实例反复开关机会覆盖同名截图，这是有意的：最关心的是最近一次发生了什么。
@@ -125,7 +125,6 @@ export async function runPowerCommand(
 
   // 会话生命周期交给 `withProvider`：开、调、关各一次，命令不自己管。
   // 判据：所有用到 provider 的代码都在这个回调里，不把 provider 或它的中间结果提到外面。
-  const startedAtMs = context.deps.clock.now()
   try {
     const result = await context.deps.withProvider(logDir, async (provider) => {
       // 控制台列表不自动刷新，读之前先让它取一次新数据。
@@ -149,13 +148,7 @@ export async function runPowerCommand(
     })
 
     assertFinalStatus(result)
-    await recordAction(context, {
-      kind: 'power',
-      instanceId: options.instanceId,
-      startedAtMs,
-      outcome: 'succeeded',
-      powerOnMode: result.powerOnMode,
-    })
+    context.deps.commandJournal?.note({ powerOnMode: result.powerOnMode })
     context.deps.logger.info('power.done', {
       instanceId: result.instanceId,
       action: result.action,
@@ -164,14 +157,8 @@ export async function runPowerCommand(
     })
     emitPowerResult(context, result)
   } catch (error) {
-    // 失败也记一行：耗时的分布里失败动作同样占时间，缺了它统计会偏。
-    await recordAction(context, {
-      kind: 'power',
-      instanceId: options.instanceId,
-      startedAtMs,
-      outcome: 'failed',
-      powerOnMode: targetMode,
-    })
+    // 失败也补形态：耗时与结论由命令记录统一写，缺形态就分不清有卡还是无卡。
+    context.deps.commandJournal?.note({ powerOnMode: targetMode })
     throw error
   }
 }

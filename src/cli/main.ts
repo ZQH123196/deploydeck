@@ -12,6 +12,7 @@ import {
   NotImplementedError,
   type ExitCode,
 } from '../errors.js'
+import type { CommandOutcomeHint } from '../logging/command-journal.js'
 import { createRealCliDependencies, type CliDependencies } from './dependencies.js'
 import { DEFAULT_PLAN_GUARD_INTERVAL_MINUTES, runPlanGuardCommand } from './commands/plan-guard.js'
 import {
@@ -651,18 +652,42 @@ export async function runCli(
  *
  * 两种调用方：本进程直接执行（`runCli`）与常驻服务。
  * 服务可以并发执行命令，每一条都有自己的控制台标签页，不需要再取一次单实例锁。
+ *
+ * 命令记录（ADR-0006）包在这里：开始行落盘后才执行，收尾后写结束行。
+ * 本地与服务都经过这个函数，所以记录只有一个出口。
  */
 export async function executeCommand(
   argv: readonly string[],
   deps: CliDependencies,
+  options: { readonly cwd?: string } = {},
 ): Promise<ExitCode> {
-  const program = buildProgram(deps)
+  const journal = deps.commandJournal
+  await journal?.begin({
+    command: firstPositional(argv),
+    argv,
+    cwd: options.cwd ?? process.cwd(),
+  })
+  let exitCode: ExitCode
+  let failure: unknown
+  let hint: CommandOutcomeHint | undefined
   try {
+    const program = buildProgram(deps)
     await program.parseAsync(['node', 'deploydeck', ...argv])
-    return EXIT_OK
+    exitCode = EXIT_OK
   } catch (error: unknown) {
-    return reportError(deps, error)
+    failure = error
+    exitCode = reportError(deps, error)
+    // 参数错误是用法错误，不是崩溃。放进记录要能一眼分清。
+    if (error instanceof CommanderError && exitCode !== EXIT_OK) {
+      hint = { outcome: 'failed', detail: error.message }
+    }
   }
+  await journal?.finish({
+    exitCode,
+    ...(failure === undefined ? {} : { error: failure }),
+    ...(hint === undefined ? {} : { hint }),
+  })
+  return exitCode
 }
 
 /** 模块被当脚本执行时才启动。被测试 import 时不执行。 */

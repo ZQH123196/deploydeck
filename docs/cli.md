@@ -73,6 +73,52 @@ deploydeck status --json
 | `plan extend` | 未实现（Phase 3），退出码 2 |
 | `ledger` | 未实现（Phase 3），退出码 2 |
 
+### 1.4 命令记录
+
+一切命令都记，不分读命令与写命令，不分本进程执行与服务内执行。判据见 ADR-0006。
+
+1. 记的是命令本身，不是页面动作。页面动作仍在 `access/events.jsonl`。
+2. 一条命令两行：开始一行、结束一行，两行用 `id` 配对。
+3. 开始行先落盘，再执行命令。进程被杀也看得到跑到哪一步。
+4. 落点 `<状态目录>/commands.jsonl`，一行一条，只追加。
+5. 一条命令一个 `outcome`，取值：`succeeded`、`failed`、`human-required`、`timeout`、`aborted`、`crashed`。
+
+字段：
+
+| 字段 | 出现位置 | 含义 |
+|---|---|---|
+| `phase` | 两行 | `start` 或 `end` |
+| `id` | 两行 | 配对标识 |
+| `at` | 两行 | 时刻，北京时间 ISO 串 |
+| `command` | 两行 | 命令名。没有位置参数时为空串 |
+| `argv` | 开始行 | 完整参数。凭据值已替换 |
+| `origin` | 开始行 | `service` 或 `cli` |
+| `cwd` | 开始行 | 发起进程的工作目录 |
+| `pid` | 开始行 | 发起进程号 |
+| `page` | 两行 | 用到的控制台页面：`targetId` 与 `url`。没有页面时为 `null` |
+| `durationMs` | 结束行 | 起止之间的毫秒数 |
+| `exitCode` | 结束行 | CLI 退出码：0、1、2 |
+| `outcome` | 结束行 | 结论，见上 |
+| `errorCode` | 结束行 | 错误码。成功时为 `null` |
+| `detail` | 结束行 | 人可读结论。成功时为 `null` |
+| `remoteExitCode` | 结束行 | 远端进程退出码。只有 `shell --` 有 |
+| `powerOnMode` | 结束行 | 目标形态。`power`、`switch` 有 |
+
+示例：
+
+```json
+{"phase":"start","id":"9f1c","at":"2026-12-13T12:00:00.000+08:00","command":"power","argv":["power","af9c-1","--off"],"origin":"service","cwd":"/srv/deploydeck","pid":4123,"page":{"targetId":"A1B2","url":"https://www.autodl.com/console/instance/list"}}
+{"phase":"end","id":"9f1c","at":"2026-12-13T12:00:42.000+08:00","command":"power","durationMs":42000,"exitCode":0,"outcome":"succeeded","errorCode":null,"detail":null,"page":{"targetId":"A1B2","url":"https://www.autodl.com/console/instance/list"},"powerOnMode":"no-gpu"}
+```
+
+判据：
+
+1. `power` 的开机成功与失败看 `outcome` 与 `exitCode` 两栏，不看人读输出。
+2. 超时与被 `kill` 由服务判定：命令已正常收尾也记 `timeout` 或 `aborted`。
+3. 参数错误记 `failed`，不记 `crashed`。`crashed` 只给未预料的异常。
+4. `--password`、`--token`、`--secret` 这类开关的值记成 `***`。凭据只记引用名。
+5. 只记真正执行的命令。连不上服务时命令没有执行，也就没有记录，只报 `SERVICE_UNAVAILABLE`。
+
 ## 2. 命令
 
 ### 2.1 `profile list`
@@ -437,7 +483,7 @@ deploydeck shell <instanceId> -- <command...>
 **不做的检查**：
 
 - 不校验计划。计划外手工开机的实例照样能连。
-- 不读单价、不设定时关机、不写账本。非交互形态只追加一行动作记录，不改 Run 记录。
+- 不读单价、不设定时关机、不写账本。非交互形态只补一条命令记录的字段，不改 Run 记录。
 - 不自动开机。要连已关机实例，先自己把它开起来。
 
 **交互形态的会话行为**：
@@ -456,8 +502,8 @@ deploydeck shell <instanceId> -- <command...>
 4. 完整输出落盘到 `<状态目录>/shell/<instanceId>/command.log`。`exec` 只回尾部摘要，本地不攒全量。
 5. 人读模式回读落盘文件全文写进终端，不写尾部摘要。输出非空时末尾补一行完整输出的路径。
 6. `--json` 模式只输出一个对象，`stderrTail` 非空时写 stderr。
-7. 动作记录：起止时刻、耗时与远端退出码追加一行到 `<状态目录>/actions.jsonl`。
-   交互形态不记：会话起止由人决定，引擎不判断人什么时候开始干活。
+7. 远端退出码补进命令记录（见 1.4 节）的 `remoteExitCode` 一栏。远端退出码与 CLI 退出码不是一回事。
+   交互形态不补：会话起止由人决定，引擎不判断人什么时候开始干活。
 
 **退出码**：
 
@@ -544,7 +590,7 @@ deploydeck power <instanceId> (--on | --off) [--gpu | --no-gpu] [--profile <id>]
    有卡开机失败时，错误消息末尾附下一步：销毁该实例后重新执行 `run-deploy`，
    `run` 按 `cloneSourceInstanceName` 克隆一台新的有卡实例。控制台只给自由文本提示，
    所以不按文案判定，所有有卡开机失败都附同一句。
-5. 控制台截图落 `<状态目录>/power/<instanceId>/`；起止时刻与耗时追加一行到 `<状态目录>/actions.jsonl`。
+5. 控制台截图落 `<状态目录>/power/<instanceId>/`；起止、结论与目标形态由命令记录统一写（见 1.4 节）。
    同一实例反复开关会覆盖同名截图。
 
 `--json` 输出形状：
@@ -575,7 +621,7 @@ deploydeck switch <instanceId> (--gpu | --no-gpu) [--json]
 2. 实例已经是目标形态且运行中时直接返回，不关机重开。重复关机会打断正在跑的服务。
 3. 切换后实例仍在，`instanceId` 不变。本命令没有任何销毁动作。
 4. 不读单价、不读单价缓存、不写计划与账本。形态换了单价不同，不判成单价漂移。
-   起止时刻与耗时追加一行到 `<状态目录>/actions.jsonl`。
+   起止与结论由命令记录统一写（见 1.4 节），本命令只补 `powerOnMode`。
 5. 关机后状态不是已关机即 `POWER_OFF_FAILED`（退出码 1），切换中止。
 6. 复验形态不一致即 `INSTANCE_FORM_MISMATCH`（退出码 2）。实例已保留，未销毁。
    形态取自状态格标记：`无卡模式` 是无卡；`GPU充足` 是有卡（已关机且主机有空闲卡）；

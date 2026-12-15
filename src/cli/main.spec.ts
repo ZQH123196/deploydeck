@@ -838,3 +838,65 @@ describe('单实例：同时只能跑一个 deploydeck', () => {
     expect(code).toBe(0)
   })
 })
+
+describe('CLI：命令记录', () => {
+  /** 读回 `commands.jsonl`，按行解析。 */
+  async function readRecords(fixture: CliFixture): Promise<Record<string, unknown>[]> {
+    const text = await fs.readFile(join(fixture.stateDir, 'commands.jsonl'), 'utf8')
+    return text
+      .split('\n')
+      .filter((line) => line.length > 0)
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+  }
+
+  it('一条命令落两行：开始行先写，结束行带结论与耗时', async () => {
+    const fixture = await createFixture()
+
+    const code = await fixture.run(['status'])
+
+    expect(code).toBe(0)
+    const records = await readRecords(fixture)
+    expect(records).toHaveLength(2)
+    expect(records[0]).toMatchObject({
+      phase: 'start',
+      command: 'status',
+      argv: ['status'],
+      origin: 'cli',
+    })
+    expect(records[1]).toMatchObject({
+      phase: 'end',
+      id: records[0]?.['id'],
+      command: 'status',
+      exitCode: 0,
+      outcome: 'succeeded',
+    })
+  })
+
+  it('参数错误的命令也留记录：结论为 failed，退出码 1', async () => {
+    const fixture = await createFixture()
+
+    const code = await fixture.run(['no-such-command'])
+
+    expect(code).toBe(1)
+    const records = await readRecords(fixture)
+    expect(records).toHaveLength(2)
+    expect(records[1]).toMatchObject({
+      phase: 'end',
+      command: 'no-such-command',
+      exitCode: 1,
+      outcome: 'failed',
+    })
+  })
+
+  it('--help 也留记录：没有命令名，结论为 succeeded', async () => {
+    const fixture = await createFixture()
+
+    const code = await fixture.run(['--help'])
+
+    expect(code).toBe(0)
+    const records = await readRecords(fixture)
+    expect(records).toHaveLength(2)
+    expect(records[0]).toMatchObject({ command: '', argv: ['--help'] })
+    expect(records[1]).toMatchObject({ exitCode: 0, outcome: 'succeeded' })
+  })
+})

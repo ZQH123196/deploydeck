@@ -321,11 +321,11 @@ describe('switch：判据 2（单价变化不触发漂移判定）', () => {
     // Act
     await runSwitchCommand({ deps: harness.deps, json: false }, options({ targetMode: 'no-gpu' }))
 
-    // Assert：单价端口一次都没被调用；状态目录里只有 switch 证据目录与动作记录，
+    // Assert：单价端口一次都没被调用；状态目录里只有 switch 证据目录，
     // 没有新增计划、账本、单价缓存这类与钱相关的文件。
     expect(harness.calls).not.toContain('readPriceQuote')
     const after = await listStateEntries(harness.stateDir)
-    expect(after).toEqual(['actions.jsonl', 'switch'])
+    expect(after).toEqual(['switch'])
     expect(before).toEqual([])
   })
 })

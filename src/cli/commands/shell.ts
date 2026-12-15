@@ -9,7 +9,7 @@ import {
 import type { SshCommandPort, SshExecResult, SshShellPort, TerminalSize } from '../../ssh/ports.js'
 import { formatShellBanner, readTerminalSize } from '../../ssh/shell-channel.js'
 import { writeJson, writeLine } from '../output.js'
-import { recordAction, type CommandContext } from './shared.js'
+import { type CommandContext } from './shared.js'
 
 /**
  * `shell`：连到运行中实例的交互式终端。
@@ -174,8 +174,9 @@ async function runInteractiveShell(
  * - 人读模式把**完整输出**写到终端（读回 `logPath`），不写尾部摘要。摘要只给 `--json`。
  * - 人读模式下输出不是 0 字节时，末尾补一行完整输出的位置：屏幕可能被滚掉。
  * - 退出码只取远端退出码。`null`（超时被杀或对端没发退出码）按失败处理，不当成 0。
- * - 非交互形态写一行动作记录到 `<stateDir>/actions.jsonl`：起止时刻与远端退出码。
- *   交互形态不写：会话起止由人决定，引擎不判断人什么时候开始干活（ADR-0047）。
+ * - 非交互形态把远端退出码补进命令记录（`<stateDir>/commands.jsonl`，ADR-0006）。
+ *   远端退出码与 CLI 退出码不是一回事，记录里分两栏。
+ *   交互形态不补：会话起止由人决定，引擎不判断人什么时候开始干活。
  * - `--json` 与「非 0 即抛 `ShellFailedError`」互斥：JSON 要能读到非 0 退出码本身，
  *   抛错则 stdout 只剩一个对象、退出码仍由 `ShellFailedError` 裁决。
  */
@@ -191,9 +192,8 @@ async function runSingleCommand(
     options.instanceId,
     SHELL_COMMAND_OUTPUT_FILE,
   )
-  const startedAtMs = context.deps.clock.now()
   const ssh = await openCommandPort(context, options)
-  // 退出码先落变量：失败路径也要把它带进动作记录，两种结局共用一个值。
+  // 退出码先落变量：失败路径也要把它带进命令记录，两种结局共用一个值。
   let exitCode: number | null = null
   try {
     requireRunningInstance(await ssh.readStatus(options.instanceId))
@@ -204,24 +204,12 @@ async function runSingleCommand(
     exitCode = result.exitCode
     await emitCommandResult(context, options, remoteCommand, result, logPath, streams)
   } catch (error) {
-    await recordAction(context, {
-      kind: 'shell',
-      instanceId: options.instanceId,
-      startedAtMs,
-      outcome: 'failed',
-      exitCode,
-    })
+    context.deps.commandJournal?.note({ remoteExitCode: exitCode })
     throw error
   } finally {
     await ssh.close()
   }
-  await recordAction(context, {
-    kind: 'shell',
-    instanceId: options.instanceId,
-    startedAtMs,
-    outcome: exitCode === 0 ? 'succeeded' : 'failed',
-    exitCode,
-  })
+  context.deps.commandJournal?.note({ remoteExitCode: exitCode })
 }
 
 /**

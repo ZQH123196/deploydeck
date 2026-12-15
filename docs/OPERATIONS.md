@@ -628,8 +628,8 @@ deploydeck shell <instanceId> -- '<命令>'
 4. 超时 600 秒。超时即报 `SHELL_FAILED`，退出码 2，远端命令是否已生效未知。
 5. 远端退出码为 0 才算成功。非 0 时报 `SHELL_FAILED`，退出码 2。
 6. 没拿到远端退出码时报 `SHELL_FAILED`，退出码 2。必须人工核对，不当成 0。
-7. 这一步不进 Run 记录、不写账本。起止时刻与耗时追加一行到 `<状态目录>/actions.jsonl`；
-   完整输出落在 `shell/<instanceId>/command.log`。
+7. 这一步不进 Run 记录、不写账本。起止与结论由命令记录统一写（见 [CLI 命令面](cli.md) 的命令记录一节），
+   远端退出码补进同一行的 `remoteExitCode`；完整输出落在 `shell/<instanceId>/command.log`。
 8. `--json` 模式只输出尾部摘要，全文在 `command.log`；`command` 字段是命令原文，不是包装后的字符串。
 
 装环境、下载模型这类可能超过 600 秒又不确定耗时的动作，用 §6.1 的交互终端执行。

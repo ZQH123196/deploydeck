@@ -21,10 +21,12 @@ import { loadProject } from '../config/project-loader.js'
 import { createRunStore, RUNS_DIRECTORY } from '../engine/run-store.js'
 import { ConfigError, LoginRequiredError, type ExitCode } from '../errors.js'
 import type { Logger } from '../logging/logger.js'
+import { createCommandJournal } from '../logging/command-journal.js'
 import { createPlanStore } from '../plan/plan-store.js'
 import type { Provider, ProviderCapabilities } from '../providers/provider.js'
 import type { SshExecOptions, SshExecResult } from '../ssh/ports.js'
 import { createLedgerStore, type LedgerStore } from '../state/ledger-store.js'
+import { createCommandJournalStore } from '../state/command-journal-store.js'
 import type { LedgerEntry } from '../state/ledger.js'
 import { createStateStore } from '../state/store.js'
 import type { StateStore } from '../state/ports.js'
@@ -335,6 +337,14 @@ export async function createFixture(options: FixtureOptions = {}): Promise<CliFi
     consoleUrl: 'https://www.autodl.com/console/instance/list',
     clock,
     logger,
+    // 验收用例也走命令记录：断言可以直接读 commands.jsonl。
+    // 页面固定为 null：假 provider 不碰浏览器。
+    commandJournal: createCommandJournal({
+      store: createCommandJournalStore(stateStore),
+      now: () => clock.now(),
+      origin: 'cli',
+      page: () => null,
+    }),
     stdout: stdoutStream,
     stderr: stderrStream,
     // `shell` 的人读输出走终端流；测试里也收进 stdout，断言与以前一致。

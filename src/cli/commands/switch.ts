@@ -8,7 +8,7 @@ import {
 import type { PowerOnMode, PowerPort } from '../../console/ports.js'
 import type { Provider } from '../../providers/provider.js'
 import { writeJson, writeLine } from '../output.js'
-import { formatPowerOnMode, recordAction, type CommandContext } from './shared.js'
+import { formatPowerOnMode, type CommandContext } from './shared.js'
 import { matchesTargetPowerOnMode } from './power.js'
 
 /**
@@ -24,7 +24,8 @@ import { matchesTargetPowerOnMode } from './power.js'
  *    形态换了单价自然不同，把这次差价判成「单价漂移」就会误删实例。
  * 3. 任一步失败时停下并保留实例，不销毁。失败后不重试、不回滚形态，
  *    实例停在那一刻的状态，由人决定下一步。
- * 4. 写盘只有证据目录与 `<stateDir>/actions.jsonl` 的一行动作记录：不写计划、不写账本。
+ * 4. 写盘只有证据目录；起止与结论由命令记录统一写 `<stateDir>/commands.jsonl`（ADR-0006），
+ *    本命令只补目标形态。不写计划、不写账本。
  * 5. 失败码按失败环节给，不按命令名给：关机后状态不对是 `POWER_OFF_FAILED`，
  *    不是 `CONFIG_INVALID`。配置错是「让人去改配置文件」，这条是运行期事实不符。
  *
@@ -142,7 +143,6 @@ export async function runSwitchCommand(
   // 会话生命周期交给 `withProvider`：开、调、关各一次，命令不自己管。
   // 判据：关机、开机、复验三次调用都在这个回调里。不把 provider 存到外部变量 ——
   // 那样回调返回后 provider 已被关掉，外层再用它就是用一个死端口。
-  const startedAtMs = context.deps.clock.now()
   try {
     const result = await context.deps.withProvider(logDir, async (provider) => {
       const ports: SwitchPowerPorts = {
@@ -163,13 +163,7 @@ export async function runSwitchCommand(
       } satisfies SwitchCommandResult
     })
 
-    await recordAction(context, {
-      kind: 'switch',
-      instanceId: options.instanceId,
-      startedAtMs,
-      outcome: 'succeeded',
-      powerOnMode: result.targetMode,
-    })
+    context.deps.commandJournal?.note({ powerOnMode: result.targetMode })
     context.deps.logger.info('switch.done', {
       instanceId: result.instanceId,
       targetMode: result.targetMode,
@@ -178,13 +172,7 @@ export async function runSwitchCommand(
     })
     emitSwitchResult(context, result)
   } catch (error) {
-    await recordAction(context, {
-      kind: 'switch',
-      instanceId: options.instanceId,
-      startedAtMs,
-      outcome: 'failed',
-      powerOnMode: options.targetMode,
-    })
+    context.deps.commandJournal?.note({ powerOnMode: options.targetMode })
     throw error
   }
 }
