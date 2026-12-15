@@ -34,7 +34,11 @@ MCP 发布仓只有打包产物（`index.js`、`cli.js`、`config.d.ts`）。
 ## 浏览器二进制
 
 本仓用 `connectOverCDP` 接 Windows Chrome，不启动 Playwright 自带浏览器。
-因此**不需要** `playwright install`。
+因此 trace 录制与 `playwright show-trace` 查看都**不需要** `playwright install`。
+
+只有可选的 `playwright trace snapshot <action-id>`（对已保存的 DOM 快照离线 eval/截图）会启动 Playwright 自带
+headless 浏览器，需要 `pnpm exec playwright install chromium` 安装与当前锁定版本匹配的二进制；
+未安装时该命令会提示缺浏览器，不影响录制与 Trace Viewer 查看。
 
 单元测试也不启动浏览器：它们只测页面判据与端口契约。
 
@@ -66,16 +70,81 @@ agent 侧的接法：设置 `DEPLOYDECK_MCP=1` 后调用服务 `POST /mcp`（Str
 `GET /v1/mcp/status` 查看开关与会话数）；`tools/call` 会占用页面协调器租约，
 调用记录落对应动作目录的 `mcp/calls.jsonl`。旧 stdio `deploydeck mcp` 已删除（ADR-0009）。
 
+## trace 录制与回看（`DEPLOYDECK_TRACE=1`）
+
+默认关闭。开关是环境变量 `DEPLOYDECK_TRACE`：未设置或 `0` 关闭，`1` 打开；其它值装配期抛
+`ConfigError`（退出码 2）。打开后，控制台动作会额外产出 Playwright trace，落证据目录的 `traces/`：
+
+```text
+<证据目录>/traces/
+├── index.jsonl                 一行一次录制（id/label/起止/actionStatus/traceStatus/traceFile/traceError）
+└── <traceId>-<label>.zip       Playwright trace（时间线、截图、DOM 快照、网络、控制台、动作分组）
+```
+
+证据目录与动作对应关系见 [状态目录布局](../../state-layout.md) 第 2.3 节；要点：
+
+- `run` → `runs/<runId>/traces/`（整次 run 一份，provider 调用为内部分组）
+- `power`/`switch`/`creds`/`tunnel`/`shell` → `<动作名>/<instanceId>/traces/`
+- `status`/`balance`/`idle-guard`/`plan-guard`/`login`/MCP → 各自固定证据目录的 `traces/`（不写 `runs/` 根）
+
+怎么工作：
+
+1. 在既有 CDP 连接返回的 `BrowserContext` 上调 `tracing.start({ screenshots: true, snapshots: true, sources: true })`。
+   不新开浏览器、不调用 `Page.bringToFront`；`screenshots` 走 Playwright 自己的 CDP screencast。
+   实测最小化 Windows Chrome 录制期间窗口保持 `minimized`，自带截图 screencast 与 tracing 可同时工作。
+2. `evaluate`、网络、控制台消息与 DOM 快照由 Playwright 自动记录。
+3. 点击/输入仍走原始 CDP 事件（ADR-0001 的可靠性与等待上限不变），Playwright 看不见它们；
+   因此在通道外层用 `tracing.group` 标出 `deploydeck click <selector>`、`deploydeck type <selector>`、
+   `deploydeck waitFor <selector>`、`deploydeck screenshot <file>` 等动作分组。
+4. 失败语义：录制启动/分组/落盘失败写 `index.jsonl` 的 `traceStatus: "failed"` 与 `traceError` 并打
+   `console.trace.failed` error 日志；不改写原动作返回值，原动作抛错时原错误原样抛出。同一浏览器并发录制后到者记失败但仍执行动作。
+   结束录制超时 15 秒。详见 [ADR-0010](../../adr/0010-playwright-trace-recording.md)。
+
+### 打开查看
+
+在仓库目录下（无需启动服务）：
+
+```bash
+# 图形回看：启动本地 Trace Viewer，打开 http://localhost:9324
+pnpm exec playwright show-trace --port 9324 <证据目录>/traces/<file>.zip
+
+# 命令行检查（不需要浏览器二进制）
+pnpm exec playwright trace open <trace.zip>
+pnpm exec playwright trace actions
+pnpm exec playwright trace requests
+pnpm exec playwright trace console
+pnpm exec playwright trace errors
+pnpm exec playwright trace action <action-id>
+pnpm exec playwright trace close
+```
+
+Trace Viewer 里可以按时间线回放整段动作、看每个动作前后的截图与 DOM 快照、网络请求/响应与控制台输出。
+
+### 重放范围与边界
+
+- **支持（离线回看/检查）**：Trace Viewer 时间线回放、截图、DOM 快照、网络、控制台、动作树；
+  `playwright trace` CLI 检查；装有匹配 headless 浏览器时 `playwright trace snapshot <action-id> [--phase before|after] -- eval|screenshot`
+  可以对冻结的 DOM 快照离线查询/截图（可选，需要 `playwright install chromium`）。
+- **不支持（本版取舍）**：
+  1. 不把 trace 当脚本对真实控制台重放点击/输入。Playwright 没有 trace→action 执行器；真实控制台写动作有副作用，
+     还会绕过控制台访问闸门与幂等判断。
+  2. 不额外录 HAR 或视频。trace 已含网络与控制台；HAR/视频在既有 CDP 上下文与最小化约束下收益低、落盘成本高。
+  3. trace 的 DOM 快照只在 Playwright 记录到的 Evaluate 等动作上，原始 CDP 点击没有独立快照，但前后紧邻的
+     Evaluate 快照、screencast 帧与 `deploydeck click ...` 分组足以回看。
+- 注意事项：trace 录的是浏览器上下文，可能包含同上下文其它标签页的活动；DOM/截图/网络/控制台可能含登录态或实例信息，
+  状态目录与 trace 按敏感证据保存，不提交、不外发。当前不做自动清理，由人按需删除。
+
 ## 实测结论
 
-最小化窗口里的实测数据见《最小化窗口里的实测结论》。
+最小化窗口里的实测数据见《最小化窗口里的实测结论》。trace 验证记录见
+[trace-verification.md](trace-verification.md)（2026-12-16：最小化 Windows Chrome 与真实 AutoDL 只读动作均产出可打开 trace）。
 
 一句话：帧被节流到每秒 2 帧，没停；点击照常成功，耗时约 1.8 秒；
 四个反节流开关没有可测量的作用，保留作零成本保险。
 
 ## 抓取日期
 
-2026-12-05。
+2026-12-05；trace 录制一节更新于 2026-12-16。
 
 ## 更新方式
 

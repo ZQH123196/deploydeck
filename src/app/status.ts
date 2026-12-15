@@ -72,13 +72,16 @@ async function readInstanceSnapshots(
   deps: AppDependencies,
   stores: AppStores,
 ): Promise<readonly ConsoleInstanceSnapshot[]> {
-  const logDir = await stores.stateStore.resolve(RUNS_DIRECTORY)
-  const session = await deps.openProvider({ logDir })
-  try {
-    return await session.provider.listInstances({ refresh: true })
-  } finally {
-    await session.close()
-  }
+  // 状态查询是只读动作：不开 trace 时不创建任何证据目录，保持旧行为。
+  const logDir =
+    deps.traceEnabled === true
+      ? await deps.commandEvidenceDir('status', 'console')
+      : await stores.stateStore.resolve(RUNS_DIRECTORY)
+  return await deps.withProvider(
+    logDir,
+    async (provider) => provider.listInstances({ refresh: true }),
+    { traceLabel: 'status' },
+  )
 }
 
 async function buildPlanView(

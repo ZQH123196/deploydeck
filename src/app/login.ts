@@ -31,7 +31,7 @@ export async function loginToConsole(
       `timeoutSeconds 必须是 1-3600 的整数，当前值：${String(timeoutSeconds)}。`,
     )
   }
-  const session = await deps.openConsoleSession()
+  const session = await deps.openConsoleSession({ traceLabel: 'login' })
   try {
     const result = await runLoginCommand({
       channel: session.channel,

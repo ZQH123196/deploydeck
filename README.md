@@ -45,6 +45,7 @@ deploydeck 把这些收敛成一条链路：
 |---|---|---|
 | 浏览器通道：Playwright over CDP，最小化窗口可用 | 内部通道 | 可用；单测与 typecheck 绿，真机已验证 |
 | 内嵌 Playwright MCP（`DEPLOYDECK_MCP=1`，默认关闭） | `/mcp` Streamable HTTP、`GET /v1/mcp/status` | 可用；默认关闭 |
+| Playwright trace 录制（`DEPLOYDECK_TRACE=1`，默认关闭） | 证据目录 `traces/`，用 `playwright show-trace` / `playwright trace` 查看 | 可用；最小化窗口与真实控制台只读动作已验证（ADR-0010） |
 | 部署清单（Profile / Project）校验 | `GET /v1/profiles` | 可用 |
 | 计划创建/查看 | `POST/GET /v1/plans`、`GET /v1/plans/:id` | 可用 |
 | 执行：开机复用或克隆、等 SSH 就绪、预算与余额复核、平台定时关机、逐步日志 | `POST/GET /v1/runs`、`GET /v1/runs/:id`、`POST /v1/runs/:id/cancel` | 可用（异步） |
@@ -165,6 +166,7 @@ curl -sS -X POST http://127.0.0.1:8787/v1/plans/<planId>/teardown
 | `DEPLOYDECK_PTY_SESSION_TIMEOUT_MS` | `7200000` | Web PTY 单会话最长存活时间，毫秒 |
 | `DEPLOYDECK_SERVICE_ALLOWED_ORIGINS` | 按实际端口的回环 Origin | WebSocket/REST 写请求 Origin 白名单，逗号分隔精确 Origin |
 | `DEPLOYDECK_MCP` | 未设置（关闭） | 置 `1` 启用 `/mcp` Streamable HTTP |
+| `DEPLOYDECK_TRACE` | 未设置（关闭） | 置 `1` 录制 Playwright trace（落证据目录 `traces/`，查看方式见 `docs/refs/playwright/README.md`） |
 | `DEPLOYDECK_CONSOLE_INSTANCE_LIST_URL` | AutoDL 控制台实例列表默认地址 | 可选覆盖控制台实例列表页（Pro/容器实例两产品线不同） |
 
 仓库里的 `examples/` 是一份配置样例。把 `examples/profiles/` 与 `examples/projects/`

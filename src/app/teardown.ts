@@ -66,9 +66,8 @@ export async function teardownPlan(
   const existingEntry = await findInstanceEntry(stores.ledger, planId, instanceId)
   const accounting = existingEntry === null ? requireRunAccounting(run) : null
   const logDir = await stores.stateStore.resolve(`${RUNS_DIRECTORY}/${run.id}`)
-  const session = await deps.openProvider({ logDir })
-  try {
-    const snapshots = await session.provider.listInstances({ refresh: true })
+  return await deps.withProvider(logDir, async (provider) => {
+    const snapshots = await provider.listInstances({ refresh: true })
     const snapshot = snapshots.find((candidate) => candidate.instanceId === instanceId)
     if (snapshot === undefined) {
       if (existingEntry === null) {
@@ -81,7 +80,7 @@ export async function teardownPlan(
       recordTeardownClosed(deps, planId, instanceId, run.id, closed)
       return teardownResult(planId, instanceId, closed)
     }
-    const outcome = await session.provider.destroy(instanceId)
+    const outcome = await provider.destroy(instanceId)
     if (outcome.state === 'escalated') {
       await markPlanEscalated(stores, planId)
       throw new InstanceNotGoneError(
@@ -102,9 +101,7 @@ export async function teardownPlan(
     const closed = await closePlanWithLedger(stores, planId, instanceId, entry)
     recordTeardownClosed(deps, planId, instanceId, run.id, closed)
     return teardownResult(planId, instanceId, closed)
-  } finally {
-    await session.close()
-  }
+  }, { traceLabel: 'teardown' })
 }
 
 function teardownResult(

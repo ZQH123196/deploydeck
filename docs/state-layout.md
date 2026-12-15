@@ -30,7 +30,8 @@ Web PTY 会话只登记在服务进程内存中，不写入状态目录；服务
 │   ├── <runId>.jsonc          执行记录：步骤、命令、退出码、耗时
 │   └── <runId>/               本次执行的证据目录
 │       ├── logs/              每步的完整命令输出
-│       ├── screenshots/       预留：按步骤截图（当前未写入）
+│       ├── screenshots/       预留：克隆失败时写入 clone-failure-*.png/json
+│       ├── traces/            Playwright trace 录制（见 2.3）
 │       └── *.png / *.jsonl    控制台动作的截图与动作日志（见 2.1）
 ├── shell/                     不带 run 的命令证据（见 2.2）
 │   └── <instanceId>/
@@ -38,6 +39,12 @@ Web PTY 会话只登记在服务进程内存中，不写入状态目录；服务
 ├── addresses/                 读入口地址的证据（见 2.2）
 │   └── <instanceId>/
 │       └── addresses.log      读命令的完整输出
+├── status/console/            状态查询的控制台证据与 traces/（见 2.3）
+├── balance/console/           余额读取的控制台证据与 traces/（见 2.3）
+├── login/session/             登录会话的控制台证据与 traces/（见 2.3）
+├── console/session/           其它服务级控制台会话的证据与 traces/（见 2.3）
+├── mcp/session/               MCP 会话的调用日志与 traces/（DEPLOYDECK_MCP=1）
+├── plan-guard/console/        无绑定 run 时的 plan-guard 证据与 traces/（见 2.3）
 ├── ledger.jsonl               账本，一行一个实例生命周期，只追加
 ├── access/
 │   └── events.jsonl           控制台访问与许可事件，一行一条，只追加
@@ -55,10 +62,18 @@ Web PTY 会话只登记在服务进程内存中，不写入状态目录；服务
 | `prices/<profileId>-<slot>.jsonc` | 单价缓存：单价、观测时刻、gpuSpec。`slot` 是开机形态，取 `gpu` 或 `no-gpu` | 执行引擎（工单 10） |
 | `runs/<runId>.jsonc` | 执行记录 | 执行引擎（工单 10） |
 | `runs/<runId>/logs/<stepId>.log` | 一步一份：控制台动作与内置判定是引擎写的开始与结束记录。`run` 没有 SSH 步骤 | 执行引擎（工单 10） |
-| `runs/<runId>/screenshots/` | 预留目录；当前没有写入者（见 2.1） | — |
+| `runs/<runId>/screenshots/` | 克隆失败证据：`clone-failure-*.png` 与同名 `.json` | 克隆动作 |
+| `runs/<runId>/traces/` | 控制台动作 trace 录制：`index.jsonl` 与 `*.zip`（见 2.3） | trace 录制器 |
+| `<动作证据目录>/traces/` | power/switch/creds/tunnel/status/balance/idle-guard/login/console/mcp/plan-guard 等动作的 trace 录制（见 2.3） | trace 录制器 |
 | `shell/<instanceId>/command.log` | `POST .../exec` 非交互命令的完整输出 | REST exec 用例 |
 | `probe/<instanceId>/` | 探测的证据目录。探测命令 `true` 没有输出，目录里没有产物 | probe 动作 |
 | `addresses/<instanceId>/addresses.log` | 读入口地址命令的完整输出 | addresses 动作 |
+| `status/console/` | 状态查询读实例列表的控制台证据目录 | 状态用例 |
+| `balance/console/` | 余额读取的控制台证据目录 | 余额用例 |
+| `login/session/` | 登录会话的控制台证据目录 | 登录用例 |
+| `console/session/` | 其它服务级控制台会话（未特别命名时）的证据目录 | 控制台会话装配 |
+| `mcp/session/` | MCP 会话的 `mcp/calls.jsonl` 与 `traces/`（`DEPLOYDECK_MCP=1`） | MCP 入口 / trace 录制器 |
+| `plan-guard/console/` | plan-guard 没有绑定 run 目录时的证据目录；不再落 `runs/` 根 | plan-guard |
 | `ledger.jsonl` | 账本 | 账本存储（工单 11） |
 | `access/events.jsonl` | 控制台访问与许可事件：时刻、域名、profile、动作、原因、结果、许可过期时刻 | 服务进程内的访问闸门 |
 | `idle-guard/next-access.json` | 空闲退避的下一次控制台访问时刻 | `idle-guard` 循环 |
@@ -94,8 +109,8 @@ WSL 下启动 Chrome 前会校验路径，落 `\\wsl.localhost\` 或 `\\wsl$\` �
 判据：执行引擎的装配自检要求 provider 的 `logDir` 落在本次 run 目录内，否则抛 `ConfigError`
 且零控制台动作。反过来，谁在打开 provider 之前没定下 run id，谁就会在第一次执行时拿到这个错误。
 
-`runs/<runId>/screenshots/` 仍由执行记录创建，但当前没有写入者：
-`StepResult.screenshotPaths` 恒为空数组，`Provider` 端口没有把截图路径回传的位置。
+`runs/<runId>/screenshots/` 仍由执行记录创建；克隆失败时写入 `clone-failure-*.png` 与同名证据 JSON，
+`StepResult.screenshotPaths` 仍恒为空数组：`Provider` 端口没有把截图路径回传的位置。
 
 ### 2.2 不带 run 的命令证据目录
 
@@ -106,19 +121,72 @@ WSL 下启动 Chrome 前会校验路径，落 `\\wsl.localhost\` 或 `\\wsl$\` �
 
 ```text
 <状态目录>/
-├── shell/<instanceId>/     exec 非交互命令的完整输出（command.log）
-├── creds/<instanceId>/     取凭据时的控制台截图与动作日志
-├── tunnel/<instanceId>/    建端口转发时的控制台证据
-├── power/<instanceId>/     开机与关机动作的截图与动作日志
-├── switch/<instanceId>/    切换开机形态的截图与动作日志
-└── runs/<runId>/           一次 run 执行的全部现场（只有这一种）
+├── shell/<instanceId>/       exec 非交互命令的完整输出（command.log）
+├── creds/<instanceId>/       取凭据时的控制台截图与动作日志
+├── tunnel/<instanceId>/      建端口转发时的控制台证据
+├── power/<instanceId>/       开机与关机动作的截图与动作日志
+├── switch/<instanceId>/      切换开机形态的截图与动作日志
+├── status/console/           状态查询的控制台证据
+├── balance/console/          余额读取的控制台证据
+├── login/session/            登录会话的控制台证据
+├── console/session/          其它服务级控制台会话的证据
+├── plan-guard/console/       plan-guard 无常驻 run 目录时的证据
+└── runs/<runId>/             一次 run 执行的全部现场（只有这一种）
 ```
 
 `runs/` 下**只允许有 `<runId>` 一级目录**。它是「一次 `run` 执行的全部现场」的唯一落点。
 动作证据塞进 `runs/` 会让这条判据失去意义：事后按 `runs/<runId>` 找不到的东西，
 就不知道该去哪找。新增动作要写证据时，按 `<动作名>/<instanceId>/` 建目录，不要进 `runs/`。
+`status`、`balance`、`plan-guard` 没有实例或 run 绑定时也使用上表的固定目录，不再把证据写进 `runs/` 根。
 
-判据：不要声称 `runs/<runId>/screenshots/` 已经有内容。
+### 2.3 控制台 trace 录制落点
+
+Playwright trace 是控制台动作的可选录制证据，默认关闭。开关是环境变量 `DEPLOYDECK_TRACE`：
+未设置或 `0` 关闭，`1` 打开；其它值在装配期抛 `ConfigError`（退出码 2）。
+关闭时行为与旧版相同：不创建 `traces/`、不写录制清单、不连浏览器录制。
+
+打开后，每次录制落在**对应证据目录**下的 `traces/`：
+
+```text
+<证据目录>/traces/
+├── index.jsonl                         一行一次录制，只追加
+└── <traceId>-<label>.zip               Playwright trace（截图/DOM 快照/网络/控制台/动作分组）
+```
+
+| 动作/范围 | 证据目录 | trace 粒度 |
+|---|---|---|
+| `run`（含其中各 provider 调用） | `runs/<runId>/` | 一次 run 一份，provider 调用是内部分组 |
+| `teardown` | 绑定该实例那次 run 的 `runs/<runId>/` | 一次动作一份 |
+| `power` / `switch` | `power/<instanceId>/` / `switch/<instanceId>/` | 一次动作一份 |
+| `creds` / `tunnel` / `shell` | `creds/<instanceId>/` / `tunnel/<instanceId>/` / `shell/<instanceId>/` | 一次控制台会话一份 |
+| `status` / `balance` | `status/console/` / `balance/console/` | 一次读取一份 |
+| `idle-guard` 单轮 / 常驻会话 | `idle-guard/rounds/` | 单轮一份；常驻会话按 provider 方法各一份 |
+| `plan-guard` | 绑定 run 的 `runs/<runId>/`，否则 `plan-guard/console/` | 单轮或常驻会话按 provider 方法一份 |
+| `login` / MCP 会话 | `login/session/` / `mcp/session/`（其它服务会话 `console/session/`） | 一次会话一份 |
+
+`traces/index.jsonl` 每行字段：
+
+| 字段 | 含义 |
+|---|---|
+| `id` | 录制 id，例如 `trace-20261216074208-e47e` |
+| `label` | 动作/范围名，例如 `run`、`power`、`provider.listInstances`、`login` |
+| `startedAt` / `finishedAt` / `durationMs` | 北京时间 ISO 与毫秒耗时 |
+| `actionStatus` | `succeeded` / `failed` / `unknown`（随会话关闭且未显式给结果时为 `unknown`） |
+| `traceStatus` | `ok` / `failed` |
+| `traceFile` | 相对证据目录的 `traces/<file>.zip`；落盘失败时为 `null` |
+| `traceError` | 录制失败原因；成功为 `null` |
+
+判据（失败语义与互斥）：
+
+1. 录制启动、分组或落盘失败时，清单写 `traceStatus: "failed"` 与 `traceError`，并打 `console.trace.failed` error 日志；
+   不静默，也不改写原动作的返回值或错误（原动作失败时原错误原样抛出）。
+2. 结束录制等待上限 15 秒；超时记失败，不阻塞动作收尾。
+3. 同一浏览器 CDP 地址同一时刻只允许一条录制；并发后到者记录制失败，动作照常执行。
+4. `traces/` 不落在配置目录；不自动清理，trace 含 DOM、截图、网络与控制台输出，按敏感证据保存。
+
+判据：不要声称 `traces/` 里一定有内容：只有设置 `DEPLOYDECK_TRACE=1` 的控制台动作才会写入。
+
+判据：不要声称 `runs/<runId>/screenshots/` 已经有完整步骤截图：只有克隆失败时会写入 `clone-failure-*` 证据。
 
 ## 3. 文件格式
 

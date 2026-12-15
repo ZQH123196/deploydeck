@@ -15,6 +15,8 @@ import { createHttpDiscovery, type CdpDiscovery, type CdpPageTarget } from './pa
 import { selectPageTarget } from './page-scripts.js'
 import { createPlaywrightChannel, type PlaywrightChannel } from './playwright-channel.js'
 import type { ConsoleChannel } from './ports.js'
+import { createConsoleTracer, type ConsoleTracer } from './trace.js'
+import { createTracedConsoleChannel } from './traced-channel.js'
 
 /**
  * 控制面门面：把 Chrome 启动、浏览器通道、内嵌 MCP、登录态判定装成单一入口。
@@ -75,6 +77,23 @@ export interface ConsoleSessionOptions {
   readonly mcpLogDir?: string
   /** 控制台访问闸门。真实运行必须给；单测可省略。 */
   readonly accessGate?: ConsoleAccessGate
+  /**
+   * Playwright trace 录制。没给或 enabled=false 时不录制，通道行为与之前完全相同。
+   * 证据落 `<logDir>/traces/`；autoStart=true 时随会话开关启停录制。
+   */
+  readonly trace?: ConsoleSessionTraceOptions
+}
+
+export interface ConsoleSessionTraceOptions {
+  readonly enabled: boolean
+  readonly logDir: string
+  /** 清单与 trace 标题里的动作名，例如 `login`、`shell`。 */
+  readonly label?: string
+  /**
+   * 打开会话即开始录制，关闭会话结束。
+   * 一次性的控制台会话用 true；长生命周期 provider 会话用 false，由每次调用自己开范围。
+   */
+  readonly autoStart?: boolean
 }
 
 export interface ConsoleSession {
@@ -84,6 +103,8 @@ export interface ConsoleSession {
   readonly pageTargetId: string
   /** 未启用内嵌 MCP 时为 undefined。 */
   readonly mcp: EmbeddedMcp | undefined
+  /** 本次会话的 trace 录制器。未启用时为空实现。 */
+  readonly trace: ConsoleTracer
   /** 判断登录态。未登录返回 false。 */
   isLoggedIn(): Promise<boolean>
   /** 未登录即抛 `LoginRequiredError`（退出码 2）。 */
@@ -188,8 +209,9 @@ export async function openConsoleSession(options: ConsoleSessionOptions): Promis
   const discovery = options.discovery ?? createHttpDiscovery(chrome.debugBaseUrl)
   const target = await resolveTargetPage(discovery, options)
 
+  const browserUrl = await discovery.browserWebSocketUrl()
   const rawChannel: PlaywrightChannel = createPlaywrightChannel({
-    browserUrl: await discovery.browserWebSocketUrl(),
+    browserUrl,
     targetPageId: () => target.id,
     allowBringToFront: options.backgroundLaunch !== true,
     ...(options.navigationTimeoutMs === undefined
@@ -205,23 +227,41 @@ export async function openConsoleSession(options: ConsoleSessionOptions): Promis
     options.abortSignal === undefined
       ? channel
       : createAbortableChannel(channel, options.abortSignal)
+
+  const traceEnabled = options.trace?.enabled === true && options.trace.logDir.length > 0
+  const tracer = createConsoleTracer({
+    enabled: traceEnabled,
+    logDir: traceEnabled ? (options.trace?.logDir ?? '') : '',
+    contextProvider: async () => await rawChannel.context(),
+    lockKey: browserUrl,
+    ...(options.logger === undefined ? {} : { logger: options.logger }),
+  })
+  if (options.trace?.autoStart === true && tracer.enabled) {
+    await tracer.begin(options.trace.label ?? 'console-session')
+  }
+  const channelWithTrace = createTracedConsoleChannel(abortable, tracer)
+
   // 页面已经在目标地址时不整页刷新：一次导航就是一次控制台访问（ADR-0005 第 7 条）。
   if (needsNavigation(target.url, options.consoleUrl)) {
-    await abortable.goto(options.consoleUrl)
+    await channelWithTrace.goto(options.consoleUrl)
   }
 
   const mcp = await openMcpIfEnabled(options, rawChannel)
 
   return {
-    channel: abortable,
+    channel: channelWithTrace,
     chrome,
     pageTargetId: target.id,
     mcp,
-    isLoggedIn: async () => decideLoginState(await readLoginProbe(abortable)) === 'logged-in',
+    trace: tracer,
+    isLoggedIn: async () =>
+      decideLoginState(await readLoginProbe(channelWithTrace)) === 'logged-in',
     ensureLoggedIn: async () => {
-      await assertLoggedIn(abortable)
+      await assertLoggedIn(channelWithTrace)
     },
     close: async () => {
+      // 先停 trace 再断连接：tracing.stop 需要浏览器连接还在。
+      await tracer.finish()
       await mcp?.close()
       await abortable.close()
       if (options.pageBinding === 'dedicated' && options.keepPage !== true) {

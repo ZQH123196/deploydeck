@@ -1,7 +1,6 @@
 import type { AppDependencies } from '../app/dependencies.js'
 import type { OnDeployFailure } from '../domain/profile.js'
 import type { Plan } from '../domain/plan.js'
-import { RUNS_DIRECTORY } from '../engine/run-store.js'
 import { PlanInvalidError, StateFileMissingError } from '../errors.js'
 import { computeTimedShutdownAt, type PlanView } from '../plan/plan-service.js'
 import { requireProfile } from './common.js'
@@ -81,15 +80,11 @@ export async function getPlanView(
 
 /**
  * 读取账户余额。只读控制台动作，不改变实例状态；必须显式调用。
- * 证据目录指到 runs 根：余额读取不产生截图。
+ * 证据目录落 `balance/console/`：与其它动作证据一样有固定落点，不占 runs 根。
  */
 export async function readAccountBalance(deps: AppDependencies): Promise<number> {
-  const stores = createAppStores(deps)
-  const logDir = await stores.stateStore.resolve(RUNS_DIRECTORY)
-  const session = await deps.openProvider({ logDir })
-  try {
-    return await session.provider.readBalance()
-  } finally {
-    await session.close()
-  }
+  const logDir = await deps.commandEvidenceDir('balance', 'console')
+  return await deps.withProvider(logDir, async (provider) => provider.readBalance(), {
+    traceLabel: 'balance',
+  })
 }

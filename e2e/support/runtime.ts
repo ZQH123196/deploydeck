@@ -155,7 +155,11 @@ function runStampOf(workDir: E2eWorkDir): string {
  * 1. 用主 profile 的副本。共用主 profile 会被转发到人正在用的实例。
  * 2. 后台启动。窗口最小化、不抢前台，不打断人正在做的事。
  */
-export async function openE2eRuntime(workDir: E2eWorkDir, cdpPort: number): Promise<E2eRuntime> {
+export async function openE2eRuntime(
+  workDir: E2eWorkDir,
+  cdpPort: number,
+  options: { readonly trace?: boolean } = {},
+): Promise<E2eRuntime> {
   // 平台判据在装配期钉死：后台启动只覆盖 WSL 调 Windows Chrome。
   // 交给运行时探测的话，探测失败时后台标记仍为真，却用前台方式启动，会抢人的前台。
   assertE2eBrowserPlatform(process.platform, process.env)
@@ -173,6 +177,7 @@ export async function openE2eRuntime(workDir: E2eWorkDir, cdpPort: number): Prom
     configDir: workDir.configDir,
     timeoutMs: 120_000,
     pollIntervalMs: 2_000,
+    ...(options.trace === true ? { trace: true } : {}),
   })
   return {
     provider: runtime.provider,

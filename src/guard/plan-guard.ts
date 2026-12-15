@@ -98,6 +98,9 @@ export interface PlanGuardProviderSession {
  * 判据（ADR-0003 第 4 条）：一个守护循环只有一个页面、一个会话。
  * 池只在第一次需要控制台时开会话，之后每轮复用；循环结束才关闭。
  */
+/** 没有绑定 run 目录时的动作证据落点（相对状态目录）。不占 runs 根，见 state-layout。 */
+export const PLAN_GUARD_EVIDENCE_DIRECTORY_PATH = 'plan-guard/console'
+
 export interface PlanGuardProviderPool {
   /** 取会话。首次调用才真正打开浏览器，`logDir` 取首次调用的值。 */
   acquire(logDir: string): Promise<Provider>
@@ -603,13 +606,13 @@ async function planGuardLogDir(deps: PlanGuardDependencies, plan: Plan): Promise
       return await deps.stateStore.resolve(`${RUNS_DIRECTORY}/${run.id}`)
     }
   }
-  return await deps.stateStore.resolve(RUNS_DIRECTORY)
+  return await deps.stateStore.resolve(PLAN_GUARD_EVIDENCE_DIRECTORY_PATH)
 }
 
 /** 读一次账户余额。复用循环会话；余额读取不需要某份计划的证据目录。 */
 async function readBalance(deps: PlanGuardDependencies, pool: PlanGuardProviderPool): Promise<number> {
-  // 余额读取没有计划上下文，证据落 runs 根目录。池已打开时这个值不会再生效。
-  const logDir = await deps.stateStore.resolve(RUNS_DIRECTORY)
+  // 余额读取没有计划上下文，证据落 plan-guard/console。池已打开时这个值不会再生效。
+  const logDir = await deps.stateStore.resolve(PLAN_GUARD_EVIDENCE_DIRECTORY_PATH)
   const provider = await pool.acquire(logDir)
   return await provider.readBalance()
 }

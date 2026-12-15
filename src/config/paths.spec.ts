@@ -11,6 +11,7 @@ import {
   resolveCdpPort,
   resolveConfigDir,
   resolveConsoleInstanceListUrl,
+  resolveConsoleTraceEnabled,
   resolvePtyServiceLimits,
   resolveServiceAllowedOrigins,
   resolveStateDir,
@@ -68,6 +69,19 @@ describe('专用 Chrome 环境变量', () => {
   it('WSL 分发名来自配置入口，没配时为空串', () => {
     expect(resolveWslDistroName({})).toBe('')
     expect(resolveWslDistroName({ WSL_DISTRO_NAME: 'Ubuntu-24.04' })).toBe('Ubuntu-24.04')
+  })
+})
+
+describe('控制台 trace 录制开关', () => {
+  it('默认关闭', () => {
+    expect(resolveConsoleTraceEnabled({})).toBe(false)
+    expect(resolveConsoleTraceEnabled({ DEPLOYDECK_TRACE: '' })).toBe(false)
+  })
+
+  it('只接受 1 或 0，非法值直接抛 ConfigError', () => {
+    expect(resolveConsoleTraceEnabled({ DEPLOYDECK_TRACE: '1' })).toBe(true)
+    expect(resolveConsoleTraceEnabled({ DEPLOYDECK_TRACE: '0' })).toBe(false)
+    expect(() => resolveConsoleTraceEnabled({ DEPLOYDECK_TRACE: 'true' })).toThrow(ConfigError)
   })
 })
 

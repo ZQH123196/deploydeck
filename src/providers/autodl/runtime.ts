@@ -19,6 +19,7 @@ import { createShellPort, DEFAULT_SHELL_CONNECT_TIMEOUT_MS } from '../../ssh/she
 import type { SshShellPort } from '../../ssh/ports.js'
 import type { Clock } from '../../util/clock.js'
 import { assertPositiveInteger, isInsideOrEqual } from '../../util/validate.js'
+import { withTracedProvider } from '../traced-provider.js'
 
 /**
  * AutoDL provider 的真实装配。
@@ -107,6 +108,8 @@ export interface AutodlProviderOptions {
   readonly logger?: Logger
   /** 控制台访问闸门。真实运行必须给；单测可省略。 */
   readonly accessGate?: ConsoleAccessGate
+  /** 是否录制 Playwright trace。默认关闭；打开后 trace 落 logDir/traces。 */
+  readonly trace?: boolean
 }
 
 export interface AutodlRuntime {
@@ -144,6 +147,9 @@ export async function openAutodlProvider(options: AutodlProviderOptions): Promis
     ...(options.accessGate === undefined ? {} : { accessGate: options.accessGate }),
     ...(options.wsl === undefined ? {} : { wsl: options.wsl }),
     ...(options.logger === undefined ? {} : { logger: options.logger }),
+    ...(options.trace === true
+      ? { trace: { enabled: true, logDir: options.logDir, autoStart: false } }
+      : {}),
   })
   options.onPageTarget?.(session.pageTargetId)
 
@@ -154,16 +160,19 @@ export async function openAutodlProvider(options: AutodlProviderOptions): Promis
     throw error
   }
 
-  const provider = createAutodlProvider({
-    channel: session.channel,
-    consoleUrl: options.consoleUrl,
-    logDir: options.logDir,
-    timeoutMs: options.timeoutMs,
-    pollIntervalMs: options.pollIntervalMs,
-    knownHostsPath: options.knownHostsPath,
-    ...(options.clock === undefined ? {} : { clock: options.clock }),
-    ...(options.logger === undefined ? {} : { logger: options.logger }),
-  })
+  const provider = withTracedProvider(
+    createAutodlProvider({
+      channel: session.channel,
+      consoleUrl: options.consoleUrl,
+      logDir: options.logDir,
+      timeoutMs: options.timeoutMs,
+      pollIntervalMs: options.pollIntervalMs,
+      knownHostsPath: options.knownHostsPath,
+      ...(options.clock === undefined ? {} : { clock: options.clock }),
+      ...(options.logger === undefined ? {} : { logger: options.logger }),
+    }),
+    session.trace,
+  )
 
   const shellContext: ConsoleActionContext = {
     channel: session.channel,

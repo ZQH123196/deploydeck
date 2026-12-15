@@ -158,7 +158,7 @@ export async function powerInstance(
       status: result.status,
     })
     return result
-  })
+  }, { traceLabel: 'power' })
 }
 
 /* ------------------------------------------------------------------ */
@@ -270,7 +270,7 @@ export async function switchInstance(
       status: result.status,
     })
     return result
-  })
+  }, { traceLabel: 'switch' })
 }
 
 /* ------------------------------------------------------------------ */

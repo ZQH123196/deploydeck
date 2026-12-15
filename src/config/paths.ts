@@ -365,6 +365,23 @@ export function resolveMcpEnabled(env: NodeJS.ProcessEnv = process.env): boolean
 }
 
 /**
+ * 控制台动作 Playwright trace 录制的开关。默认 false。
+ *
+ * 只在排查与优化控制台动作时打开：每个控制台动作/范围会多一份 trace.zip（截图与 DOM 快照）。
+ * 与 `DEPLOYDECK_MCP` 一样只接受 1 或 0，非法值启动/装配即失败，不猜。
+ */
+export function resolveConsoleTraceEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = (env['DEPLOYDECK_TRACE'] ?? '').trim()
+  if (raw.length === 0) {
+    return false
+  }
+  if (raw !== '1' && raw !== '0') {
+    throw new ConfigError(`DEPLOYDECK_TRACE 只接受 1 或 0，当前值：${raw}`)
+  }
+  return raw === '1'
+}
+
+/**
  * 计划守护开关。默认 false。
  *
  * 判据：它会销毁过期或超预算的实例，首次真机启用必须先调用单轮 guard 接口观察。

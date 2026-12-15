@@ -137,32 +137,33 @@ export async function executeRun(
   if (options.onLayout !== undefined) {
     await options.onLayout(layout)
   }
-  const session = await deps.openProvider({ logDir: layout.runDirectory })
-  try {
-    const engine = createRunEngine({
-      provider: session.provider,
-      plans: stores.planService,
-      planStore: stores.planStore,
-      runs: stores.runs,
-      ledger: stores.ledger,
-      clock: deps.clock,
-      logger: deps.logger,
-      workdirLogRoot: runsRoot,
-      providerLogDir: layout.runDirectory,
-      ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
-    })
-    const summary = await engine.run({
-      planId: launch.plan.id,
-      profile: launch.profile,
-      project: launch.project,
-      runId: options.runId,
-    })
-    return {
-      summary,
-      layout,
-      ...(launch.createdPlanId === undefined ? {} : { createdPlanId: launch.createdPlanId }),
-    }
-  } finally {
-    await session.close()
+  const summary = await deps.withProvider(
+    layout.runDirectory,
+    async (provider) => {
+      const engine = createRunEngine({
+        provider,
+        plans: stores.planService,
+        planStore: stores.planStore,
+        runs: stores.runs,
+        ledger: stores.ledger,
+        clock: deps.clock,
+        logger: deps.logger,
+        workdirLogRoot: runsRoot,
+        providerLogDir: layout.runDirectory,
+        ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
+      })
+      return await engine.run({
+        planId: launch.plan.id,
+        profile: launch.profile,
+        project: launch.project,
+        runId: options.runId,
+      })
+    },
+    { traceLabel: 'run' },
+  )
+  return {
+    summary,
+    layout,
+    ...(launch.createdPlanId === undefined ? {} : { createdPlanId: launch.createdPlanId }),
   }
 }

@@ -1,0 +1,65 @@
+# Playwright trace 录制验证记录
+
+日期：2026-12-16（北京时间）
+
+环境：WSL2 调 Windows Chrome 158（专用/临时 profile，后台最小化启动）；本地 Linux Chromium 仅用于额外协议验证。
+本次未改动线上 `deploy/web` 状态目录，也未做任何写入控制台的动作；真机 AutoDL 只读一次实例列表刷新。
+
+## 1. 单元测试
+
+命令：`pnpm typecheck` 与 `pnpm test`（worktree `feat/playwright-trace`）。
+
+结果：typecheck 通过；57 个测试文件、763 个用例全部通过。新增覆盖：
+
+- `src/console/trace.spec.ts`（11 例）：默认关闭零开销；录制成功落 zip 与 `index.jsonl`；Playwright 选项含
+  `screenshots/snapshots/sources`；嵌套范围并入分组；原动作错误原样抛出；启动失败/落盘失败/分组失败写入清单与
+  error 日志；同一浏览器并发录制互斥且不阻塞动作。
+- `src/console/trace.spec.ts` traced channel：录制中 click/type/goto/waitFor/waitForGone/screenshot 带
+  `deploydeck ...` 分组，evaluate 不重复套分组；关闭时返回原通道。
+- `src/providers/traced-provider.spec.ts`（2 例）：provider 各方法转发参数/结果不变，各自在 `provider.<method>` 范围里运行。
+- `src/config/paths.spec.ts`：`DEPLOYDECK_TRACE` 默认关闭、只接受 `1/0`。
+
+## 2. 真机：Windows Chrome 最小化窗口录制
+
+方式：临时 Windows profile 后台最小化启动 Chrome（CDP 9231），用仓库真实代码
+`createPlaywrightChannel` + `createConsoleTracer` + `createTracedConsoleChannel`，在 `tracer.run('provider.listInstances')`
+里导航本地拦截页、等待元素、点击按钮（原始 CDP 鼠标事件）、输入文本（原始 CDP 按键/插入）、调 `channel.screenshot()`（最小化走 CDP screencast）、读回 DOM。
+
+结果：
+
+- 动作全部成功：点击后标题变「已点击」、输入值 `minimized-instance`、网络请求返回 `[{"id":"inst-1"}]`。
+- 窗口状态 `minimized -> minimized`（动作前后 `Browser.getWindowForTarget` 均为最小化，未被激活）。
+- 自有截图成功写出（33,648 字节）；同时 trace.zip 写出（`traces/index.jsonl` 记 `traceStatus=ok`、`actionStatus=succeeded`）。
+- trace 内含 `trace.trace`、`trace.network`、4 张 screencast 帧、DOM 快照资源与源码；`playwright trace actions`
+  显示 23 个动作，包含 `deploydeck goto`、`deploydeck click #btn`、`deploydeck type #name`、
+  `deploydeck screenshot minimized.png`、Evaluate 与网络请求。
+
+## 3. 真机：真实 AutoDL 控制台只读动作录制
+
+方式：e2e 隔离运行方式（主 profile 复制到 Windows 临时目录、独立 CDP 9232、后台最小化、独立状态目录），
+`openE2eRuntime(..., { trace: true })` 后执行 `provider.listInstances({ refresh: true })`（只读刷新列表，不点任何写按钮）。
+运行结果：`LIST_INSTANCES_OK count=10`，10 台均为已关机；未触发平台写操作。
+
+结果：
+
+- 产出 `logs/traces/trace-20261216074208-e47e-provider-listinstances.zip`（约 1.8 秒，ok）。
+- trace 含 10 张以上 screencast 帧、6 个网络请求（含 `POST .../instance` 200）、30 条控制台消息、DOM 快照；
+  `playwright trace actions` 显示 18 个动作，包含 `deploydeck goto`、`deploydeck waitFor .el-table`、
+  `deploydeck clickAndWaitForResponse .refresh-btn`（内部 `Wait for event "response"` 504ms）与 Evaluate。
+- 收尾清理：Chrome 已关闭；profile 副本首次删除遇 `lockfile` EACCES，等待后已手工确认删除干净（e2e 既有收尾竞态，不影响录制功能）。
+
+## 4. 查看与回放验证
+
+- `pnpm exec playwright show-trace --port 9324 <trace.zip>`：验证启动本地 Trace Viewer 服务并输出
+  `Listening on http://localhost:9324`；用本地 Chromium 打开该地址验证页面标题
+  `Playwright Trace Viewer`、时间线刻度、`deploydeck ...` 动作列表与 Before/After 面板正常渲染，页面无 JS 报错。
+- `pnpm exec playwright trace open/actions/requests/errors/action/close`：在真实控制台 trace 上验证通过。
+- `playwright trace snapshot <action-id> -- screenshot/eval`：本机未安装当前 Playwright 版本要求的
+  `chromium_headless_shell-1255`，命令提示需 `playwright install`；因此离线 DOM 快照命令在本机未跑通，
+  属可选能力，不影响 Trace Viewer 回看。
+
+## 5. 未覆盖/边界
+
+- 未在真实控制台上录制写动作（开机/克隆/销毁等），因为部署暂停且写动作有副作用；录制链路与只读动作相同。
+- 未测试多标签页同时操作：tracing 录的是浏览器上下文，trace 可能包含同上下文其它标签页的活动。
+- 未做自动磁盘清理；trace 含 DOM/截图/网络，按敏感证据处理。

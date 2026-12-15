@@ -7,6 +7,7 @@ import {
   resolveCdpPort,
   resolveChromeProfileDirForChrome,
   resolveConfigDir,
+  resolveConsoleTraceEnabled,
   resolveKnownHostsPath,
   resolveMcpEnabled,
   resolveConsoleInstanceListUrl,
@@ -27,6 +28,7 @@ import {
   type InstanceStatusProbe,
 } from '../console/instance-list.js'
 import type { ConsoleRuntimeContext } from '../console/ports.js'
+import type { ConsoleTracer } from '../console/trace.js'
 import type { Profile } from '../domain/profile.js'
 import type { Project } from '../domain/project.js'
 import { ConfigError, InstanceNotRunningError } from '../errors.js'
@@ -97,6 +99,8 @@ export const SSH_RECONNECT_ATTEMPTS = 1
 /** 一次 provider 会话。`close` 只关通道，不关浏览器：登录态要留到下一次运行。 */
 export interface ProviderSession {
   readonly provider: Provider
+  /** 本次会话的 trace 录制器。测试假 provider 可不提供。 */
+  readonly trace?: ConsoleTracer
   close(): Promise<void>
 }
 
@@ -135,6 +139,8 @@ export interface AppDependencies {
   readonly stateDir: string
   /** 控制台地址。`login` 与 provider 装配共用这一个来源。 */
   readonly consoleUrl: string
+  /** 控制台 trace 录制是否开启（`DEPLOYDECK_TRACE=1`）。测试夹具可不提供。 */
+  readonly traceEnabled?: boolean
   /** 注入时钟。测试用假时钟。 */
   readonly clock: Clock
   /** 结构化日志。人读进度与引擎日志都走它（stderr）。 */
@@ -146,8 +152,11 @@ export interface AppDependencies {
    * 此时不返回 provider：调用方拿不到端口，就无从在未登录状态点任何按钮。
    */
   openProvider(options: { readonly logDir: string }): Promise<ProviderSession>
-  /** 打开控制台通道，只给 `login` 用。 */
-  openConsoleSession(): Promise<ConsoleSession>
+  /** 打开控制台通道，给 `login` 与 MCP 会话用。 */
+  openConsoleSession(options?: {
+    readonly logDir?: string
+    readonly traceLabel?: string
+  }): Promise<ConsoleSession>
   /**
    * 打开交互式终端通道。
    *
@@ -191,6 +200,7 @@ export interface AppDependencies {
   withProvider<Result>(
     logDir: string,
     action: (provider: Provider) => Promise<Result>,
+    options?: { readonly traceLabel?: string },
   ): Promise<Result>
   /**
    * 不带 run 的动作证据目录：`<stateDir>/<动作名>/<instanceId>`。
@@ -281,6 +291,7 @@ export function createRealAppDependencies(
   // 启动期校验并固定列表页地址：Pro 与容器实例是两个页面，同一个进程只能操作其中一个。
   const consoleInstanceListUrl = resolveConsoleInstanceListUrl(env)
   const mcpEnabled = resolveMcpEnabled(env)
+  const traceEnabled = resolveConsoleTraceEnabled(env)
 
   const newStateStore = (): StateStore =>
     createStateStore({
@@ -323,6 +334,23 @@ export function createRealAppDependencies(
   const mcpOptions = (mcpLogDir: string): { readonly mcpLogDir?: string } =>
     mcpEnabled ? { mcpLogDir } : {}
 
+  /**
+   * trace 录制选项。默认关闭：没开开关时不传 trace 选项，通道行为与旧版完全一致。
+   * 打开后 trace 落证据目录的 `traces/` 子目录。
+   */
+  const traceOptions = (
+    logDir: string,
+    label: string,
+    autoStart: boolean,
+  ): {
+    readonly trace?: {
+      readonly enabled: true
+      readonly logDir: string
+      readonly label: string
+      readonly autoStart: boolean
+    }
+  } => (traceEnabled ? { trace: { enabled: true, logDir, label, autoStart } } : {})
+
   /** 记下本次会话驱动的页面 id。服务据此把下一次会话钉到同一页。 */
   const rememberPage = (targetId: string): void => {
     if (options.consolePage !== undefined) {
@@ -342,6 +370,7 @@ export function createRealAppDependencies(
      */
     const openConsoleActionSession = async (
       logDir: string,
+      label: string,
     ): Promise<{ readonly context: ConsoleRuntimeContext; close(): Promise<void> }> => {
       const session = await openConsoleSession({
         consoleUrl: consoleInstanceListUrl,
@@ -357,6 +386,7 @@ export function createRealAppDependencies(
         ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
         accessGate: await getAccessGate(),
         ...mcpOptions(logDir),
+        ...traceOptions(logDir, label, true),
       })
       rememberPage(session.pageTargetId)
       // 未登录时直接抛 LoginRequiredError：此时不返回端口，调用方无从建立任何连接。
@@ -409,9 +439,11 @@ export function createRealAppDependencies(
         pollIntervalMs: CONSOLE_POLL_INTERVAL_MS,
         clock,
         logger,
+        trace: traceEnabled,
       })
       return {
         provider: runtime.provider,
+        trace: runtime.session.trace,
         close: async () => {
           await runtime.close()
         },
@@ -422,13 +454,20 @@ export function createRealAppDependencies(
     configDir,
     stateDir,
     consoleUrl: consoleInstanceListUrl,
+    traceEnabled,
     clock,
     logger,
     accessGate: getAccessGate,
 
     openProvider: async ({ logDir }) => await realOpenProvider(logDir),
 
-    openConsoleSession: async () => {
+    openConsoleSession: async (sessionOptions) => {
+      const label = sessionOptions?.traceLabel ?? 'console-session'
+      const relativeTraceDir =
+        label === 'login' ? 'login/session' : label === 'mcp' ? 'mcp/session' : 'console/session'
+      const traceLogDir = traceEnabled
+        ? (sessionOptions?.logDir ?? (await newStateStore().resolve(relativeTraceDir)))
+        : undefined
       const session = await openConsoleSession({
         consoleUrl: consoleInstanceListUrl,
         port: resolveCdpPort(env),
@@ -443,6 +482,7 @@ export function createRealAppDependencies(
         ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
         accessGate: await getAccessGate(),
         ...mcpOptions(join(stateDir, 'mcp', 'session')),
+        ...(traceLogDir === undefined ? {} : traceOptions(traceLogDir, label, true)),
       })
       rememberPage(session.pageTargetId)
       return session
@@ -458,7 +498,7 @@ export function createRealAppDependencies(
      * 重连复用同一份凭据。
      */
     openShell: async ({ logDir, term, instanceId }) => {
-      const session = await openConsoleActionSession(logDir)
+      const session = await openConsoleActionSession(logDir, 'shell')
       let credentials: SshCredentials | null = null
       let status: InstanceStatusProbe
       try {
@@ -520,7 +560,7 @@ export function createRealAppDependencies(
      * 端口从这里按需建：本函数只管会话与凭据读取，不决定调用方要拿凭据做什么。
      */
     openCredentials: async ({ logDir }) => {
-      const session = await openConsoleActionSession(logDir)
+      const session = await openConsoleActionSession(logDir, 'creds')
       const port = createCredentialsPort(
         async (instanceId) => await readSshCredentials(session.context, instanceId),
         async () => {
@@ -540,7 +580,7 @@ export function createRealAppDependencies(
      * - 端口被占用由实现方翻译成 `TunnelLocalPortInUseError`，这里不再二次判定。
      */
     openForward: async (request) => {
-      const session = await openConsoleActionSession(request.logDir)
+      const session = await openConsoleActionSession(request.logDir, 'tunnel')
       let forwarded: ForwardedPort
       try {
         const credentials = await readSshCredentials(session.context, request.instanceId)
@@ -585,10 +625,16 @@ export function createRealAppDependencies(
      * 调用方只给 `logDir` 与动作函数，不自己 `open`/`close` ——
      * 否则迟早有一个用例忘了关，或者关了两次。
      */
-    withProvider: async (logDir, action) => {
+    withProvider: async (logDir, action, providerOptions) => {
       const session = await realOpenProvider(logDir)
       try {
-        return await action(session.provider)
+        if (session.trace === undefined) {
+          return await action(session.provider)
+        }
+        return await session.trace.run(
+          providerOptions?.traceLabel ?? 'action',
+          async () => await action(session.provider),
+        )
       } finally {
         await session.close()
       }

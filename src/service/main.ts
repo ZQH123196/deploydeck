@@ -68,7 +68,7 @@ const mcpService = createMcpHttpService({
   enabled: resolveMcpEnabled(),
   createSession: async (signal) => {
     const deps = serviceDepsFactory(signal)
-    const session = await deps.openConsoleSession()
+    const session = await deps.openConsoleSession({ traceLabel: 'mcp' })
     try {
       if (session.mcp === undefined) {
         throw new HttpError(

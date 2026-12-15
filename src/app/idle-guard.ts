@@ -190,18 +190,12 @@ export async function runIdleGuardOnce(deps: AppDependencies): Promise<{
   readonly hadRunningInstance: boolean
 }> {
   const prepared = await prepareIdleGuard(deps)
-  const session = await deps.openProvider({ logDir: prepared.logDir })
-  try {
-    return await runOneRound(
-      deps,
-      session.provider,
-      prepared.projects,
-      prepared.profiles,
-      prepared.logDir,
-    )
-  } finally {
-    await session.close()
-  }
+  return await deps.withProvider(
+    prepared.logDir,
+    async (provider) =>
+      runOneRound(deps, provider, prepared.projects, prepared.profiles, prepared.logDir),
+    { traceLabel: 'idle-guard' },
+  )
 }
 
 /** 常驻循环：由服务进程内的守护装配调用。 */

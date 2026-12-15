@@ -319,11 +319,44 @@ curl -sS http://127.0.0.1:8787/v1/login/<loginId>
 | `DEPLOYDECK_PTY_IDLE_TIMEOUT_MS` | `600000` | Web PTY 空闲超时（毫秒） |
 | `DEPLOYDECK_PTY_SESSION_TIMEOUT_MS` | `7200000` | Web PTY 单会话最长存活时间（毫秒） |
 | `DEPLOYDECK_MCP` | 未设置（关闭） | 置 `1` 启用 `/mcp` Streamable HTTP |
+| `DEPLOYDECK_TRACE` | 未设置（关闭） | 置 `1` 录制 Playwright trace（落证据目录 `traces/`，见 4.3） |
 | `DEPLOYDECK_CONSOLE_INSTANCE_LIST_URL` | AutoDL 控制台实例列表默认地址 | 可选覆盖控制台实例列表页（Pro/容器实例两产品线不同） |
 
 判据：`DEPLOYDECK_BALANCE_WARN_BELOW_YUAN` 没有默认值。不配置时 plan-guard 启动即报错（`CONFIG_INVALID`，服务启动失败）。
 
-### 4.3 确认配置
+### 4.3 控制台动作 trace 录制（调试）
+
+排查控制台动作（选择器失效、点击没生效、接口返回异常）时，可临时设置 `DEPLOYDECK_TRACE=1` 后重启服务：
+
+```bash
+DEPLOYDECK_TRACE=1 pm2 restart deploydeck-service --update-env
+```
+
+之后每次控制台动作在对应证据目录下产出 `traces/<traceId>-<label>.zip` 与追加的 `traces/index.jsonl`：
+
+- run：`<状态目录>/runs/<runId>/traces/`
+- 单动作：`<状态目录>/<动作名>/<instanceId>/traces/`（如 `power/`、`switch/`、`creds/`、`tunnel/`、`shell/`）
+- 只读/守护/会话：`status/console/traces/`、`balance/console/traces/`、`idle-guard/rounds/traces/`、`plan-guard/console/traces/`、`login/session/traces/`、`mcp/session/traces/`
+
+本机查看（不需要启动服务）：
+
+```bash
+# 图形回看，浏览器打开 http://localhost:9324
+pnpm exec playwright show-trace --port 9324 <状态目录>/runs/<runId>/traces/<file>.zip
+
+# 命令行检查
+pnpm exec playwright trace open <trace.zip>
+pnpm exec playwright trace actions
+pnpm exec playwright trace requests
+pnpm exec playwright trace close
+```
+
+回看范围：时间线、截图、DOM 快照、网络、控制台与 `deploydeck click ...` 等动作分组。
+不提供对真实控制台的动作重放；`trace snapshot` 离线 DOM 查询需另装匹配的 Playwright headless 浏览器。
+录制失败只写入 `index.jsonl`（`traceStatus: "failed"`）与 error 日志，不改变原动作结果/错误。
+trace 含 DOM/截图/网络，可能含登录态，按敏感证据保存，用完删除；默认关闭，长期开启会持续占用磁盘。
+
+### 4.4 确认配置
 
 ```bash
 curl -sS http://127.0.0.1:8787/v1/profiles
@@ -686,6 +719,12 @@ curl -fsS -X POST "$BASE/v1/plans/$plan_id/teardown"
 ├── power/<instanceId>/              开关机截图与动作日志
 ├── switch/<instanceId>/             切换形态截图与动作日志
 ├── tunnel/<instanceId>/             建端口转发时的控制台证据
+├── status/console/                  状态查询的控制台证据
+├── balance/console/                 余额读取的控制台证据
+├── login/session/                   登录会话的控制台证据
+├── console/session/                 其它服务级控制台会话证据
+├── plan-guard/console/              plan-guard 无常驻 run 目录时的证据
+├── <证据目录>/traces/               DEPLOYDECK_TRACE=1 时的 trace.zip 与 index.jsonl
 ├── ledger.jsonl                     账本，只追加
 ├── access/events.jsonl              控制台访问与许可事件
 ├── idle-guard/next-access.json      空闲退避的下一次访问时刻
