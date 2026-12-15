@@ -68,6 +68,21 @@ function parseEmptyBody(request: FastifyRequest): void {
   }
 }
 
+function parseOptionalJsonBody<Schema extends z.ZodType>(
+  request: FastifyRequest,
+  schema: Schema,
+): z.infer<Schema> {
+  const text = bodyTextOf(request)
+  if (text.trim().length === 0) {
+    const parsed = schema.safeParse({})
+    if (!parsed.success) {
+      throw validationError(parsed.error)
+    }
+    return parsed.data
+  }
+  return parseJsonBody(request, schema)
+}
+
 function parseQuery<Schema extends z.ZodType>(
   request: FastifyRequest,
   schema: Schema,
@@ -176,6 +191,29 @@ const SwitchBodySchema = z
 const ExecBodySchema = z.strictObject({
   command: z.string().min(1),
   timeoutSeconds: z.number().int().min(1).max(600).optional(),
+})
+
+const CredentialConfirmBodySchema = z.strictObject({
+  confirm: z.literal(true),
+})
+
+const EmptyQuerySchema = z.strictObject({})
+
+const LoginBodySchema = z.strictObject({
+  timeoutSeconds: z.number().int().min(1).max(3600).optional(),
+})
+
+const TunnelParamsSchema = z.object({ tunnelId: z.string().min(1) })
+const LoginParamsSchema = z.object({ loginId: z.string().min(1) })
+
+const CreateTunnelBodySchema = z.strictObject({
+  instanceId: z.string().min(1),
+  localPort: z.number().int().min(1).max(65535),
+  remotePort: z.number().int().min(1).max(65535),
+})
+
+const ListTunnelsQuerySchema = z.strictObject({
+  state: z.enum(['open', 'closed', 'failed', 'all']).optional(),
 })
 
 export function registerRestRoutes(app: FastifyInstance, api: RestApi): void {
@@ -287,4 +325,64 @@ export function registerRestRoutes(app: FastifyInstance, api: RestApi): void {
       ...(body.timeoutSeconds === undefined ? {} : { timeoutSeconds: body.timeoutSeconds }),
     })
   })
+
+  app.post('/v1/instances/:instanceId/credentials', async (request, reply) => {
+    const { instanceId } = parseParams(request, InstanceParamsSchema)
+    parseQuery(request, EmptyQuerySchema)
+    parseJsonBody(request, CredentialConfirmBodySchema)
+    const credentials = await api.readCredentials(instanceId)
+    reply.header('cache-control', 'no-store, no-cache, must-revalidate')
+    reply.header('pragma', 'no-cache')
+    reply.header('expires', '0')
+    reply.header('x-content-type-options', 'nosniff')
+    reply.header('vary', 'Origin')
+    return reply.code(200).send(credentials)
+  })
+
+  app.post('/v1/login', async (request, reply) => {
+    const body = parseOptionalJsonBody(request, LoginBodySchema)
+    const job = await api.startLogin({
+      ...(body.timeoutSeconds === undefined ? {} : { timeoutSeconds: body.timeoutSeconds }),
+    })
+    reply.header('location', job.links.self)
+    return reply.code(202).send(job)
+  })
+
+  app.get('/v1/login', async () => await api.listLogins())
+
+  app.get('/v1/login/:loginId', async (request) => {
+    const { loginId } = parseParams(request, LoginParamsSchema)
+    return await api.getLogin(loginId)
+  })
+
+  app.post('/v1/tunnels', async (request, reply) => {
+    const body = parseJsonBody(request, CreateTunnelBodySchema)
+    const tunnel = await api.startTunnel({
+      instanceId: body.instanceId,
+      localPort: body.localPort,
+      remotePort: body.remotePort,
+    })
+    reply.header('location', tunnel.links.self)
+    return reply.code(201).send(tunnel)
+  })
+
+  app.get('/v1/tunnels', async (request) => {
+    const query = parseQuery(request, ListTunnelsQuerySchema)
+    return await api.listTunnels({
+      ...(query.state === undefined ? {} : { state: query.state }),
+    })
+  })
+
+  app.get('/v1/tunnels/:tunnelId', async (request) => {
+    const { tunnelId } = parseParams(request, TunnelParamsSchema)
+    return await api.getTunnel(tunnelId)
+  })
+
+  app.post('/v1/tunnels/:tunnelId/stop', async (request) => {
+    const { tunnelId } = parseParams(request, TunnelParamsSchema)
+    parseEmptyBody(request)
+    return await api.stopTunnel(tunnelId)
+  })
+
+  app.get('/v1/guards', async () => await api.getGuards())
 }

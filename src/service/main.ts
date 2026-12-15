@@ -3,6 +3,7 @@ import { createRealCliDependencies } from '../cli/dependencies.js'
 import { executeCommand } from '../cli/main.js'
 import {
   resolveCdpPort,
+  resolveMcpEnabled,
   resolvePtyServiceLimits,
   resolveServiceAllowedOrigins,
   resolveServiceHost,
@@ -14,6 +15,8 @@ import { beijingNowIso } from '../util/time.js'
 import { startDaemonLoops, type DaemonHandle } from './daemons.js'
 import { createPageCoordinator, formatRunningFor } from './page-coordinator.js'
 import { createRestApi } from './rest-api.js'
+import { HttpError } from './http-errors.js'
+import { createMcpHttpService } from './mcp-http.js'
 import { createServiceDepsFactory } from './service-deps.js'
 import { readConsolePages } from './page-inventory.js'
 import { startHttpService } from './server.js'
@@ -94,6 +97,35 @@ const restApi = createRestApi({
   createDeps: serviceDepsFactory,
   pageCoordinator,
 })
+const mcpService = createMcpHttpService({
+  enabled: resolveMcpEnabled(),
+  createSession: async (signal) => {
+    const deps = serviceDepsFactory(signal)
+    const session = await deps.openConsoleSession()
+    try {
+      if (session.mcp === undefined) {
+        throw new HttpError(
+          503,
+          'MCP_DISABLED',
+          'MCP 未启用。设置 DEPLOYDECK_MCP=1 后重启服务。',
+        )
+      }
+      await session.ensureLoggedIn()
+      return {
+        server: session.mcp.server,
+        close: async () => {
+          await session.close()
+        },
+      }
+    } catch (error: unknown) {
+      await session.close().catch(() => undefined)
+      throw error
+    }
+  },
+  pageCoordinator,
+  commandTimeoutMs: COMMAND_TIMEOUT_MS,
+  logger: daemonDeps.logger,
+})
 
 /**
  * 服务端 Web PTY 的远端连接入口。
@@ -169,6 +201,7 @@ const handle = await startHttpService({
     ...(ptyAllowedOrigins === undefined ? {} : { allowedOrigins: ptyAllowedOrigins }),
   },
   api: restApi,
+  mcp: mcpService,
   execute: async ({ argv, cwd, write }) => {
     const name = commandNameOf(argv)
     let lease: ReturnType<typeof pageCoordinator.acquire>

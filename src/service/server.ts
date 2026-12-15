@@ -15,6 +15,7 @@ import { createPtyManager, type PtyManager } from './pty-manager.js'
 import { MAX_PTY_WS_PAYLOAD_BYTES } from './pty-protocol.js'
 import { registerRestRoutes } from './rest-routes.js'
 import type { RestApi } from './rest-api.js'
+import { registerMcpRoutes, type McpHttpService } from './mcp-http.js'
 
 /**
  * deploydeck 常驻服务的 HTTP / WebSocket 端口。
@@ -78,6 +79,8 @@ export interface StartServiceOptions {
   readonly pty?: PtyServiceOptions
   /** 资源型 REST API。缺省时不注册 `/v1/profiles` 等新入口。 */
   readonly api?: RestApi
+  /** MCP Streamable HTTP 入口（/mcp、/v1/mcp/status）。 */
+  readonly mcp?: McpHttpService
 }
 
 export interface AccessControl {
@@ -329,6 +332,9 @@ export async function startHttpService(options: StartServiceOptions): Promise<Se
   if (options.api !== undefined) {
     registerRestRoutes(app, options.api)
   }
+  if (options.mcp !== undefined) {
+    registerMcpRoutes(app, options.mcp, allowedOrigins)
+  }
 
   try {
     await app.listen({ host: options.host, port: options.port })
@@ -347,7 +353,10 @@ export async function startHttpService(options: StartServiceOptions): Promise<Se
   const host = options.host === '0.0.0.0' || options.host === '::' ? '127.0.0.1' : options.host
   const bracketHost = host.includes(':') ? `[${host}]` : host
   if (options.pty?.allowedOrigins === undefined) {
-    allowedOrigins = new Set(resolveLoopbackOrigins(options.host, port))
+    allowedOrigins.clear()
+    for (const origin of resolveLoopbackOrigins(options.host, port)) {
+      allowedOrigins.add(origin)
+    }
   }
 
   return {
@@ -358,6 +367,9 @@ export async function startHttpService(options: StartServiceOptions): Promise<Se
       }
       if (options.api !== undefined) {
         await options.api.close()
+      }
+      if (options.mcp !== undefined) {
+        await options.mcp.close()
       }
       await app.close()
     },

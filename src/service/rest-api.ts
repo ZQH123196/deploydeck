@@ -1,8 +1,14 @@
 import type { CliDependencies } from '../cli/dependencies.js'
 import type { PowerOnMode } from '../console/ports.js'
+import { DEFAULT_LOGIN_TIMEOUT_SECONDS } from '../console/login.js'
 import type { Profile } from '../domain/profile.js'
 import type { Run, RunMode, RunState, StepResult } from '../domain/run.js'
-import { CommandAbortedError, DeploydeckError, StateFileMissingError } from '../errors.js'
+import {
+  CommandAbortedError,
+  DeploydeckError,
+  LoginRequiredError,
+  StateFileMissingError,
+} from '../errors.js'
 import { createAppStores } from '../app/stores.js'
 import { listProfiles as listProfilesApp } from '../app/profiles.js'
 import {
@@ -28,6 +34,15 @@ import {
   type SwitchCommandResult,
 } from '../app/instances.js'
 import { teardownPlan as teardownPlanApp, type TeardownCommandResult } from '../app/teardown.js'
+import { readInstanceCredentials } from '../app/credentials.js'
+import { loginToConsole } from '../app/login.js'
+import {
+  assertTunnelPort,
+  openTunnelForward,
+  type TunnelPorts,
+} from '../app/tunnels.js'
+import { getGuardsStatus, type GuardsStatus } from '../app/guards.js'
+import type { ForwardedPort } from '../ssh/ssh-channel.js'
 import type { PlanView } from '../plan/plan-service.js'
 import { createId } from '../util/id.js'
 import { beijingIso, parseIso } from '../util/time.js'
@@ -37,6 +52,7 @@ import type { PageCoordinator, PageLease } from './page-coordinator.js'
 /** CLI 命令层与执行层的默认超时，与常驻服务 /v1/exec 一致。 */
 export const REST_COMMAND_TIMEOUT_MS = 5 * 60_000
 export const REST_EXECUTION_TIMEOUT_MS = 35 * 60_000
+export const DEFAULT_TUNNEL_TIMEOUT_MS = 2 * 60 * 60_000
 
 export type RestRunState = RunState | 'queued'
 
@@ -76,15 +92,64 @@ export interface RunListQuery {
   readonly limit?: number
 }
 
+export interface CredentialsResponse {
+  readonly instanceId: string
+  readonly host: string
+  readonly port: number
+  readonly user: string
+  readonly password: string
+}
+
+export type LoginJobState = 'pending' | 'running' | 'succeeded' | 'timed_out' | 'failed'
+
+export interface LoginJobView {
+  readonly loginId: string
+  readonly state: LoginJobState
+  readonly startedAt: string
+  readonly finishedAt: string | null
+  readonly timeoutSeconds: number
+  readonly url: string | null
+  readonly elapsedMs: number | null
+  readonly error: { readonly code: string; readonly message: string } | null
+  readonly links: { readonly self: string }
+}
+
+export type TunnelState = 'open' | 'closed' | 'failed'
+
+export interface TunnelView {
+  readonly tunnelId: string
+  readonly instanceId: string
+  readonly localPort: number
+  readonly remotePort: number
+  readonly listenHost: string
+  readonly remoteHost: string
+  readonly state: TunnelState
+  readonly openedAt: string
+  readonly closedAt: string | null
+  readonly closeReason: string | null
+  readonly error: { readonly code: string; readonly message: string } | null
+  readonly links: { readonly self: string; readonly stop: string }
+}
+
+export type { GuardsStatus }
+
 export interface RestApiOptions {
-  /** 每个操作一份依赖；后台 run 用带中止信号的依赖，接入共享 accessGate/consolePage。 */
-  readonly createDeps: (abortSignal?: AbortSignal) => CliDependencies
+  /** 每个操作一份依赖；后台 run/登录用带中止信号的依赖，接入共享 accessGate/consolePage。 */
+  readonly createDeps: (
+    abortSignal?: AbortSignal,
+    overrides?: { readonly backgroundLaunch?: boolean },
+  ) => CliDependencies
   readonly pageCoordinator: PageCoordinator
   /** 当前时刻，毫秒。测试可注入假时钟。 */
   readonly now?: () => number
   readonly runIdGenerator?: () => string
+  readonly loginIdGenerator?: () => string
+  readonly tunnelIdGenerator?: () => string
   readonly commandTimeoutMs?: number
   readonly executionTimeoutMs?: number
+  readonly tunnelTimeoutMs?: number
+  /** 测试/状态查询注入；缺省读 DEPLOYDECK_PLAN_GUARD_ENABLED。 */
+  readonly planGuardEnabled?: boolean
 }
 
 export interface RestApi {
@@ -115,6 +180,21 @@ export interface RestApi {
     input: { readonly command: string; readonly timeoutSeconds?: number },
   ): Promise<ExecInstanceResult>
   teardownPlan(planId: string): Promise<TeardownCommandResult>
+  readCredentials(instanceId: string): Promise<CredentialsResponse>
+  startLogin(input: { readonly timeoutSeconds?: number }): Promise<LoginJobView>
+  getLogin(loginId: string): Promise<LoginJobView>
+  listLogins(): Promise<{ readonly logins: readonly LoginJobView[] }>
+  startTunnel(input: {
+    readonly instanceId: string
+    readonly localPort: number
+    readonly remotePort: number
+  }): Promise<TunnelView>
+  listTunnels(query: { readonly state?: TunnelState | 'all' }): Promise<{
+    readonly tunnels: readonly TunnelView[]
+  }>
+  getTunnel(tunnelId: string): Promise<TunnelView>
+  stopTunnel(tunnelId: string): Promise<TunnelView>
+  getGuards(): Promise<GuardsStatus>
   close(): Promise<void>
 }
 
@@ -134,14 +214,119 @@ interface ActiveRunJob {
   settled: Promise<void>
 }
 
+interface ActiveLoginJob {
+  readonly loginId: string
+  state: LoginJobState
+  readonly startedAt: string
+  finishedAt: string | null
+  readonly timeoutSeconds: number
+  url: string | null
+  elapsedMs: number | null
+  error: { readonly code: string; readonly message: string } | null
+  readonly lease: PageLease
+  settled: Promise<void>
+}
+
+interface ManagedTunnel {
+  readonly tunnelId: string
+  readonly instanceId: string
+  readonly localPort: number
+  readonly remotePort: number
+  readonly listenHost: string
+  readonly remoteHost: string
+  state: TunnelState
+  readonly openedAt: string
+  closedAt: string | null
+  closeReason: string | null
+  error: { readonly code: string; readonly message: string } | null
+  readonly controller: AbortController
+  readonly forwarding: ForwardedPort
+  readonly logger: CliDependencies['logger']
+  timer: NodeJS.Timeout | undefined
+  closed: boolean
+}
+
 export function createRestApi(options: RestApiOptions): RestApi {
   const coordinator = options.pageCoordinator
   const now = options.now ?? Date.now
   const commandTimeoutMs = options.commandTimeoutMs ?? REST_COMMAND_TIMEOUT_MS
   const executionTimeoutMs = options.executionTimeoutMs ?? REST_EXECUTION_TIMEOUT_MS
+  const tunnelTimeoutMs = options.tunnelTimeoutMs ?? DEFAULT_TUNNEL_TIMEOUT_MS
+  if (!Number.isInteger(tunnelTimeoutMs) || tunnelTimeoutMs <= 0) {
+    throw new Error(`tunnelTimeoutMs 必须是正整数，当前值：${String(tunnelTimeoutMs)}`)
+  }
   const activeRuns = new Map<string, ActiveRunJob>()
+  const loginJobs = new Map<string, ActiveLoginJob>()
+  const tunnels = new Map<string, ManagedTunnel>()
 
   const nowIso = (): string => beijingIso(new Date(now()))
+
+  const buildLoginView = (job: ActiveLoginJob): LoginJobView => ({
+    loginId: job.loginId,
+    state: job.state,
+    startedAt: job.startedAt,
+    finishedAt: job.finishedAt,
+    timeoutSeconds: job.timeoutSeconds,
+    url: job.url,
+    elapsedMs: job.elapsedMs,
+    error: job.error,
+    links: { self: `/v1/login/${encodeURIComponent(job.loginId)}` },
+  })
+
+  const tunnelView = (record: ManagedTunnel): TunnelView => ({
+    tunnelId: record.tunnelId,
+    instanceId: record.instanceId,
+    localPort: record.localPort,
+    remotePort: record.remotePort,
+    listenHost: record.listenHost,
+    remoteHost: record.remoteHost,
+    state: record.state,
+    openedAt: record.openedAt,
+    closedAt: record.closedAt,
+    closeReason: record.closeReason,
+    error: record.error,
+    links: {
+      self: `/v1/tunnels/${encodeURIComponent(record.tunnelId)}`,
+      stop: `/v1/tunnels/${encodeURIComponent(record.tunnelId)}/stop`,
+    },
+  })
+
+  const finalizeTunnel = async (
+    record: ManagedTunnel,
+    reason: string,
+    failure?: unknown,
+  ): Promise<void> => {
+    if (record.closed) return
+    record.closed = true
+    if (record.timer !== undefined) {
+      clearTimeout(record.timer)
+      record.timer = undefined
+    }
+    record.state = failure === undefined ? 'closed' : 'failed'
+    record.closedAt = nowIso()
+    record.closeReason = reason
+    record.error =
+      failure === undefined
+        ? null
+        : {
+            code: failure instanceof DeploydeckError ? failure.code : 'TUNNEL_FAILED',
+            message: failure instanceof Error ? failure.message : String(failure),
+          }
+    record.controller.abort()
+    try {
+      await record.forwarding.close()
+    } catch {
+      // 清理失败不覆盖原始关闭原因。
+    }
+    record.logger.info('tunnel.closed', {
+      instanceId: record.instanceId,
+      localPort: record.localPort,
+      tunnelId: record.tunnelId,
+      reason,
+      errorCode: record.error?.code ?? null,
+    })
+  }
+
 
   const withLease = async <Result>(
     name: string,
@@ -553,7 +738,186 @@ export function createRestApi(options: RestApiOptions): RestApi {
         await teardownPlanApp(deps, planId),
       ),
 
+    readCredentials: async (instanceId) =>
+      await withLease('creds', commandTimeoutMs, async (deps) => {
+        const credentials = await readInstanceCredentials(deps, { instanceId })
+        return {
+          instanceId,
+          host: credentials.host,
+          port: credentials.port,
+          user: credentials.user,
+          password: credentials.password,
+        }
+      }),
+
+    startLogin: async (input) => {
+      const timeoutSeconds = input.timeoutSeconds ?? DEFAULT_LOGIN_TIMEOUT_SECONDS
+      const leaseTimeout = Math.max(commandTimeoutMs, timeoutSeconds * 1000 + 60_000)
+      const lease = coordinator.acquire('login', leaseTimeout)
+      let handedOff = false
+      try {
+        const deps = options.createDeps(lease.signal, { backgroundLaunch: false })
+        const loginId =
+          options.loginIdGenerator?.() ??
+          createId('login', { now: () => new Date(now()) })
+        const job: ActiveLoginJob = {
+          loginId,
+          state: 'pending',
+          startedAt: nowIso(),
+          finishedAt: null,
+          timeoutSeconds,
+          url: null,
+          elapsedMs: null,
+          error: null,
+          lease,
+          settled: Promise.resolve(),
+        }
+        loginJobs.set(loginId, job)
+        job.settled = (async () => {
+          job.state = 'running'
+          try {
+            const result = await loginToConsole(deps, { timeoutSeconds })
+            job.state = 'succeeded'
+            job.url = result.url
+            job.elapsedMs = result.elapsedMs
+          } catch (error: unknown) {
+            if (error instanceof LoginRequiredError) {
+              job.state = 'timed_out'
+              job.error = { code: error.code, message: error.message }
+            } else if (error instanceof DeploydeckError) {
+              job.state = 'failed'
+              job.error = { code: error.code, message: error.message }
+            } else {
+              job.state = 'failed'
+              job.error = {
+                code: 'UNEXPECTED',
+                message: error instanceof Error ? error.message : String(error),
+              }
+            }
+          } finally {
+            job.finishedAt = nowIso()
+            lease.release()
+          }
+        })()
+        handedOff = true
+        return buildLoginView(job)
+      } finally {
+        if (!handedOff) lease.release()
+      }
+    },
+
+    getLogin: async (loginId) => {
+      const job = loginJobs.get(loginId)
+      if (job === undefined) {
+        throw new HttpError(404, 'LOGIN_NOT_FOUND', `登录任务不存在：${loginId}。`)
+      }
+      return buildLoginView(job)
+    },
+
+    listLogins: async () => ({
+      logins: [...loginJobs.values()].map(buildLoginView),
+    }),
+
+    startTunnel: async (input) => {
+      const localPort = assertTunnelPort(input.localPort, 'localPort')
+      const remotePort = assertTunnelPort(input.remotePort, 'remotePort')
+      const controller = new AbortController()
+      const lease = coordinator.acquire('tunnel', commandTimeoutMs)
+      let forwarding: ForwardedPort
+      let tunnelLogger: CliDependencies['logger']
+      try {
+        const deps = options.createDeps(lease.signal)
+        tunnelLogger = deps.logger
+        forwarding = await openTunnelForward(deps, {
+          instanceId: input.instanceId,
+          localPort,
+          remotePort,
+          signal: controller.signal,
+        })
+      } finally {
+        lease.release()
+      }
+      const tunnelId =
+        options.tunnelIdGenerator?.() ??
+        createId('tunnel', { now: () => new Date(now()) })
+      const record: ManagedTunnel = {
+        tunnelId,
+        instanceId: input.instanceId,
+        localPort,
+        remotePort,
+        listenHost: '127.0.0.1',
+        remoteHost: '127.0.0.1',
+        state: 'open',
+        openedAt: nowIso(),
+        closedAt: null,
+        closeReason: null,
+        error: null,
+        controller,
+        forwarding,
+        logger: tunnelLogger,
+        timer: undefined,
+        closed: false,
+      }
+      tunnels.set(tunnelId, record)
+      record.timer = setTimeout(() => {
+        void finalizeTunnel(record, 'timeout')
+      }, tunnelTimeoutMs)
+      record.timer.unref()
+      void forwarding.wait().then(
+        () => {
+          if (!record.closed) {
+            void finalizeTunnel(record, 'forward_ended')
+          }
+        },
+        (error: unknown) => {
+          if (!record.closed) {
+            void finalizeTunnel(record, 'forward_failed', error)
+          }
+        },
+      )
+      return tunnelView(record)
+    },
+
+    listTunnels: async (query) => {
+      let records = [...tunnels.values()]
+      if (query.state !== undefined && query.state !== 'all') {
+        records = records.filter((record) => record.state === query.state)
+      }
+      records.sort((left, right) =>
+        parseIso(left.openedAt).getTime() - parseIso(right.openedAt).getTime(),
+      )
+      return { tunnels: records.map(tunnelView) }
+    },
+
+    getTunnel: async (tunnelId) => {
+      const record = tunnels.get(tunnelId)
+      if (record === undefined) {
+        throw new HttpError(404, 'TUNNEL_NOT_FOUND', `隧道不存在：${tunnelId}。`)
+      }
+      return tunnelView(record)
+    },
+
+    stopTunnel: async (tunnelId) => {
+      const record = tunnels.get(tunnelId)
+      if (record === undefined) {
+        throw new HttpError(404, 'TUNNEL_NOT_FOUND', `隧道不存在：${tunnelId}。`)
+      }
+      await finalizeTunnel(record, 'requested')
+      return tunnelView(record)
+    },
+
+    getGuards: async () =>
+      await getGuardsStatus(depsForLocal(), {
+        ...(options.planGuardEnabled === undefined
+          ? {}
+          : { planGuardEnabled: options.planGuardEnabled }),
+      }),
+
     close: async () => {
+      const openTunnels = [...tunnels.values()].filter((record) => !record.closed)
+      await Promise.all(
+        openTunnels.map(async (record) => await finalizeTunnel(record, 'service_shutdown')),
+      )
       const jobs = [...activeRuns.values()]
       for (const job of jobs) {
         if (job.cancelRequestedAt === null) {
@@ -561,7 +925,16 @@ export function createRestApi(options: RestApiOptions): RestApi {
         }
         job.controller.abort(new CommandAbortedError('killed', '服务正在关闭，执行被中止。'))
       }
-      await Promise.allSettled(jobs.map((job) => job.settled))
+      const activeLogins = [...loginJobs.values()].filter(
+        (job) => job.state === 'pending' || job.state === 'running',
+      )
+      if (activeLogins.length > 0 && coordinator.current()?.name === 'login') {
+        coordinator.kill()
+      }
+      await Promise.allSettled([
+        ...jobs.map((job) => job.settled),
+        ...activeLogins.map((job) => job.settled),
+      ])
     },
   }
 
