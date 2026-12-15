@@ -133,7 +133,7 @@ curl -sS http://127.0.0.1:8787/v1/exec \
   -d '{"argv":["status","--json"],"cwd":"."}'
 ```
 
-资源型 REST API（plans/runs/instances/teardown、异步执行与取消、错误码映射）见 [docs/api.md](docs/api.md)，决策见 [ADR-0007](docs/adr/0007-rest-api.md)。Web 终端协议与限制见 [ADR-0006](docs/adr/0006-web-pty-service.md)。
+资源型 REST API（plans/runs/instances/teardown、异步执行与取消、阶段 3 creds/login/tunnel/MCP/guards、错误码映射）见 [docs/api.md](docs/api.md)，决策见 [ADR-0007](docs/adr/0007-rest-api.md) 与 [ADR-0008](docs/adr/0008-stage3-capabilities-security.md)。Web 终端协议与限制见 [ADR-0006](docs/adr/0006-web-pty-service.md)。
 
 配置目录默认是 `~/.config/deploydeck`。你可以用环境变量覆盖：
 

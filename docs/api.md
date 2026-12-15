@@ -22,14 +22,14 @@ CLI 仍经 `/v1/exec` 调用原有命令实现，旧端点契约保持不变。
 |---|---|---|
 | 400 | `CONFIG_INVALID` | JSON/字段/查询参数/尺寸等校验失败 |
 | 403 | `FORBIDDEN_ORIGIN` | 写请求的 `Origin` 不在白名单 |
-| 404 | `INSTANCE_NOT_FOUND`、`STATE_FILE_MISSING`、`PLAN_INVALID`（计划不存在）、`RUN_NOT_FOUND` | 资源不存在 |
+| 404 | `INSTANCE_NOT_FOUND`、`STATE_FILE_MISSING`、`PLAN_INVALID`（计划不存在）、`RUN_NOT_FOUND`、`LOGIN_NOT_FOUND`、`TUNNEL_NOT_FOUND` | 资源不存在 |
 | 409 | `PLAN_INVALID`（过期/关闭/状态不符）、`CONSOLE_PAGE_BUSY`、`INSTANCE_NOT_RUNNING`、`INSTANCE_FORM_MISMATCH`、`COMMAND_ABORTED`、`HOST_KEY_CHANGED`、`STATE_LOCK_TIMEOUT`、`POWER_ON_FAILED`、`POWER_OFF_FAILED`、`POWER_OFF_TIMEOUT`、`SHELL_FAILED`、`HUMAN_REQUIRED` 等业务冲突 | 当前状态不允许/业务失败；默认业务错误归 409，错误码保持原样 |
 | 409 | `RUN_NOT_CANCELLABLE` | 执行已结束，取消请求被拒绝 |
 | 415 | `UNSUPPORTED_MEDIA_TYPE` | 需要 JSON 请求体的端点收到非 `application/json` |
 | 429 | `CONSOLE_ACCESS_BLOCKED` | 控制台访问额度硬停 |
 | 501 | `NOT_IMPLEMENTED` | 未实现能力 |
 | 502 | `SSH_AUTH_FAILED`、`SSH_CONNECT_FAILED`、`SSH_COMMAND_TIMEOUT`、`BROWSER_CHANNEL_FAILED`、`PROBE_FAILED`、`ADDRESSES_UNAVAILABLE`、`CONSOLE_PARSE_FAILED` | 远端/浏览器通道失败 |
-| 503 | `LOGIN_REQUIRED`、`PLATFORM_MAINTENANCE`、`CHROME_LAUNCH_FAILED`、`CHROME_BACKGROUND_LAUNCH_UNAVAILABLE`、`SERVICE_UNAVAILABLE` | 需要人工介入或服务不可用 |
+| 503 | `LOGIN_REQUIRED`、`PLATFORM_MAINTENANCE`、`CHROME_LAUNCH_FAILED`、`CHROME_BACKGROUND_LAUNCH_UNAVAILABLE`、`SERVICE_UNAVAILABLE`、`MCP_DISABLED` | 需要人工介入或服务不可用 |
 | 500 | `UNEXPECTED` | 未包装的内部异常 |
 
 非 `GET/HEAD/OPTIONS` 请求若带 `Origin` 头，必须精确命中 Origin 白名单（与 Web PTY 一致；缺省为实际监听端口的回环 Origin，可用 `DEPLOYDECK_SERVICE_ALLOWED_ORIGINS` 覆盖），否则 403。非浏览器本机客户端不带 `Origin` 时放行；带请求体的新端点要求 `Content-Type: application/json`（否则 415）。全局请求体上限仍为 1 MiB。服务默认只绑定 `127.0.0.1`；本轮不做完整用户鉴权（阶段 3 再收敛 login/tunnel/凭据边界）。
@@ -249,12 +249,132 @@ CLI 仍经 `/v1/exec` 调用原有命令实现，旧端点契约保持不变。
 
 完整输出落 `logPath`；`exitCode: null` 表示未拿到退出码（超时或会话断开，`transportFailure` 给出说明）。实例不在运行中 409 `INSTANCE_NOT_RUNNING`，SSH 失败按 `SSH_*` 502 映射。
 
-## 7. 明确不暴露（阶段 3/后续）
+## 7. 阶段 3：creds / login / tunnel / MCP / guards
 
-`creds`（敏感凭据）、`login`、`tunnel`、`mcp`、`plan-guard`/`idle-guard` 管理端点、`ledger` 读取与 `plan extend` 占位均不在本轮 REST API 内；现有 `GET /v1/instances/:id/pty` WebSocket 保持不变。
+### 7.1 `POST /v1/instances/:instanceId/credentials`
 
-## 8. 已知限制
+显式读取实例 SSH 凭据（非 CLI 的 `creds --json` 替代，复用既有控制台凭据读取与 known-hosts，不启动子进程）：
+
+```json
+{ "confirm": true }
+```
+
+- 仅 `POST`，请求体必须 `application/json` 且严格包含 `confirm: true`；不接受任何查询参数。缺失/额外字段 400，非 JSON 415，跨站 Origin 403。
+- `200`：`{ "instanceId": "...", "host": "...", "port": 2222, "user": "root", "password": "..." }`。
+- 响应头固定带 `Cache-Control: no-store, no-cache, must-revalidate`、`Pragma: no-cache`、`Expires: 0`、`X-Content-Type-Options: nosniff`、`Vary: Origin`。
+- 密码只在响应体内存返回，不写日志/错误/URL/终端页面；失败错误体沿统一模型且不含密码。没有查询串参数，禁止把凭据放 URL。本轮没有完整用户鉴权：跨站浏览器由 Origin 白名单拦截，本机无 Origin 客户端（CLI/agent/脚本）可显式读取；受信同源页面理论上可调用，所以终端页不提供任何凭据 UI/调用，服务仍只监听回环。生产对外暴露前需阶段 3/后续的鉴权边界。
+
+### 7.2 Login（服务化触发与状态查询）
+
+- `POST /v1/login` 请求体可为空或 `{ "timeoutSeconds": 300 }`（1–3600，缺省 300）；不接受账号/密码等任何字段。立即 `202` + LoginJob，响应头 `Location: /v1/login/<loginId>`；后台异步打开专用 Chrome 窗口并等待人完成登录，不阻塞事件循环，不自动输入凭据、不绕过平台登录。页面租约被占用时 409 `CONSOLE_PAGE_BUSY`。
+- LoginJob 形状：
+
+```json
+{
+  "loginId": "login-...",
+  "state": "pending | running | succeeded | timed_out | failed",
+  "startedAt": "...",
+  "finishedAt": null,
+  "timeoutSeconds": 300,
+  "url": null,
+  "elapsedMs": null,
+  "error": null,
+  "links": { "self": "/v1/login/login-..." }
+}
+```
+
+成功时 `state:"succeeded"` 并给 `url`/`elapsedMs`；等待超时 `state:"timed_out"`、`error.code="LOGIN_REQUIRED"`；其他失败 `state:"failed"` 保留 `DeploydeckError.code`。登录窗口以 `backgroundLaunch:false` 打开（人必须看得见）；job 终态与记录只存进程内存，服务重启后不保留历史 job。
+
+- `GET /v1/login/:loginId` 查看单任务；`GET /v1/login` 返回 `{ "logins": [LoginJob, ...] }`；未知 404 `LOGIN_NOT_FOUND`。
+
+### 7.3 Tunnel（服务端管理的本地端口转发）
+
+- `POST /v1/tunnels` 请求体严格为：
+
+```json
+{ "instanceId": "inst-...", "localPort": 16006, "remotePort": 6006 }
+```
+
+端口 1–65535 整数；不得传 `listenHost`/`remoteHost` 等字段（400）。监听地址恒为 `127.0.0.1`，远端目标恒为实例回环 `127.0.0.1`，经既有 `openForward` 凭据/known-hosts 校验；本地端口占用 409 `TUNNEL_LOCAL_PORT_IN_USE`，SSH/实例错误保留原 code。`201` + TunnelView，`Location: /v1/tunnels/<tunnelId>`：
+
+```json
+{
+  "tunnelId": "tunnel-...",
+  "instanceId": "inst-...",
+  "localPort": 16006,
+  "remotePort": 6006,
+  "listenHost": "127.0.0.1",
+  "remoteHost": "127.0.0.1",
+  "state": "open | closed | failed",
+  "openedAt": "...",
+  "closedAt": null,
+  "closeReason": null,
+  "error": null,
+  "links": { "self": "/v1/tunnels/tunnel-...", "stop": "/v1/tunnels/tunnel-.../stop" }
+}
+```
+
+- `GET /v1/tunnels?state=open|closed|failed|all`（缺省 all，按 openedAt 升序）；`GET /v1/tunnels/:tunnelId`；未知 404 `TUNNEL_NOT_FOUND`。
+- `POST /v1/tunnels/:tunnelId/stop` 停止并清理；对已关闭隧道幂等返回 200，`closeReason:"requested"`。
+- 生命周期：创建超时（默认 2 小时，服务内部配置）→ `state:"closed", closeReason:"timeout"`；SSH 通道异常断开 → `state:"failed"` + `closeReason:"forward_failed"` + 保留错误 code；服务退出 → 全部 open 隧道 `closeReason:"service_shutdown"` 后释放监听。隧道只存在进程内存，服务重启后不留隧道记录。
+
+### 7.4 MCP（Streamable HTTP，默认仍关闭）
+
+- `GET /v1/mcp/status`：`{ "enabled": boolean, "transport": "streamable-http", "activeSessions": n, "maxSessions": 4, "idleTimeoutMs": 1800000 }`。
+- `POST /mcp`、`GET /mcp`、`DELETE /mcp`：MCP Streamable HTTP 入口，复用既有内嵌 Playwright MCP 服务、工具清单、调用记录与 `beforeToolCall` 访问闸门，不新增工具/权限。**默认关闭**，只有 `DEPLOYDECK_MCP=1` 时启用；关闭时 `/mcp` 返回 503 `{"error":{"code":"MCP_DISABLED",...}}`，stdio `deploydeck mcp` 仍保留到阶段 4。
+- 校验：`Origin` 存在时必须命中白名单（否则 403 `FORBIDDEN_ORIGIN`）；`POST` 必须 `application/json`（否则 415）且合法 JSON（否则 400）；使用有状态会话（`mcp-session-id`），上限 4 个并发会话、30 分钟空闲超时，会话关闭/DELETE/空闲超时/服务退出都会关闭对应控制台会话与后端资源。
+- 工具调用（JSON-RPC `method:"tools/call"`）额外获取页面协调器租约（页面被占 409 `CONSOLE_PAGE_BUSY`）后再转发；`tools/list` 等只读协议请求不占页面。协议层错误（未知会话 404、无会话 400、超会话上限 503 等）按 MCP JSON-RPC 错误形状返回；服务端关闭/会话初始化前错误用统一 `{error:{...}}` 模型。
+
+### 7.5 Guards 只读状态/配置校验
+
+`GET /v1/guards` 只返回配置/状态快照，不启动/停止/触发守护，不改变 plan-guard 默认关闭、idle-guard 按项目配置常开的既有行为，也不提供任何变更端点：
+
+```json
+{
+  "planGuard": {
+    "name": "plan-guard",
+    "enabled": false,
+    "defaultEnabled": false,
+    "intervalMinutes": 5,
+    "balanceWarnBelowYuan": 10,
+    "configValid": true,
+    "configError": null,
+    "mutationEndpoints": false
+  },
+  "idleGuard": {
+    "name": "idle-guard",
+    "enabled": true,
+    "defaultEnabled": true,
+    "intervalMinutes": 5,
+    "backoffMinutes": 60,
+    "projects": [{ "projectId": "trans-app", "apps": ["sglang-omni"], "idleMinutes": 15 }],
+    "configValid": true,
+    "configError": null,
+    "mutationEndpoints": false
+  }
+}
+```
+
+`planGuard.balanceWarnBelowYuan` 缺失时 `configValid:false` 并给 `configError`；项目清单非法时 `idleGuard.configValid:false` 并给 `configError`。查询本身不做任何销毁/停机/控制台访问。
+
+## 8. CLI 能力审计与 REST 替代（阶段 3）
+
+| 既有 CLI/能力 | 非 CLI 入口 | 说明 |
+|---|---|---|
+| `creds <id> [--json]` | `POST /v1/instances/:id/credentials` | 显式 confirm+no-store；CLI 保留 |
+| `login [--timeout]` | `POST /v1/login`、`GET /v1/login/:id`、`GET /v1/login` | 异步 job/状态查询；不清除账号登录 |
+| `tunnel <id> --ports` | `POST /v1/tunnels`、`GET /v1/tunnels`、`GET /v1/tunnels/:id`、`POST /v1/tunnels/:id/stop` | 服务端管理生命周期与超时 |
+| `mcp`（stdio） | `/mcp`（Streamable HTTP）、`GET /v1/mcp/status` | 默认关闭、复用工具边界；stdio 旧入口保留至阶段 4 |
+| `plan-guard` / `idle-guard` | `GET /v1/guards` | 只读状态/配置校验，不新增触发/变更能力 |
+| `ledger` / `plan extend` | 不新增 | README 已标注未实现占位，保持原样 |
+
+## 9. 明确不暴露（阶段 4/后续）
+
+完整用户鉴权、把凭据/DOM 暴露给任意网页、账号密码输入/保存、平台外 SSH 跳板/任意主机转发、新增 MCP 工具、guard 启停/立即执行管理端点、`ledger` 读取与 `plan extend` 占位均不在本轮 REST API 内；现有 `GET /v1/instances/:id/pty` WebSocket 保持不变。
+
+## 10. 已知限制
 
 - REST 的 `exec` 页面租约超时取 `max(5 分钟, timeoutSeconds + 60 秒)`，以覆盖长命令；SSH 本身仍受 `timeoutSeconds` 限制。
 - 取消后若真实控制台通道因中止无法完成失败收尾停机，沿用既有失败语义落 `stray`/`escalated` 交人工处理，不写错账；页面租约仍会释放。
 - 本轮不提供 Run 事件推送（SSE/WS），轮询 `GET /v1/runs/:runId` 即可。
+- Login job 与 tunnel 记录只在内存中；服务重启不保留历史，安全清理由服务关闭逻辑负责。Credential 端点仍依赖 Loopback+Origin 边界而非完整用户鉴权（阶段 3 安全边界见 ADR-0008）。

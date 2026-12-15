@@ -210,6 +210,10 @@ L5 服务在既有 `/v1/exec` 旁提供资源型 REST（Profiles/Plans/Status/Ru
 Run 记录共享既有 `runs/<runId>.jsonc` 格式（仅追加可选失败/取消字段）。统一错误体保留
 `DeploydeckError.code` 并映射 HTTP 状态。决策见 ADR-0007。
 
+## 5.5 阶段 3：扩展能力与边界
+
+阶段 3 在 REST 层补齐 creds（POST confirm + no-store，日志/错误/页面不含密码）、login（异步 job + 状态查询，可见窗口等待人工登录）、tunnel（服务端登记、仅回环监听/实例回环目标、超时与服务退出清理）、MCP（Streamable HTTP，默认随 `DEPLOYDECK_MCP=1` 关闭，复用既有工具边界与访问闸门，工具调用接入页面协调器）与 guards（只读状态/配置校验）。`ledger`/`plan extend` 保持未实现占位。安全取舍见 ADR-0008。
+
 ## 6. 术语
 
 | 术语 | 含义 |
