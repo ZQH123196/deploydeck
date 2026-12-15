@@ -29,11 +29,11 @@ provider 屏蔽云厂商差异。上层只按能力询问，不按厂商名分�
 `readCloneQuota` 在平台不限额时返回 `null`。`null` 不是「次数未知」，
 调用方不得拿它做配额判断。容器实例Pro 的克隆面板没有配额行，走的就是这条。
 
-两个产品线的克隆不是同一套页面，见 `docs/cli.md` 的 `DEPLOYDECK_CONSOLE_INSTANCE_LIST_URL`：
+两个产品线的克隆不是同一套页面，见 `DEPLOYDECK_CONSOLE_INSTANCE_LIST_URL`（`src/config/paths.ts`）：
 容器实例是对话框加选主机页，容器实例Pro 是列表下方的内联面板，
 没有配额、没有实例名、没有数据盘，型号即主机。
 
-例子：`create` 为否的 provider 不能用于「每次新建」的部署配置。上层在 `plan create` 阶段就报错，绝不拖到运行时。
+例子：`create` 为否的 provider 不能用于「每次新建」的部署配置。上层在创建计划（`POST /v1/plans`）阶段就报错，绝不拖到运行时。
 
 ### 2.1 能力回答的是「引擎能不能走这条路」
 

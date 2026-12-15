@@ -18,7 +18,7 @@
   "budgetCapYuan": 200,
 
   // 部署失败后容器怎么办。当前两个取值行为相同：保留容器并停机，不自动销毁。
-  // 销毁入口只有 teardown 命令一条；失败时容器要留下来给人查现场。
+  // 销毁入口只有 teardown 接口一条；失败时容器要留下来给人查现场。
   // 这里保留 destroy-container 只为不改动既有生产配置的取值。
   "onDeployFailure": "destroy-container"
 }

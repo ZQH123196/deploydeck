@@ -70,7 +70,7 @@ pnpm test:e2e
 
 前置条件：
 
-1. 主 profile 已存在并已登录 AutoDL（用正常命令跑一次即可让它创建）。
+1. 主 profile 已存在并已登录 AutoDL（先通过服务 `POST /v1/login` 完成一次登录即可让它创建）。
 2. 在自己的终端里运行上面的命令。
 
 只支持 WSL 调 Windows Chrome。其他平台会在装配期直接报错，不做降级启动。

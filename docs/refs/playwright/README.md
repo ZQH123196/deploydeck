@@ -22,13 +22,13 @@ MCP 发布仓只有打包产物（`index.js`、`cli.js`、`config.d.ts`）。
 |---|---|---|
 | `playwright` | `1.66.0-alpha-2026-11-18` | dependencies，精确锁定 |
 | `@playwright/mcp` | `0.0.86` | dependencies，精确锁定 |
-| `@modelcontextprotocol/sdk` | `^1.25.2` | devDependencies，只用于类型 |
+| `@modelcontextprotocol/sdk` | `^1.25.2` | dependencies，服务 MCP 实现直接使用 |
 
 三条互相约束：
 
 1. `@playwright/mcp@0.0.86` 的 dependencies 写死 `playwright@1.66.0-alpha-2026-11-18`。
    两处版本不同步会在运行时炸。
-2. `@modelcontextprotocol/sdk` 只在类型层面用到（`Server` 与请求 schema）。
+2. `@modelcontextprotocol/sdk` 由服务 MCP Streamable HTTP 入口与测试直接使用。
 3. Playwright 的 alpha 版本要配它自己要求的 Chromium 版本，见下节。
 
 ## 浏览器二进制
@@ -62,14 +62,9 @@ MCP 发布仓只有打包产物（`index.js`、`cli.js`、`config.d.ts`）。
 2. 工具调用记进本次动作目录的 `mcp/calls.jsonl`，一行一次调用。
 3. 能力组原样全开：`config,core,devtools,network,pdf,storage,testing,vision`。
 
-agent 侧的接法：
-
-```bash
-DEPLOYDECK_MCP=1 deploydeck mcp
-```
-
-进程从标准输入输出走 MCP 协议。stdout 只走协议，日志一律走 stderr。
-调用记录落状态目录的 `mcp/session/calls.jsonl`。
+agent 侧的接法：设置 `DEPLOYDECK_MCP=1` 后调用服务 `POST /mcp`（Streamable HTTP，
+`GET /v1/mcp/status` 查看开关与会话数）；`tools/call` 会占用页面协调器租约，
+调用记录落对应动作目录的 `mcp/calls.jsonl`。旧 stdio `deploydeck mcp` 已删除（ADR-0009）。
 
 ## 实测结论
 

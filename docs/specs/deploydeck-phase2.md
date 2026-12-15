@@ -1,5 +1,8 @@
 # deploydeck Phase 2 · 设计
 
+> 历史设计文档：早期 CLI 命令面已在阶段 4 删除（[ADR-0009](../adr/0009-remove-cli-and-legacy-exec.md)），当前操作入口见 [REST / HTTP API](../api.md) 与 [操作手册](../OPERATIONS.md)。
+
+
 > 状态：待评审。评审通过后按 `docs/tickets/` 施工。
 
 ## 1. 目标与非目标

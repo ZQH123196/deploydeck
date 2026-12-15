@@ -1,5 +1,8 @@
 # Playwright MCP 嵌入进程内，工具调用落独立记录
 
+> 历史记录：阶段 4（ADR-0009）已删除 stdio `deploydeck mcp` CLI，当前 MCP 入口为 `/mcp` Streamable HTTP（默认仍关闭）。
+
+
 ## Status
 
 accepted

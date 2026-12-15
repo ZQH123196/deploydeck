@@ -1,7 +1,9 @@
 # deploydeck Phase 3 · 终端与无卡开机 · 设计
 
 > 状态：已实现，待真机验证。
-> 关联：[Phase 2 spec](deploydeck-phase2.md)、[操作手册](../OPERATIONS.md)、[CLI 命令面](../cli.md)。
+> 关联：[Phase 2 spec](deploydeck-phase2.md)、[操作手册](../OPERATIONS.md)、[REST / HTTP API](../api.md)。
+>
+> 历史设计文档：CLI 部分已被阶段 4（[ADR-0009](../adr/0009-remove-cli-and-legacy-exec.md)）删除，当前入口为 REST / Web PTY。
 
 ## 1. 目标与非目标
 

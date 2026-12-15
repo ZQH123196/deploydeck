@@ -1,5 +1,8 @@
 # 阶段 3：tunnel / login / creds / MCP 与安全边界
 
+> 历史记录：阶段 4（ADR-0009）已删除 CLI/stdio 旧入口并新增 `POST /v1/guards/{plan-guard,idle-guard}/run` 保留单轮排障能力；其余安全边界仍有效，当前端点见 `docs/api.md`。
+
+
 状态：提议
 日期：2026-12-16
 

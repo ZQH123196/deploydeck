@@ -1,14 +1,14 @@
-# REST API（阶段 2）
+# REST / HTTP API
 
-基准地址：服务默认监听 `http://127.0.0.1:8787`。资源型 REST 与既有 `/v1/exec` 并行存在；
-CLI 仍经 `/v1/exec` 调用原有命令实现，旧端点契约保持不变。
+基准地址：服务默认监听 `http://127.0.0.1:8787`。CLI 与旧 `POST /v1/exec`（argv 透传 NDJSON）已在阶段 4 删除
+（见 [ADR-0009](adr/0009-remove-cli-and-legacy-exec.md)），当前唯一入口是 HTTP REST / MCP HTTP / WebSocket Web PTY。
 
-所有新端点走共享应用用例层（`src/app/`），不调用 `/v1/exec`、不解析 argv；
-请求体/查询参数由 zod 校验；控制台动作接入同一 `pageCoordinator`（单页串行）与共享访问闸门。
+所有端点走共享应用用例层（`src/app/`）；请求体/查询参数由 zod 校验；
+控制台动作接入同一 `pageCoordinator`（单页串行）与共享访问闸门。
 
 ## 1. 统一响应与错误模型
 
-成功响应为 JSON；`/v1/exec` 仍为 NDJSON，Web PTY 仍为 WebSocket。
+成功响应为 JSON（MCP `/mcp` 按 Streamable HTTP 协议）；Web PTY 为 WebSocket；旧 `/v1/exec` 返回 404。
 
 失败响应统一为：
 
@@ -32,7 +32,7 @@ CLI 仍经 `/v1/exec` 调用原有命令实现，旧端点契约保持不变。
 | 503 | `LOGIN_REQUIRED`、`PLATFORM_MAINTENANCE`、`CHROME_LAUNCH_FAILED`、`CHROME_BACKGROUND_LAUNCH_UNAVAILABLE`、`SERVICE_UNAVAILABLE`、`MCP_DISABLED` | 需要人工介入或服务不可用 |
 | 500 | `UNEXPECTED` | 未包装的内部异常 |
 
-非 `GET/HEAD/OPTIONS` 请求若带 `Origin` 头，必须精确命中 Origin 白名单（与 Web PTY 一致；缺省为实际监听端口的回环 Origin，可用 `DEPLOYDECK_SERVICE_ALLOWED_ORIGINS` 覆盖），否则 403。非浏览器本机客户端不带 `Origin` 时放行；带请求体的新端点要求 `Content-Type: application/json`（否则 415）。全局请求体上限仍为 1 MiB。服务默认只绑定 `127.0.0.1`；本轮不做完整用户鉴权（阶段 3 再收敛 login/tunnel/凭据边界）。
+非 `GET/HEAD/OPTIONS` 请求若带 `Origin` 头，必须精确命中 Origin 白名单（与 Web PTY 一致；缺省为实际监听端口的回环 Origin，可用 `DEPLOYDECK_SERVICE_ALLOWED_ORIGINS` 覆盖），否则 403。非浏览器本机客户端不带 `Origin` 时放行；带请求体的新端点要求 `Content-Type: application/json`（否则 415）。全局请求体上限仍为 1 MiB。服务默认只绑定 `127.0.0.1`；凭据/login/tunnel 边界见第 7 节与 ADR-0008，生产对外暴露前仍需完整用户鉴权。
 
 ## 2. Profiles
 
@@ -112,13 +112,13 @@ CLI 仍经 `/v1/exec` 调用原有命令实现，旧端点契约保持不变。
 }
 ```
 
-重复 teardown 或已关闭计划返回 409 `PLAN_INVALID`；实例未确认消失转 `escalated` 并返回 409 `INSTANCE_NOT_GONE`；账本结算、计划关闭与去重规则同 CLI。
+重复 teardown 或已关闭计划返回 409 `PLAN_INVALID`；实例未确认消失转 `escalated` 并返回 409 `INSTANCE_NOT_GONE`；账本结算、计划关闭与去重规则见 `docs/plan-and-budget.md`。
 
 ## 4. Status
 
 ### `GET /v1/status`
 
-`200`：与 `deploydeck status --json` 等价：`{ "plans": [StatusPlanView], "ledger": { "status": "missing|present", "entryCount": n, "recentEntries": [...] } }`。有生效计划时读一次控制台实例列表；无生效计划不打开浏览器。
+`200`：`{ "plans": [StatusPlanView], "ledger": { "status": "missing|present", "entryCount": n, "recentEntries": [...] } }`。有生效计划时读一次控制台实例列表；无生效计划不打开浏览器。
 
 ## 5. Runs（异步长任务/取消）
 
@@ -198,7 +198,7 @@ CLI 仍经 `/v1/exec` 调用原有命令实现，旧端点契约保持不变。
 { "instanceId": "inst-...", "action": "on", "powerOnMode": "no-gpu", "status": "running", "statusRaw": "运行中" }
 ```
 
-只改电源状态，不建计划/不写账本；失败语义同 CLI（`POWER_ON_FAILED` / `POWER_OFF_FAILED` 等）。
+只改电源状态，不建计划/不写账本；失败返回 `POWER_ON_FAILED` / `POWER_OFF_FAILED` 等统一错误体。
 
 ### `POST /v1/instances/:instanceId/switch`
 
@@ -222,7 +222,7 @@ CLI 仍经 `/v1/exec` 调用原有命令实现，旧端点契约保持不变。
 
 ### `POST /v1/instances/:instanceId/exec`
 
-对应 `shell <instanceId> -- <command>` 的非交互形态（走 SSH `exec`，不开 PTY）。请求体：
+在运行中实例上执行一条非交互命令（走 SSH `exec`，不开 PTY；命令包进登录交互 shell，完整输出落盘）。请求体：
 
 ```json
 { "command": "printf hello", "timeoutSeconds": 600 }
@@ -249,11 +249,11 @@ CLI 仍经 `/v1/exec` 调用原有命令实现，旧端点契约保持不变。
 
 完整输出落 `logPath`；`exitCode: null` 表示未拿到退出码（超时或会话断开，`transportFailure` 给出说明）。实例不在运行中 409 `INSTANCE_NOT_RUNNING`，SSH 失败按 `SSH_*` 502 映射。
 
-## 7. 阶段 3：creds / login / tunnel / MCP / guards
+## 7. creds / login / tunnel / MCP / guards
 
 ### 7.1 `POST /v1/instances/:instanceId/credentials`
 
-显式读取实例 SSH 凭据（非 CLI 的 `creds --json` 替代，复用既有控制台凭据读取与 known-hosts，不启动子进程）：
+显式读取实例 SSH 凭据（复用既有控制台凭据读取与 known-hosts，不启动子进程）：
 
 ```json
 { "confirm": true }
@@ -262,7 +262,7 @@ CLI 仍经 `/v1/exec` 调用原有命令实现，旧端点契约保持不变。
 - 仅 `POST`，请求体必须 `application/json` 且严格包含 `confirm: true`；不接受任何查询参数。缺失/额外字段 400，非 JSON 415，跨站 Origin 403。
 - `200`：`{ "instanceId": "...", "host": "...", "port": 2222, "user": "root", "password": "..." }`。
 - 响应头固定带 `Cache-Control: no-store, no-cache, must-revalidate`、`Pragma: no-cache`、`Expires: 0`、`X-Content-Type-Options: nosniff`、`Vary: Origin`。
-- 密码只在响应体内存返回，不写日志/错误/URL/终端页面；失败错误体沿统一模型且不含密码。没有查询串参数，禁止把凭据放 URL。本轮没有完整用户鉴权：跨站浏览器由 Origin 白名单拦截，本机无 Origin 客户端（CLI/agent/脚本）可显式读取；受信同源页面理论上可调用，所以终端页不提供任何凭据 UI/调用，服务仍只监听回环。生产对外暴露前需阶段 3/后续的鉴权边界。
+- 密码只在响应体内存返回，不写日志/错误/URL/终端页面；失败错误体沿统一模型且不含密码。没有查询串参数，禁止把凭据放 URL。本轮没有完整用户鉴权：跨站浏览器由 Origin 白名单拦截，本机无 Origin 客户端（agent/脚本）可显式读取；受信同源页面理论上可调用，所以终端页不提供任何凭据 UI/调用，服务仍只监听回环。生产对外暴露前需补鉴权边界。
 
 ### 7.2 Login（服务化触发与状态查询）
 
@@ -321,13 +321,13 @@ CLI 仍经 `/v1/exec` 调用原有命令实现，旧端点契约保持不变。
 ### 7.4 MCP（Streamable HTTP，默认仍关闭）
 
 - `GET /v1/mcp/status`：`{ "enabled": boolean, "transport": "streamable-http", "activeSessions": n, "maxSessions": 4, "idleTimeoutMs": 1800000 }`。
-- `POST /mcp`、`GET /mcp`、`DELETE /mcp`：MCP Streamable HTTP 入口，复用既有内嵌 Playwright MCP 服务、工具清单、调用记录与 `beforeToolCall` 访问闸门，不新增工具/权限。**默认关闭**，只有 `DEPLOYDECK_MCP=1` 时启用；关闭时 `/mcp` 返回 503 `{"error":{"code":"MCP_DISABLED",...}}`，stdio `deploydeck mcp` 仍保留到阶段 4。
+- `POST /mcp`、`GET /mcp`、`DELETE /mcp`：MCP Streamable HTTP 入口，复用既有内嵌 Playwright MCP 服务、工具清单、调用记录与 `beforeToolCall` 访问闸门，不新增工具/权限。**默认关闭**，只有 `DEPLOYDECK_MCP=1` 时启用；关闭时 `/mcp` 返回 503 `{"error":{"code":"MCP_DISABLED",...}}`；旧 stdio `deploydeck mcp` 已随阶段 4 删除。
 - 校验：`Origin` 存在时必须命中白名单（否则 403 `FORBIDDEN_ORIGIN`）；`POST` 必须 `application/json`（否则 415）且合法 JSON（否则 400）；使用有状态会话（`mcp-session-id`），上限 4 个并发会话、30 分钟空闲超时，会话关闭/DELETE/空闲超时/服务退出都会关闭对应控制台会话与后端资源。
 - 工具调用（JSON-RPC `method:"tools/call"`）额外获取页面协调器租约（页面被占 409 `CONSOLE_PAGE_BUSY`）后再转发；`tools/list` 等只读协议请求不占页面。协议层错误（未知会话 404、无会话 400、超会话上限 503 等）按 MCP JSON-RPC 错误形状返回；服务端关闭/会话初始化前错误用统一 `{error:{...}}` 模型。
 
-### 7.5 Guards 只读状态/配置校验
+### 7.5 Guards 状态与单轮排障
 
-`GET /v1/guards` 只返回配置/状态快照，不启动/停止/触发守护，不改变 plan-guard 默认关闭、idle-guard 按项目配置常开的既有行为，也不提供任何变更端点：
+`GET /v1/guards` 返回配置/状态快照（只读，不启动/停止/触发守护，不改变 plan-guard 默认关闭、idle-guard 按项目配置常开的既有行为）：
 
 ```json
 {
@@ -339,7 +339,7 @@ CLI 仍经 `/v1/exec` 调用原有命令实现，旧端点契约保持不变。
     "balanceWarnBelowYuan": 10,
     "configValid": true,
     "configError": null,
-    "mutationEndpoints": false
+    "mutationEndpoints": true
   },
   "idleGuard": {
     "name": "idle-guard",
@@ -350,31 +350,57 @@ CLI 仍经 `/v1/exec` 调用原有命令实现，旧端点契约保持不变。
     "projects": [{ "projectId": "trans-app", "apps": ["sglang-omni"], "idleMinutes": 15 }],
     "configValid": true,
     "configError": null,
-    "mutationEndpoints": false
+    "mutationEndpoints": true
   }
 }
 ```
 
-`planGuard.balanceWarnBelowYuan` 缺失时 `configValid:false` 并给 `configError`；项目清单非法时 `idleGuard.configValid:false` 并给 `configError`。查询本身不做任何销毁/停机/控制台访问。
+`planGuard.balanceWarnBelowYuan` 缺失时 `configValid:false` 并给 `configError`；项目清单非法时 `idleGuard.configValid:false` 并给 `configError`。
+`GET /v1/guards` 本身不做任何销毁/停机/控制台访问。
 
-## 8. CLI 能力审计与 REST 替代（阶段 3）
+为保留原 `plan-guard --once` / `idle-guard --once` 排障能力：
 
-| 既有 CLI/能力 | 非 CLI 入口 | 说明 |
+- `POST /v1/guards/plan-guard/run`：无请求体（非空必须是空对象 JSON，Content-Type 校验同其它写端点），获取页面租约并执行一轮 plan-guard 巡检；`200` 返回 `{ "report": PlanGuardRoundReport }`（字段含 `startedAt`、`activePlanCount`、`expiredPlanIds`、`overBudgetPlanIds`、`closedPlanIds`、`stoppedPendingSettlementPlanIds`、`escalatedPlanIds`、`balanceYuan`、`balanceWarning`、`degraded`）。缺余额阈值返回 400 `CONFIG_INVALID`。
+- `POST /v1/guards/idle-guard/run`：同样无请求体，执行一轮 idle-guard 巡检；`200` 返回 `{ "report": IdleShutdownRoundReport, "hadRunningInstance": boolean }`。无项目声明 `idleShutdown` 返回 400 `CONFIG_INVALID`。
+- 两者均可能触发真实的守护动作（过期/超预算销毁、闲置停机），安全边界与其它写端点一致（loopback + Origin 白名单 + JSON 校验）；页面被占用返回 409 `CONSOLE_PAGE_BUSY`。
+
+## 8. CLI 能力审计与替代（阶段 4 完成）
+
+阶段 4 已删除 `src/cli/**`、`bin` 入口、`commander` 依赖与旧 `POST /v1/exec`；所有既有可用能力均有非 CLI 入口：
+
+| 原 CLI/能力 | HTTP/Web 入口 | 说明 |
 |---|---|---|
-| `creds <id> [--json]` | `POST /v1/instances/:id/credentials` | 显式 confirm+no-store；CLI 保留 |
-| `login [--timeout]` | `POST /v1/login`、`GET /v1/login/:id`、`GET /v1/login` | 异步 job/状态查询；不清除账号登录 |
-| `tunnel <id> --ports` | `POST /v1/tunnels`、`GET /v1/tunnels`、`GET /v1/tunnels/:id`、`POST /v1/tunnels/:id/stop` | 服务端管理生命周期与超时 |
-| `mcp`（stdio） | `/mcp`（Streamable HTTP）、`GET /v1/mcp/status` | 默认关闭、复用工具边界；stdio 旧入口保留至阶段 4 |
-| `plan-guard` / `idle-guard` | `GET /v1/guards` | 只读状态/配置校验，不新增触发/变更能力 |
-| `ledger` / `plan extend` | 不新增 | README 已标注未实现占位，保持原样 |
+| `profile list` | `GET /v1/profiles` | 只读配置 |
+| `plan create` / `plan show` | `POST/GET /v1/plans`、`GET /v1/plans/:id` | 创建/查看计划；`balance=true` 显式读余额 |
+| `run-deploy` | `POST/GET /v1/runs`、`GET /v1/runs/:id`、`POST /v1/runs/:id/cancel` | 异步执行、轮询与取消 |
+| `status` | `GET /v1/status` | 计划/实例/花费/账本摘要 |
+| `teardown` | `POST /v1/plans/:planId/teardown` | 同步销毁、确认消失、账本封口 |
+| `login` | `POST /v1/login`、`GET /v1/login/:id`、`GET /v1/login` | 异步 job；可见窗口人工登录 |
+| `shell <id>`（交互） | `GET /terminal?instance=<id>` + `GET /v1/instances/:id/pty` | Web PTY（WebSocket） |
+| `shell <id> -- <cmd>` | `POST /v1/instances/:id/exec` | 非交互命令，完整输出落盘 |
+| `probe` | `POST /v1/instances/:id/probe` | 只读连通性探测 |
+| `power` | `POST /v1/instances/:id/power` | `action: on|off` |
+| `switch` | `POST /v1/instances/:id/switch` | 关机→目标形态开机→复验 |
+| `addresses` | `GET /v1/instances/:id/addresses` | 平台入口地址 |
+| `creds` | `POST /v1/instances/:id/credentials` | 显式 confirm + no-store；密码不落日志/错误/页面 |
+| `tunnel` | `POST/GET /v1/tunnels`、`GET /v1/tunnels/:id`、`POST /v1/tunnels/:id/stop` | 服务端生命周期与超时清理 |
+| `mcp`（stdio） | `/mcp`（Streamable HTTP）、`GET /v1/mcp/status` | 默认关闭（`DEPLOYDECK_MCP=1` 启用）；旧 stdio 入口已删除 |
+| `plan-guard` / `idle-guard` | 服务内常驻循环 + `GET /v1/guards` + `POST /v1/guards/{plan-guard,idle-guard}/run` | 默认行为不变；单轮排障用 POST |
+| `service status` | `GET /v1/health` | 服务状态/pid/版本/启动时刻 |
+| `pages` / `kill` | `GET /v1/pages`、`POST /v1/kill` | 页面清单与中止占用者 |
+| `ledger` / `plan extend` | 不新增 | 原本为 `NOT_IMPLEMENTED` 占位，无可用能力；账本摘要见 `GET /v1/status` |
 
-## 9. 明确不暴露（阶段 4/后续）
+阶段 4 后代码/脚本/文档中不应再有 CLI 执行入口或 `/v1/exec` 调用；历史 ADR 与旧设计文档保留但已标注被 ADR-0009 取代。
 
-完整用户鉴权、把凭据/DOM 暴露给任意网页、账号密码输入/保存、平台外 SSH 跳板/任意主机转发、新增 MCP 工具、guard 启停/立即执行管理端点、`ledger` 读取与 `plan extend` 占位均不在本轮 REST API 内；现有 `GET /v1/instances/:id/pty` WebSocket 保持不变。
+## 9. 明确不暴露（后续）
+
+完整用户鉴权、把凭据/DOM 暴露给任意网页、账号密码输入/保存、平台外 SSH 跳板/任意主机转发、新增 MCP 工具、guard 启停/间隔配置管理、`ledger` 完整读取与 `plan extend` 均不在当前 REST API 内；现有 `GET /v1/instances/:id/pty` WebSocket 协议保持不变。
 
 ## 10. 已知限制
 
 - REST 的 `exec` 页面租约超时取 `max(5 分钟, timeoutSeconds + 60 秒)`，以覆盖长命令；SSH 本身仍受 `timeoutSeconds` 限制。
 - 取消后若真实控制台通道因中止无法完成失败收尾停机，沿用既有失败语义落 `stray`/`escalated` 交人工处理，不写错账；页面租约仍会释放。
-- 本轮不提供 Run 事件推送（SSE/WS），轮询 `GET /v1/runs/:runId` 即可。
-- Login job 与 tunnel 记录只在内存中；服务重启不保留历史，安全清理由服务关闭逻辑负责。Credential 端点仍依赖 Loopback+Origin 边界而非完整用户鉴权（阶段 3 安全边界见 ADR-0008）。
+- 不提供 Run 事件推送（SSE/WS），轮询 `GET /v1/runs/:runId` 即可。
+- Login job 与 tunnel 记录只在内存中；服务重启不保留历史，安全清理由服务关闭逻辑负责。
+- Credential 端点仍依赖 Loopback+Origin 边界而非完整用户鉴权（见 ADR-0008）；guard 单轮 POST 端点可触发真实停机/销毁，调用方须按写接口对待。
+- 旧 `/v1/exec` 已删除并返回 404 `NOT_FOUND`；`dist` 不再产出 CLI 产物。

@@ -39,7 +39,6 @@ Web PTY 会话只登记在服务进程内存中，不写入状态目录；服务
 │   └── <instanceId>/
 │       └── addresses.log      读命令的完整输出
 ├── ledger.jsonl               账本，一行一个实例生命周期，只追加
-├── commands.jsonl             命令记录，一行一条开始或结束，只追加（ADR-0006）
 ├── access/
 │   └── events.jsonl           控制台访问与许可事件，一行一条，只追加
 ├── idle-guard/
@@ -47,28 +46,25 @@ Web PTY 会话只登记在服务进程内存中，不写入状态目录；服务
 ├── ssh-known-hosts.txt        SSH 主机密钥指纹，一行一个端点，可手工删行
 ├── chrome-profile/            非 WSL 时的专用 Chrome user-data-dir（WSL 下改落 Windows 本地磁盘）
 └── locks/                     锁文件，短生命周期，正常释放后消失
-    ├── <name>.lock            状态存储的锁（重试到超时）
-    └── cli.lock               本地直连模式的单实例锁（即时拒绝）
+    └── <name>.lock            状态存储的锁（重试到超时）
 ```
 
 | 路径 | 内容 | 写者 |
 |---|---|---|
-| `plans/<planId>.jsonc` | 计划 | 计划命令（工单 09） |
+| `plans/<planId>.jsonc` | 计划 | REST 计划接口（工单 09） |
 | `prices/<profileId>-<slot>.jsonc` | 单价缓存：单价、观测时刻、gpuSpec。`slot` 是开机形态，取 `gpu` 或 `no-gpu` | 执行引擎（工单 10） |
 | `runs/<runId>.jsonc` | 执行记录 | 执行引擎（工单 10） |
 | `runs/<runId>/logs/<stepId>.log` | 一步一份：控制台动作与内置判定是引擎写的开始与结束记录。`run` 没有 SSH 步骤 | 执行引擎（工单 10） |
 | `runs/<runId>/screenshots/` | 预留目录；当前没有写入者（见 2.1） | — |
-| `shell/<instanceId>/command.log` | `shell -- <命令>` 的完整输出，只覆盖这一形态 | `shell` 命令的非交互形态 |
-| `probe/<instanceId>/` | 探测的证据目录。探测命令 `true` 没有输出，目录里没有产物 | `probe` 命令 |
-| `addresses/<instanceId>/addresses.log` | 读入口地址命令的完整输出 | `addresses` 命令 |
+| `shell/<instanceId>/command.log` | `POST .../exec` 非交互命令的完整输出 | REST exec 用例 |
+| `probe/<instanceId>/` | 探测的证据目录。探测命令 `true` 没有输出，目录里没有产物 | probe 动作 |
+| `addresses/<instanceId>/addresses.log` | 读入口地址命令的完整输出 | addresses 动作 |
 | `ledger.jsonl` | 账本 | 账本存储（工单 11） |
-| `commands.jsonl` | 命令记录：一条命令两行（开始、结束）。含命令名、完整参数、起止时刻、耗时、退出码、结论、错误码与页面 | CLI 与服务进程，`executeCommand` 外层统一写（ADR-0006） |
 | `access/events.jsonl` | 控制台访问与许可事件：时刻、域名、profile、动作、原因、结果、许可过期时刻 | 服务进程内的访问闸门 |
 | `idle-guard/next-access.json` | 空闲退避的下一次控制台访问时刻 | `idle-guard` 循环 |
 | `ssh-known-hosts.txt` | SSH 主机密钥指纹 | SSH 通道（工单 07） |
 | `chrome-profile/` | 专用 Chrome 的 user-data-dir：控制台登录态与浏览器缓存。仅非 WSL 时使用 | 专用 Chrome 进程 |
 | `locks/<name>.lock` | 锁 | 状态存储（工单 11） |
-| `locks/cli.lock` | 本进程内执行命令的单实例锁：写 pid、启动时刻与命令行。经服务执行的命令不取它 | CLI（`mcp`） |
 
 判据：状态存储只接受相对路径。任何相对路径都落在状态目录内。上表是 Phase 2 的约定落点，新增落点必须在本表登记。
 
@@ -91,9 +87,9 @@ WSL 下启动 Chrome 前会校验路径，落 `\\wsl.localhost\` 或 `\\wsl$\` �
 
 ### 2.1 控制台证据按 run 分目录
 
-CLI 在执行前先定 run id、建 `runs/<runId>/`，再把 provider 的 `logDir` 指到该目录。
+服务在执行前先定 run id、建 `runs/<runId>/`，再把 provider 的 `logDir` 指到该目录。
 控制台动作的前后截图与动作日志（例如 `teardown.jsonl`）因此落在本次 run 目录根下。
-单独执行 `teardown` 时，`logDir` 指到绑定该实例那次 run 的目录。
+单独执行 teardown 时，`logDir` 指到绑定该实例那次 run 的目录。
 
 判据：执行引擎的装配自检要求 provider 的 `logDir` 落在本次 run 目录内，否则抛 `ConfigError`
 且零控制台动作。反过来，谁在打开 provider 之前没定下 run id，谁就会在第一次执行时拿到这个错误。
@@ -103,14 +99,14 @@ CLI 在执行前先定 run id、建 `runs/<runId>/`，再把 provider 的 `logDi
 
 ### 2.2 不带 run 的命令证据目录
 
-命令不只是 `run`。`shell`、`creds`、`tunnel`、`power`、`switch` 都会在控制台上动作或建立连接，
+带 run 之外的 exec、creds、tunnel、power、switch 等动作也会在控制台上动作或建立连接，
 它们各自产出截图与动作日志。
 
-判据：**不带 run 的命令，证据目录一律 `<状态目录>/<命令名>/<instanceId>/`。**
+判据：**不带 run 的动作，证据目录一律 `<状态目录>/<动作名>/<instanceId>/`。**
 
 ```text
 <状态目录>/
-├── shell/<instanceId>/     终端命令的完整输出（command.log，只覆盖 `shell -- <命令>` 形态）
+├── shell/<instanceId>/     exec 非交互命令的完整输出（command.log）
 ├── creds/<instanceId>/     取凭据时的控制台截图与动作日志
 ├── tunnel/<instanceId>/    建端口转发时的控制台证据
 ├── power/<instanceId>/     开机与关机动作的截图与动作日志
@@ -119,8 +115,8 @@ CLI 在执行前先定 run id、建 `runs/<runId>/`，再把 provider 的 `logDi
 ```
 
 `runs/` 下**只允许有 `<runId>` 一级目录**。它是「一次 `run` 执行的全部现场」的唯一落点。
-命令证据塞进 `runs/` 会让这条判据失去意义：事后按 `runs/<runId>` 找不到的东西，
-就不知道该去哪找。新增命令要写证据时，按 `<命令名>/<instanceId>/` 建目录，不要进 `runs/`。
+动作证据塞进 `runs/` 会让这条判据失去意义：事后按 `runs/<runId>` 找不到的东西，
+就不知道该去哪找。新增动作要写证据时，按 `<动作名>/<instanceId>/` 建目录，不要进 `runs/`。
 
 判据：不要声称 `runs/<runId>/screenshots/` 已经有内容。
 
@@ -195,16 +191,6 @@ flowchart LR
 
 多步读改写必须整段包在 `withLock` 内。存储层不替调用方猜锁名：哪些动作互斥由业务决定。
 
-`locks/cli.lock` 与上表不是同一类锁，语义也不同：
-
-| 项 | 状态锁 `<name>.lock` | 单实例锁 `cli.lock` |
-|---|---|---|
-| 等待 | 重试到 `lockTimeoutMs` | 不等待，立即拒绝 |
-| 持有者已死 | 按超时报错，人工删除 | 自动回收 |
-| 用途 | 多步读改写互斥 | 拒绝第二个本地直连进程 |
-
-判据：单实例锁只服务「不经常驻服务」的排障模式；正常路径下并发由服务进程本身保证。
-
 ### 4.3 参数必须显式
 
 `createStateStore` 要求显式给出 `lockTimeoutMs` 与 `lockRetryIntervalMs`。两者都是并发参数，存储层不设默认值。
@@ -240,8 +226,8 @@ flowchart LR
 读不存在的文件不返回空值：空账本与账本文件丢失必须能区分。
 
 落法：账本存储的 `readSnapshot` 返回 `{ status: 'missing' }` 或
-`{ status: 'present', entries }`，不把缺失翻译成空数组。`status` 的 JSON 输出里有同名
-`ledger.status` 字段；`teardown` 在「账本丢失但计划已有 spentYuan」时拒绝结算，
+`{ status: 'present', entries }`，不把缺失翻译成空数组。`GET /v1/status` 的 JSON 输出里有同名
+`ledger.status` 字段；teardown 在「账本丢失但计划已有 spentYuan」时拒绝结算，
 避免重复记账。
 
 ## 8. 跨进程压测

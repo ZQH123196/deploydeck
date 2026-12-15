@@ -52,7 +52,7 @@ Run      计划下的一次动作。记录每一步结果。
 
 默认值是 `keep-container`。
 
-判据：自动判定失败一律不停机销毁容器，只停机止损。销毁入口只有 `teardown` 命令一条。
+判据：自动判定失败一律不停机销毁容器，只停机止损。销毁入口只有 teardown 端点（`POST /v1/plans/:planId/teardown`）一条。
 
 理由：销毁不可撤回。失败后要能进容器查现场；自动销毁会把现场一起抹掉。
 `destroy-container` 保留取值只为兼容已有配置与字段语义，执行层对它只记一条 warn 日志。
@@ -139,8 +139,8 @@ stateDiagram-v2
 
 | 参数 | 取值 | 说明 |
 |---|---|---|
-| 巡检间隔 | 5 分钟 | `plan-guard --interval-minutes` 的默认值 |
-| 单轮处理范围 | 过期的生效计划、到预算上限的生效计划 | 见 `docs/cli.md` 的 `plan-guard` 一节 |
+| 巡检间隔 | 5 分钟 | 服务内 plan-guard 循环默认值 |
+| 单轮处理范围 | 过期的生效计划、到预算上限的生效计划 | 服务内循环与 `POST /v1/guards/plan-guard/run` |
 | 账户余额告警阈值 | 必须显式配置 | `DEPLOYDECK_BALANCE_WARN_BELOW_YUAN`，无默认值 |
 
 浏览器不可用时，守护层降级为告警：记 error 日志、下一轮重试，不退出进程，
@@ -159,9 +159,9 @@ stateDiagram-v2
 
 1. 进程崩溃或断电前创建、但计划文件已丢失或读不出来的实例。
 2. 绑定关系被人手工改掉的实例。
-3. 用 `deploydeck power` 开起来的、本来就不属于任何计划的实例。
+3. 用 `POST /v1/instances/:id/power` 开起来的、本来就不属于任何计划的实例。
 
-处理方式：人工核对控制台实例列表，对确认无用的实例执行 `deploydeck power <instanceId> off`。
+处理方式：人工核对控制台实例列表，对确认无用的实例调用 `POST /v1/instances/<instanceId>/power`（`{ "action": "off" }`）。
 这一步没有自动化兜底，不要指望 `plan-guard` 替你做。
 
 理由：自动销毁不在计划里的实例要求 `plan-guard` 能区分「本工具创建的」与「别人创建但共用同一账户的」。
@@ -227,8 +227,8 @@ spentYuan = Σ over 容器 (pricePerHourYuan × runningHours)
 
 | 内容 | 落点 | 保留 |
 |---|---|---|
-| 每条命令的完整命令、退出码、耗时 | 本机 Run 目录 | 永久 |
-| 命令输出 | 本机 Run 目录，按上限截断并记录原始长度 | 永久 |
+| 每步动作的完整记录、退出码、耗时 | 本机 Run 目录 | 永久 |
+| 步骤输出 | 本机 Run 目录，按上限截断并记录原始长度 | 永久 |
 | 容器访问信息 | 本机 Run 目录 | 永久 |
 | 部署器自身运行日志 | 本机 Run 目录 | 永久 |
 

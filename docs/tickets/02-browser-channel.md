@@ -1,5 +1,8 @@
 # 02 浏览器通道与登录态
 
+> 历史工单：其中的 CLI 命令面/stdio 入口已被阶段 4（[ADR-0009](../adr/0009-remove-cli-and-legacy-exec.md)）删除，当前入口见 [REST / HTTP API](../api.md)。
+
+
 ## 目标
 
 deploydeck 能启动并连接到专用 Chrome，能判定登录态，能在未登录时停下。

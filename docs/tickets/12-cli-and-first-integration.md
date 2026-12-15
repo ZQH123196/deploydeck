@@ -1,5 +1,8 @@
 # 12 CLI 命令面与首批接入
 
+> 历史工单：其中的 CLI 命令面/stdio 入口已被阶段 4（[ADR-0009](../adr/0009-remove-cli-and-legacy-exec.md)）删除，当前入口见 [REST / HTTP API](../api.md)。
+
+
 ## 目标
 
 给出稳定的命令面，并用一个真实项目跑通全链路。

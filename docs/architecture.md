@@ -3,7 +3,7 @@
 ## 1. 一句话
 
 deploydeck 是一个部署工具箱。它接收“用哪台机器、用多久、花多少”的计划，然后获取实例、打通 SSH、设置平台定时关机、销毁实例。
-它另有 `probe` 命令回答一个窄问题：这台机器能不能连上并执行一条命令。
+它另有 `probe` 动作回答一个窄问题：这台机器能不能连上并执行一条命令。
 
 它不执行使用者的业务脚本。装环境、拉代码、起服务不在它的能力范围内，由使用者经交互终端自己完成。全自动性由 agent 操作这个工具箱来实现，不是这个工具箱本身的性质。
 
@@ -12,13 +12,12 @@ deploydeck 是一个部署工具箱。它接收“用哪台机器、用多久、
 ```mermaid
 flowchart TB
   subgraph U["L6 界面与 Agent"]
-    CLI["CLI（机器优先）"]
-    TUI["TUI（人优先）"]
-    WEB["Web（长任务可视化）"]
-    AGENT["Agent（DSH 等）"]
+    WEB["Web（终端页面）"]
+    SCRIPT["脚本 / HTTP 客户端"]
+    AGENT["Agent / MCP 客户端"]
   end
 
-  CS["L5 命令服务<br/>唯一入口"]
+  CS["L5 服务<br/>REST / MCP HTTP / Web PTY<br/>唯一入口"]
 
   subgraph CORE["L1-L4 内核"]
     ENG["L4 执行引擎<br/>步骤编排 / 失败语义 / 终态验证"]
@@ -30,9 +29,8 @@ flowchart TB
   CLOUD[("云端资源<br/>容器实例")]
   DISK[("本机状态<br/>计划 / 账本 / 日志")]
 
-  CLI --> CS
-  TUI --> CS
   WEB --> CS
+  SCRIPT --> CS
   AGENT --> CS
   CS --> ENG
   CS --> PLN
@@ -44,10 +42,10 @@ flowchart TB
   ENG --> DISK
 ```
 
-进程形态：L5「命令服务」是唯一的常驻进程（`deploydeck-service`），监听 `127.0.0.1:8787`，
-由 pm2 托管。外部只有 HTTP 一个入口。守护循环在服务进程内装配，不经过 HTTP。
-CLI 只保留排障入口，不再常驻。服务与执行共用一个控制台页面，一次只跑一条；页面归服务所有。
-接口见 [CLI 命令面](cli.md) 第 2.16 节。
+进程形态：L5「服务」是唯一的常驻进程（`deploydeck-service`），监听 `127.0.0.1:8787`，
+由 pm2 托管。外部只有 HTTP / MCP HTTP / WebSocket Web PTY 入口；阶段 4 已删除 CLI 与 `/v1/exec`
+（ADR-0009）。守护循环在服务进程内装配，不经过 HTTP。服务与执行共用一个控制台页面，一次只跑一条；
+页面归服务所有。接口见 [REST / HTTP API](api.md)。
 
 ## 3. 每层只回答一个问题
 
@@ -57,8 +55,8 @@ CLI 只保留排障入口，不再常驻。服务与执行共用一个控制台�
 | L2 provider | 怎么在某类资源上创建、执行、销毁 | 领域对象 | 资源标识与观测结果 |
 | L3 计划与预算 | 这次能用多久、能花多少、何时必须关 | Profile 与 Plan | 允许或拒绝，以及关机指令 |
 | L4 执行引擎 | 按什么顺序跑哪些步骤，失败怎么办 | Plan | Run 记录与终态 |
-| L5 命令服务 | 外部怎么发起动作、怎么读结果 | 命令 | 结果与退出码 |
-| L6 界面与 Agent | 人怎么看、Agent 怎么调 | 命令服务 | 文本、JSON、图形 |
+| L5 服务 | 外部怎么发起动作、怎么读结果 | HTTP 请求/WebSocket | JSON/事件与 HTTP 状态 |
+| L6 界面与 Agent | 人怎么看、Agent 怎么调 | 服务 | 文本、JSON、图形 |
 
 ## 4. 硬性判据
 
@@ -70,7 +68,7 @@ CLI 只保留排障入口，不再常驻。服务与执行共用一个控制台�
 
 ### 4.2 人机同入口
 
-TUI、Web、Agent 都必须经过 L5 命令服务。
+Web、Agent 与脚本都必须经过 L5 服务。
 
 判据：不存在只有 Agent 能触发、人不能触发的动作。
 
@@ -78,11 +76,11 @@ TUI、Web、Agent 都必须经过 L5 命令服务。
 
 ### 4.3 HTTP 端口是唯一稳定接口
 
-TUI、Web、Agent 与 CLI 都调用 `POST /v1/exec`。
+所有界面与客户端都调用 L5 服务提供的 REST / MCP HTTP；交互式终端经同一服务的 WebSocket `/v1/instances/:instanceId/pty` 提供。
 
-判据：任何界面能做的事，都能用一条 HTTP 请求做到；交互式终端经同一服务的 WebSocket `/v1/instances/:instanceId/pty` 提供。
+判据：任何界面能做的事，都能用一条 HTTP 请求做到。
 
-理由：机器可读、可测试、可进入 CI。CLI 只是这一层的排障客户端。
+理由：机器可读、可测试、可进入 CI。仓库内不存在绕过服务的本地 CLI 入口。
 
 ### 4.4 层与层之间只通过数据契约对话
 
@@ -128,7 +126,7 @@ TUI、Web、Agent 与 CLI 都调用 `POST /v1/exec`。
 判据：账本封口一行后，该行金额必须记回 `plan.spentYuan`。账本是事实，计划上的金额是它的投影。
 `teardown` 与 `run` 失败收尾都走同一条约定；不投影时预算复核永远从 0 起算。
 
-判据：预算超限、余额不足、单价漂移、计划窗口不足这四类失败与 `onDeployFailure` 无关。它们表示「没有合法窗口继续跑」，一律先停机保留实例再报错；销毁入口仍然只有 `teardown`。
+判据：预算超限、余额不足、单价漂移、计划窗口不足这四类失败与 `onDeployFailure` 无关。它们表示「没有合法窗口继续跑」，一律先停机保留实例再报错；销毁入口仍然只有 teardown 端点。
 
 判据：`run` 不在实例里执行任何命令。成功只要求实例到手、SSH 端点就绪、单价与预算复核通过、定时关机已设上。
 
@@ -166,9 +164,9 @@ TUI、Web、Agent 与 CLI 都调用 `POST /v1/exec`。
 
 ### 5.1 内嵌 MCP
 
-agent 需要一条不受命令面约束的路。站点改版时，它要能自己看现场、自己点。
+agent 需要一条不受固定动作约束的路。站点改版时，它要能自己看现场、自己点。
 
-判据：MCP 与命令面共享同一个浏览器上下文，不共享当前页。命令每次动作前校验页面身份。
+判据：MCP 与固定动作共享同一个浏览器上下文，不共享当前页。动作每次执行前校验页面身份。MCP 经 `/mcp` Streamable HTTP 提供（默认关闭）。
 
 判据：MCP 默认关闭。关掉时进程不加载任何 MCP 工具定义。
 
@@ -195,16 +193,16 @@ agent 需要一条不受命令面约束的路。站点改版时，它要能自�
 
 ## 5.3 Web PTY
 
-L5 服务新增 Web PTY：`GET /v1/instances/:instanceId/pty` 建立服务端直连实例的 SSH PTY，
+L5 服务提供 Web PTY：`GET /v1/instances/:instanceId/pty` 建立服务端直连实例的 SSH PTY，
 `GET /terminal` 托管最小 xterm.js 页面。服务在进程内复用既有控制台凭据读取与 known-hosts 校验，
-不启动 `deploydeck creds` 子进程；凭据只在内存中使用。会话注册表负责并发、空闲与最长存活限制，
-关闭/错误/服务退出统一清理。执行模型是 Fastify + `@fastify/websocket` + `@fastify/static`，
-既有 HTTP 入口与 `/v1/exec` NDJSON 契约保持不变。协议与决策见 ADR-0006。
+不启动外部进程；凭据只在内存中使用。会话注册表负责并发、空闲与最长存活限制，
+关闭/错误/服务退出统一清理。执行模型是 Fastify + `@fastify/websocket` + `@fastify/static`。
+协议与决策见 ADR-0006。
 
 ## 5.4 资源型 REST 与异步 Run
 
-L5 服务在既有 `/v1/exec` 旁提供资源型 REST（Profiles/Plans/Status/Runs/Instances/Teardown），
-入口见 [docs/api.md](api.md)。CLI 命令与 REST 共用 `src/app/` 应用用例层，不各写一套业务；
+L5 服务提供资源型 REST（Profiles/Plans/Status/Runs/Instances/Teardown 等），
+入口见 [docs/api.md](api.md)。所有入口共用 `src/app/` 应用用例层，不各写一套业务；
 控制台动作仍经同一页面协调器与访问闸门。长任务 `POST /v1/runs` 同步解析计划并取得页面租约后
 返回 202，后台用 AbortSignal 驱动引擎；取消通过 `POST /v1/runs/:runId/cancel` 请求并轮询终态，
 Run 记录共享既有 `runs/<runId>.jsonc` 格式（仅追加可选失败/取消字段）。统一错误体保留
@@ -212,7 +210,14 @@ Run 记录共享既有 `runs/<runId>.jsonc` 格式（仅追加可选失败/取�
 
 ## 5.5 阶段 3：扩展能力与边界
 
-阶段 3 在 REST 层补齐 creds（POST confirm + no-store，日志/错误/页面不含密码）、login（异步 job + 状态查询，可见窗口等待人工登录）、tunnel（服务端登记、仅回环监听/实例回环目标、超时与服务退出清理）、MCP（Streamable HTTP，默认随 `DEPLOYDECK_MCP=1` 关闭，复用既有工具边界与访问闸门，工具调用接入页面协调器）与 guards（只读状态/配置校验）。`ledger`/`plan extend` 保持未实现占位。安全取舍见 ADR-0008。
+阶段 3 在 REST 层补齐 creds（POST confirm + no-store，日志/错误/页面不含密码）、login（异步 job + 状态查询，可见窗口等待人工登录）、tunnel（服务端登记、仅回环监听/实例回环目标、超时与服务退出清理）、MCP（Streamable HTTP，默认随 `DEPLOYDECK_MCP=1` 关闭，复用既有工具边界与访问闸门，工具调用接入页面协调器）与 guards（状态/配置校验）。`ledger`/`plan extend` 保持未实现占位。安全取舍见 ADR-0008。
+
+## 5.6 阶段 4：去 CLI 收口
+
+阶段 4 删除 `src/cli/**`、CLI 依赖/构建产物与旧 `POST /v1/exec`，共享依赖迁到 `src/app/dependencies.ts`，
+守护循环迁到 `src/app/{idle-guard,plan-guard}.ts`；原 CLI 能力全部由 REST/Web PTY 承接，guard 单轮排障由
+`POST /v1/guards/{plan-guard,idle-guard}/run` 保留。`e2e` 套件直接使用 provider/SSH 模块，不依赖 CLI。
+决策见 ADR-0009。
 
 ## 6. 术语
 
