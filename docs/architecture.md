@@ -201,6 +201,15 @@ L5 服务新增 Web PTY：`GET /v1/instances/:instanceId/pty` 建立服务端直
 关闭/错误/服务退出统一清理。执行模型是 Fastify + `@fastify/websocket` + `@fastify/static`，
 既有 HTTP 入口与 `/v1/exec` NDJSON 契约保持不变。协议与决策见 ADR-0006。
 
+## 5.4 资源型 REST 与异步 Run
+
+L5 服务在既有 `/v1/exec` 旁提供资源型 REST（Profiles/Plans/Status/Runs/Instances/Teardown），
+入口见 [docs/api.md](api.md)。CLI 命令与 REST 共用 `src/app/` 应用用例层，不各写一套业务；
+控制台动作仍经同一页面协调器与访问闸门。长任务 `POST /v1/runs` 同步解析计划并取得页面租约后
+返回 202，后台用 AbortSignal 驱动引擎；取消通过 `POST /v1/runs/:runId/cancel` 请求并轮询终态，
+Run 记录共享既有 `runs/<runId>.jsonc` 格式（仅追加可选失败/取消字段）。统一错误体保留
+`DeploydeckError.code` 并映射 HTTP 状态。决策见 ADR-0007。
+
 ## 6. 术语
 
 | 术语 | 含义 |

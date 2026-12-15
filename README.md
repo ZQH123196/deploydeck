@@ -123,6 +123,9 @@ deploydeck service status         # 在不在、地址、pid、版本
 | `POST` | `/v1/kill` | 中止当前占用控制台页面的命令或执行 |
 | `GET` | `/v1/instances/:instanceId/pty` | WebSocket 直连实例交互式 PTY（Origin 白名单校验） |
 | `GET` | `/terminal?instance=<instanceId>` | 最小 Web 终端页面（xterm.js + FitAddon） |
+| `GET/POST` | `/v1/profiles`、`/v1/plans`、`/v1/plans/:id`、`/v1/account/balance`、`/v1/status` | 资源型 REST：配置/计划/余额/状态 |
+| `POST/GET` | `/v1/runs`、`/v1/runs/:id`、`/v1/runs/:id/cancel` | 异步 run 创建/轮询/取消 |
+| `POST/GET` | `/v1/instances/:id/{power,switch,probe,exec}`、`/v1/instances/:id/addresses`、`/v1/plans/:id/teardown` | 实例动作与同步 teardown |
 
 ```bash
 curl -sS http://127.0.0.1:8787/v1/exec \
@@ -130,7 +133,7 @@ curl -sS http://127.0.0.1:8787/v1/exec \
   -d '{"argv":["status","--json"],"cwd":"."}'
 ```
 
-Web 终端协议与限制见 [ADR-0006](docs/adr/0006-web-pty-service.md)。
+资源型 REST API（plans/runs/instances/teardown、异步执行与取消、错误码映射）见 [docs/api.md](docs/api.md)，决策见 [ADR-0007](docs/adr/0007-rest-api.md)。Web 终端协议与限制见 [ADR-0006](docs/adr/0006-web-pty-service.md)。
 
 配置目录默认是 `~/.config/deploydeck`。你可以用环境变量覆盖：
 
