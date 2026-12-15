@@ -13,6 +13,8 @@ import type { InteractiveShellSession, OpenShellOptions, ShellSessionHandlers, S
 import { beijingNowIso } from '../util/time.js'
 import { startDaemonLoops, type DaemonHandle } from './daemons.js'
 import { createPageCoordinator, formatRunningFor } from './page-coordinator.js'
+import { createRestApi } from './rest-api.js'
+import { createServiceDepsFactory } from './service-deps.js'
 import { readConsolePages } from './page-inventory.js'
 import { startHttpService } from './server.js'
 
@@ -87,6 +89,11 @@ const accessGate = await daemonDeps.accessGate()
 const consolePage: { targetId: string | null } = { targetId: null }
 
 const pageCoordinator = createPageCoordinator()
+const serviceDepsFactory = createServiceDepsFactory({ accessGate, consolePage })
+const restApi = createRestApi({
+  createDeps: serviceDepsFactory,
+  pageCoordinator,
+})
 
 /**
  * 服务端 Web PTY 的远端连接入口。
@@ -161,6 +168,7 @@ const handle = await startHttpService({
     logger: daemonDeps.logger,
     ...(ptyAllowedOrigins === undefined ? {} : { allowedOrigins: ptyAllowedOrigins }),
   },
+  api: restApi,
   execute: async ({ argv, cwd, write }) => {
     const name = commandNameOf(argv)
     let lease: ReturnType<typeof pageCoordinator.acquire>

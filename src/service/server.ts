@@ -10,8 +10,11 @@ import type { Logger } from '../logging/logger.js'
 import type { SshShellPort } from '../ssh/ports.js'
 import type { ConsolePageInventory } from './page-inventory.js'
 import type { PageOccupant } from './page-coordinator.js'
+import { HttpError, errorPayload, toHttpError } from './http-errors.js'
 import { createPtyManager, type PtyManager } from './pty-manager.js'
 import { MAX_PTY_WS_PAYLOAD_BYTES } from './pty-protocol.js'
+import { registerRestRoutes } from './rest-routes.js'
+import type { RestApi } from './rest-api.js'
 
 /**
  * deploydeck 常驻服务的 HTTP / WebSocket 端口。
@@ -73,6 +76,8 @@ export interface StartServiceOptions {
   readonly kill?: KillControl
   /** Web PTY。缺省时不暴露 `/v1/instances/:instanceId/pty`。 */
   readonly pty?: PtyServiceOptions
+  /** 资源型 REST API。缺省时不注册 `/v1/profiles` 等新入口。 */
+  readonly api?: RestApi
 }
 
 export interface AccessControl {
@@ -107,19 +112,8 @@ interface ExecRequestBody {
   readonly cwd: string
 }
 
-class HttpError extends Error {
-  readonly status: number
-  readonly code: string
-
-  constructor(status: number, code: string, message: string) {
-    super(message)
-    this.status = status
-    this.code = code
-  }
-}
-
 function sendJsonError(reply: FastifyReply, status: number, code: string, message: string): void {
-  void reply.code(status).send({ error: { code, message } })
+  void reply.code(status).send(errorPayload(new HttpError(status, code, message)))
 }
 
 function resolveLoopbackOrigins(host: string, port: number): readonly string[] {
@@ -166,6 +160,18 @@ export async function startHttpService(options: StartServiceOptions): Promise<Se
     done(null, body)
   })
 
+  // 对改变状态的浏览器跨源请求保持与 Web PTY 一致的 Origin 白名单策略：
+  // 浏览器跨站 POST 会带 Origin；非浏览器客户端（curl/CLI）不带，仍允许本机调用。
+  app.addHook('onRequest', async (request) => {
+    if (request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS') {
+      return
+    }
+    const origin = request.headers.origin
+    if (typeof origin === 'string' && !allowedOrigins.has(origin)) {
+      throw new HttpError(403, 'FORBIDDEN_ORIGIN', '请求 Origin 不在允许列表内。')
+    }
+  })
+
   await app.register(fastifyWebsocket, {
     options: { maxPayload: MAX_PTY_WS_PAYLOAD_BYTES },
   })
@@ -200,22 +206,14 @@ export async function startHttpService(options: StartServiceOptions): Promise<Se
     if (reply.sent) {
       return
     }
-    if (error instanceof HttpError) {
-      sendJsonError(reply, error.status, error.code, error.message)
-      return
-    }
     const statusCode = (error as { statusCode?: number }).statusCode
     const code = (error as { code?: string }).code
     if (statusCode === 413 || code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
       sendJsonError(reply, 413, 'CONFIG_INVALID', '请求体超过 1 MiB。')
       return
     }
-    sendJsonError(
-      reply,
-      500,
-      'UNEXPECTED',
-      error instanceof Error ? error.message : String(error),
-    )
+    const httpError = toHttpError(error)
+    void reply.code(httpError.status).send(errorPayload(httpError))
   })
 
   app.get('/v1/health', async () => ({
@@ -328,6 +326,10 @@ export async function startHttpService(options: StartServiceOptions): Promise<Se
     )
   }
 
+  if (options.api !== undefined) {
+    registerRestRoutes(app, options.api)
+  }
+
   try {
     await app.listen({ host: options.host, port: options.port })
   } catch (error: unknown) {
@@ -353,6 +355,9 @@ export async function startHttpService(options: StartServiceOptions): Promise<Se
     close: async () => {
       if (ptyManager !== undefined) {
         await ptyManager.closeAll('service_shutdown')
+      }
+      if (options.api !== undefined) {
+        await options.api.close()
       }
       await app.close()
     },
