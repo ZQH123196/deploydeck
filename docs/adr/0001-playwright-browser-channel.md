@@ -40,3 +40,8 @@ deploydeck 的控制台通道原先是手写的 CDP 实现：自建 WebSocket �
   真正验证通道行为的是真机测试。
 - `chrome.ts` 里仍有两处手写 CDP（`Browser.close`、`SystemInfo.getProcessInfo`）。
   它们是装配层动作，不属于通道，不要因为「已经上 Playwright 了」而删。
+- 截图证据在最小化窗口下改走 CDP `Page.startScreencast` 首帧兜底。实测（2026-12-16，Windows 最小化 Chrome）：
+  Playwright 默认截图（`Page.captureScreenshot`）10s 超时，`fromSurface:false` 与设备尺寸覆盖也不解决；
+  `Page.bringToFront` 会把窗口恢复（`iconic=false`）并抢走前台，因此后台模式禁止调用它。
+  窗口状态经 `Browser.getWindowForTarget` 判断为 `minimized` 时直接走 screencast，不等待超时；
+  窗口正常时先试 Playwright、仅超时才退回 screencast；所有路径都失败仍抛错，不跳过证据。

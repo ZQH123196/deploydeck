@@ -75,9 +75,11 @@ export interface PlaywrightChannelOptions {
   /** 单次截图的等待上限。缺省 10 秒。 */
   readonly screenshotTimeoutMs?: number
   /**
-   * 截图超时后是否允许把页面带到前台再试一次。
+   * 截图与最小化兼容路径都失败后，是否允许把页面带到前台再试一次。
    *
-   * 后台模式必须为 false：窗口不得因为取证据被还原到桌面。
+   * 后台模式必须为 false：实测 Windows 最小化 Chrome 上 `Page.bringToFront` 会把窗口
+   * 恢复（`iconic=false`）并抢走前台，违反「后台最小化、不抢用户焦点」硬判据。
+   * 后台模式截图改走不激活窗口的 CDP screencast 兜底。
    */
   readonly allowBringToFront?: boolean
 }
@@ -274,16 +276,26 @@ class PlaywrightConsoleChannel implements PlaywrightChannel {
   }
 
   /**
-   * 截图。超时一次就把页面带到前台再截一次。
+   * 截图。优先用 Playwright；最小化窗口或 Playwright 超时时改走非激活路径。
    *
-   * 实测（2026-12-08，真机）：服务的 `dedicated` 标签页在列表刷新之后偶发截图超时，
-   * 同一条命令换成 `shared` 标签页不出现。两种绑定下页面都报可见，差别在于新标签页
-   * 不是窗口里的前台标签页时，Chrome 可能不出帧。
+   * 实测（2026-12-16，真机 Windows Chrome 最小化）：
+   * - 窗口最小化时 `Page.captureScreenshot`（Playwright 默认路径）超时；
+   *   `fromSurface:false` 仍超时，`Emulation.setDeviceMetricsOverride` 也不解决。
+   * - `Page.startScreencast` 能在最小化状态下拿到当前页面的 PNG 帧，且不激活窗口/标签。
+   * - `Page.bringToFront` 会把窗口恢复（`iconic=false`）并把前台抢到专用 Chrome，
+   *   破坏后台最小化硬判据，所以后台模式不能走它。
    *
-   * 判据：只有超时才重试一次，并且重试前显式把页面带到前台。
-   * 其余错误照原样抛。两次都超时也抛，不返回空图：证据缺失必须让人看见。
+   * 判据：
+   * - 先读窗口状态；`minimized` 直接走 screencast，不等 10 秒超时。
+   * - 窗口正常时先试 Playwright；只有超时才重试 screencast，其余错误原样抛。
+   * - 仅当前台模式显式允许（`allowBringToFront=true`）且前两条路都失败时，才激活页面再试一次。
+   * - 所有路径都失败时抛错，不返回空图、不吞掉证据缺失。
    */
   private async captureScreenshot(connection: Connection): Promise<Buffer> {
+    const windowState = await this.readWindowState(connection)
+    if (windowState === 'minimized') {
+      return await this.captureScreenshotForMinimizedWindow(connection)
+    }
     try {
       return await connection.page.screenshot({
         type: 'png',
@@ -293,14 +305,111 @@ class PlaywrightConsoleChannel implements PlaywrightChannel {
       if (!isPlaywrightTimeout(error)) {
         throw error
       }
+      try {
+        return await this.captureScreenshotViaScreencast(connection)
+      } catch {
+        if (!this.allowBringToFront) {
+          throw error
+        }
+        return await this.captureScreenshotAfterBringToFront(connection)
+      }
+    }
+  }
+
+  private async captureScreenshotForMinimizedWindow(connection: Connection): Promise<Buffer> {
+    try {
+      return await this.captureScreenshotViaScreencast(connection)
+    } catch (error: unknown) {
       if (!this.allowBringToFront) {
         throw error
       }
-      await connection.page.bringToFront()
-      return await connection.page.screenshot({
-        type: 'png',
-        timeout: this.screenshotTimeoutMs,
-      })
+      return await this.captureScreenshotAfterBringToFront(connection)
+    }
+  }
+
+  private async captureScreenshotAfterBringToFront(connection: Connection): Promise<Buffer> {
+    await connection.page.bringToFront()
+    return await connection.page.screenshot({
+      type: 'png',
+      timeout: this.screenshotTimeoutMs,
+    })
+  }
+
+  /** 读当前窗口状态；读不到时不猜，按正常窗口走 Playwright + 超时兜底。 */
+  private async readWindowState(connection: Connection): Promise<string | undefined> {
+    try {
+      const result = (await connection.session.send(
+        'Browser.getWindowForTarget',
+        {},
+        { timeout: Math.min(this.screenshotTimeoutMs, 2_000) },
+      )) as { readonly bounds?: { readonly windowState?: unknown } }
+      const state = result.bounds?.windowState
+      return typeof state === 'string' ? state : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * 非激活截图：经 CDP screencast 取第一帧 PNG。
+   *
+   * 不调用 `Page.bringToFront`，窗口保持最小化、不抢用户焦点。每帧都要 ack，
+   * 否则 Chrome 会停止继续发帧。取到第一帧或超时后停止 screencast。
+   */
+  private async captureScreenshotViaScreencast(connection: Connection): Promise<Buffer> {
+    const { session } = connection
+    let resolveFrame: (buffer: Buffer) => void = () => undefined
+    const framePromise = new Promise<Buffer>((resolve) => {
+      resolveFrame = resolve
+    })
+    let settled = false
+    const onFrame = (event: unknown): void => {
+      if (typeof event !== 'object' || event === null) {
+        return
+      }
+      const record = event as { readonly data?: unknown; readonly sessionId?: unknown }
+      if (typeof record.sessionId === 'number') {
+        void session
+          .send('Page.screencastFrameAck', { sessionId: record.sessionId }, { timeout: 2_000 })
+          .catch(() => undefined)
+      }
+      if (settled || typeof record.data !== 'string' || record.data.length === 0) {
+        return
+      }
+      const buffer = Buffer.from(record.data, 'base64')
+      if (buffer.length === 0) {
+        return
+      }
+      settled = true
+      resolveFrame(buffer)
+    }
+    session.on('Page.screencastFrame', onFrame)
+    let timer: NodeJS.Timeout | undefined
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(`等待最小化窗口截图帧超时（${String(this.screenshotTimeoutMs)}ms）。`))
+      }, this.screenshotTimeoutMs)
+    })
+    try {
+      return await Promise.race([
+        (async () => {
+          await session.send(
+            'Page.startScreencast',
+            { format: 'png', everyNthFrame: 1 },
+            { timeout: this.screenshotTimeoutMs },
+          )
+          return await framePromise
+        })(),
+        timeout,
+      ])
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer)
+      }
+      session.off('Page.screencastFrame', onFrame)
+      void session
+        .send('Page.stopScreencast', {}, { timeout: 2_000 })
+        .catch(() => undefined)
     }
   }
 
