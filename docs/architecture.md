@@ -225,7 +225,7 @@ Run 记录共享既有 `runs/<runId>.jsonc` 格式（仅追加可选失败/取�
 录制挂在既有 CDP 浏览器上下文上，不新开浏览器、不调用 `Page.bringToFront`；证据落证据目录的 `traces/`
 （`trace.zip` + `index.jsonl`），开关/失败语义/状态布局见 ADR-0010 与 `docs/state-layout.md` 第 2.3 节。
 原始 CDP 点击/输入用 `tracing.group` 补动作分组，其余由 Playwright 记录时间线、截图、DOM 快照、网络与控制台。
-回看入口是 `playwright show-trace` / `playwright trace` CLI；本版不做对真实控制台的动作重放、HAR 回放与视频。
+回看入口是本仓只读本地服务 `scripts/serve-trace.ts`（只监听 127.0.0.1、只打印 URL，不自动打开浏览器/窗口）与离线 `playwright trace` CLI；自动验证一律 headless。本版不做对真实控制台的动作重放、HAR 回放与视频。
 
 ## 6. 术语
 

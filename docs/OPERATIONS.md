@@ -338,21 +338,27 @@ DEPLOYDECK_TRACE=1 pm2 restart deploydeck-service --update-env
 - 单动作：`<状态目录>/<动作名>/<instanceId>/traces/`（如 `power/`、`switch/`、`creds/`、`tunnel/`、`shell/`）
 - 只读/守护/会话：`status/console/traces/`、`balance/console/traces/`、`idle-guard/rounds/traces/`、`plan-guard/console/traces/`、`login/session/traces/`、`mcp/session/traces/`
 
-本机查看（不需要启动服务）：
+本机查看（不需要启动服务；**不自动打开浏览器或可见窗口**）：
 
 ```bash
-# 图形回看，浏览器打开 http://localhost:9324
-pnpm exec playwright show-trace --port 9324 <状态目录>/runs/<runId>/traces/<file>.zip
+# 图形回看：只启动本地只读服务并打印 URL，不调用系统 opener、不拉起任何浏览器窗口
+./node_modules/.bin/tsx scripts/serve-trace.ts <状态目录>/runs/<runId>/traces/<file>.zip
+# 把打印出的 http://127.0.0.1:<port>/trace/index.html?... 地址复制到你自己的浏览器打开
 
-# 命令行检查
+# 命令行检查（离线，不启动浏览器）
 pnpm exec playwright trace open <trace.zip>
 pnpm exec playwright trace actions
 pnpm exec playwright trace requests
 pnpm exec playwright trace close
 ```
 
+不要使用 Playwright 自带的 Trace Viewer 启动命令：它带端口/主机参数时会调用系统 opener，WSL 下通过
+PowerShell `Start` 打开 Windows 默认浏览器；不带参数则会拉起 Playwright 自带可见 Chromium 窗口。
+根因与防回归判据见 [ADR-0010](adr/0010-playwright-trace-recording.md)。
+
 回看范围：时间线、截图、DOM 快照、网络、控制台与 `deploydeck click ...` 等动作分组。
-不提供对真实控制台的动作重放；`trace snapshot` 离线 DOM 查询需另装匹配的 Playwright headless 浏览器。
+不提供对真实控制台的动作重放；`playwright trace snapshot` 离线 DOM 查询需另装匹配的 Playwright headless 浏览器，
+且只以 headless 运行（`--serve` 也只打印 URL）。自动验证一律 headless，不得打开用户浏览器或可见窗口。
 录制失败只写入 `index.jsonl`（`traceStatus: "failed"`）与 error 日志，不改变原动作结果/错误。
 trace 含 DOM/截图/网络，可能含登录态，按敏感证据保存，用完删除；默认关闭，长期开启会持续占用磁盘。
 

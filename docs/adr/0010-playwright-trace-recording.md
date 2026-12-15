@@ -41,15 +41,26 @@
    - 原动作成功时仍按成功返回（动作可能已有副作用，不能因调试录制把成功说成失败）；
    - 原动作抛错时始终原样抛出原错误，录制清理/落盘失败不会覆盖它。
    - 结束录制有 15 秒超时，不阻塞动作收尾。
-7. **重放范围：Trace Viewer 回看 + CLI 检查 + 可选离线 DOM 快照。**
-   - 支持：`playwright show-trace`（时间线逐帧回放、DOM 快照、网络、控制台、动作树）；
+7. **重放范围：本地只读 Trace Viewer 服务 + CLI 检查 + 可选离线 DOM 快照。**
+   - 支持：本仓 `scripts/serve-trace.ts`（基于 `src/console/trace-viewer.ts`）的本地只读服务（时间线逐帧回放、DOM 快照、网络、控制台、动作树）；
      `playwright trace open/actions/requests/console/errors/action/close` 命令行检查。
-   - 可选：`playwright trace snapshot <action-id>` 对已存 DOM 快照离线 eval/截图/起本地服务；需要安装与当前 Playwright 版本匹配的浏览器二进制（`playwright install`，不影响 CDP 主路径）。
+   - 可选：`playwright trace snapshot <action-id>` 对已存 DOM 快照离线 eval/截图/起本地服务（固定 headless，`--serve` 只打印 URL）；需要安装与当前 Playwright 版本匹配的浏览器二进制（`playwright install`，不影响 CDP 主路径）。
    - **不做**：把 trace 当脚本重放真实点击/输入（Playwright 无 trace→action 执行器）；自动 HAR 回放或视频录制。
      原因：真实控制台写动作有副作用且绕过访问闸门/幂等判定；trace 已录网络与截图，HAR/视频在既有 CDP 上下文与最小化约束下收益低、落盘与兼容成本高。
 8. **文档与登记。**
    落点、开关与失败语义登记进 `docs/state-layout.md` 与 `docs/refs/playwright/README.md`；
    `docs/OPERATIONS.md` 记录怎么打开查看；验证记录在 `docs/refs/playwright/trace-verification.md`。
+9. **查看与验证禁止自动开窗（2026-12-16 修正）。**
+   - 事故根因：Playwright 1.66 自带 Trace Viewer 命令行入口带端口/主机参数时启动本地服务后调用系统 opener；
+     WSL 下 bundled `open` 包检测到 WSL 与 PowerShell 后会执行 PowerShell `Start <url>`，打开 Windows 默认浏览器
+     （主人正在用的 Chrome）Trace Viewer 标签；不带参数则直接启动 Playwright 自带 Chromium 可见窗口。
+     之前的文档与验证错误地推荐/使用了带端口参数的该命令。
+   - 决策：仓内文档、脚本、验证记录禁止再出现该命令；改为 `src/console/trace-viewer.ts` +
+     `scripts/serve-trace.ts` 本地只读静态服务，只监听 `127.0.0.1`、只打印 URL、由人自行决定用哪个浏览器打开；
+     服务不引入 `child_process`、不调用 opener、不创建浏览器窗口；`/trace/file` 只允许读取指定 zip。
+   - 自动验证一律 headless（`chromium.launch({ headless: true })`），禁止打开用户浏览器/可见窗口/触碰用户 profile/前台。
+   - 防回归：`src/console/trace-viewer.spec.ts` 既测服务只读边界，也静态扫描 docs/README/scripts/e2e/src
+     禁止出现自动开窗命令，并检查查看实现/脚本不含 `child_process`/opener 调用；ADR/文档同步更新。
 
 ## 后果
 
@@ -57,5 +68,6 @@
    当前不做自动清理/保留期限，由人按需删除，文档已提示。
 2. trace 含页面 DOM、截图、网络请求/响应与控制台输出，可能包含登录态/实例信息；状态目录与 trace 按敏感证据对待，不提交、不外发。
 3. 录制在进程内同一浏览器上互斥；并发时后到者显式记失败，动作不受影响。
-4. 关闭开关或删除 `traces/` 不留下任何业务依赖；回滚点集中在新文件 `src/console/trace.ts`、`src/console/traced-channel.ts`、`src/providers/traced-provider.ts` 与 `channel-factory.ts`/`dependencies.ts` 的装配处。
-5. 真实控制台只读动作（`provider.listInstances({refresh:true})`）与最小化 Windows Chrome 真机均已验证产出可被 Trace Viewer/CLI 打开的 trace；详见验证记录。
+4. 关闭开关或删除 `traces/` 不留下任何业务依赖；回滚点集中在新文件 `src/console/trace.ts`、`src/console/traced-channel.ts`、`src/providers/traced-provider.ts`、`src/console/trace-viewer.ts`、`scripts/serve-trace.ts` 与 `channel-factory.ts`/`dependencies.ts` 的装配处。
+5. 真实控制台只读动作（`provider.listInstances({refresh:true})`）与最小化 Windows Chrome 真机均已验证产出可被本地只读 Trace Viewer 服务/CLI 打开的 trace；详见验证记录。
+6. 2026-12-16 修正后，trace 查看与验证不再调用任何会打开用户默认浏览器或可见窗口的入口；防回归测试会阻止旧用法与 opener/子进程重新进入仓内文档或查看脚本。

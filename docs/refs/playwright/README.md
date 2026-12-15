@@ -34,13 +34,13 @@ MCP 发布仓只有打包产物（`index.js`、`cli.js`、`config.d.ts`）。
 ## 浏览器二进制
 
 本仓用 `connectOverCDP` 接 Windows Chrome，不启动 Playwright 自带浏览器。
-因此 trace 录制与 `playwright show-trace` 查看都**不需要** `playwright install`。
+因此 trace 录制与本地只读 Trace Viewer 服务（`scripts/serve-trace.ts`）都**不需要** `playwright install`。
 
 只有可选的 `playwright trace snapshot <action-id>`（对已保存的 DOM 快照离线 eval/截图）会启动 Playwright 自带
-headless 浏览器，需要 `pnpm exec playwright install chromium` 安装与当前锁定版本匹配的二进制；
+headless 浏览器（固定 `headless: true`，不会弹可见窗口），需要 `pnpm exec playwright install chromium` 安装与当前锁定版本匹配的二进制；
 未安装时该命令会提示缺浏览器，不影响录制与 Trace Viewer 查看。
 
-单元测试也不启动浏览器：它们只测页面判据与端口契约。
+单元测试也不启动浏览器：它们只测页面判据与端口契约；自动验证只允许 headless。
 
 ## 反节流开关
 
@@ -100,15 +100,21 @@ agent 侧的接法：设置 `DEPLOYDECK_MCP=1` 后调用服务 `POST /mcp`（Str
    `console.trace.failed` error 日志；不改写原动作返回值，原动作抛错时原错误原样抛出。同一浏览器并发录制后到者记失败但仍执行动作。
    结束录制超时 15 秒。详见 [ADR-0010](../../adr/0010-playwright-trace-recording.md)。
 
-### 打开查看
+### 打开查看（不自动打开浏览器/窗口）
+
+**安全红线（2026-12-16 修正）**：trace 回看与自动验证一律不得自动打开用户默认浏览器、不得拉起可见
+Chromium/Windows 窗口、不得触碰用户 profile 或抢前台。原因：Playwright 1.66 自带的 Trace Viewer 命令行入口在带
+端口/主机参数时会走系统 opener；WSL 下 `open` 包会用 PowerShell `Start` 打开 Windows 默认浏览器（主人正在用的 Chrome）
+标签，不带参数则会直接启动 Playwright 自带可见 Chromium 窗口。本仓已禁用该入口，改用下面的只读本地服务。
 
 在仓库目录下（无需启动服务）：
 
 ```bash
-# 图形回看：启动本地 Trace Viewer，打开 http://localhost:9324
-pnpm exec playwright show-trace --port 9324 <证据目录>/traces/<file>.zip
+# 图形回看：只监听 127.0.0.1 并打印 URL；服务不调用任何 opener、不启动子进程/浏览器窗口
+./node_modules/.bin/tsx scripts/serve-trace.ts <证据目录>/traces/<file>.zip
+# 把打印出的地址复制到你自己的浏览器打开；Ctrl-C 结束
 
-# 命令行检查（不需要浏览器二进制）
+# 命令行检查（离线，不启动浏览器）
 pnpm exec playwright trace open <trace.zip>
 pnpm exec playwright trace actions
 pnpm exec playwright trace requests
@@ -118,13 +124,15 @@ pnpm exec playwright trace action <action-id>
 pnpm exec playwright trace close
 ```
 
+`scripts/serve-trace.ts` 使用 `src/console/trace-viewer.ts`：静态资源直接来自锁定版本的 playwright-core，
+`/trace/file` 只允许读取启动时指定的那一个 zip，不暴露同目录其它状态文件；端口缺省由系统分配，也可 `--port` 指定。
 Trace Viewer 里可以按时间线回放整段动作、看每个动作前后的截图与 DOM 快照、网络请求/响应与控制台输出。
 
 ### 重放范围与边界
 
-- **支持（离线回看/检查）**：Trace Viewer 时间线回放、截图、DOM 快照、网络、控制台、动作树；
+- **支持（离线回看/检查）**：本地只读 Trace Viewer 服务的时间线回放、截图、DOM 快照、网络、控制台、动作树；
   `playwright trace` CLI 检查；装有匹配 headless 浏览器时 `playwright trace snapshot <action-id> [--phase before|after] -- eval|screenshot`
-  可以对冻结的 DOM 快照离线查询/截图（可选，需要 `playwright install chromium`）。
+  可以对冻结的 DOM 快照离线查询/截图（固定 headless，不弹可见窗口；`--serve` 只打印 URL；需要 `playwright install chromium`）。
 - **不支持（本版取舍）**：
   1. 不把 trace 当脚本对真实控制台重放点击/输入。Playwright 没有 trace→action 执行器；真实控制台写动作有副作用，
      还会绕过控制台访问闸门与幂等判断。
@@ -137,14 +145,15 @@ Trace Viewer 里可以按时间线回放整段动作、看每个动作前后的�
 ## 实测结论
 
 最小化窗口里的实测数据见《最小化窗口里的实测结论》。trace 验证记录见
-[trace-verification.md](trace-verification.md)（2026-12-16：最小化 Windows Chrome 与真实 AutoDL 只读动作均产出可打开 trace）。
+[trace-verification.md](trace-verification.md)（2026-12-16：最小化 Windows Chrome 与真实 AutoDL 只读动作均产出可打开 trace；
+查看入口改为本地只读服务并以 headless Chromium 验证，不打开用户浏览器或可见窗口）。
 
 一句话：帧被节流到每秒 2 帧，没停；点击照常成功，耗时约 1.8 秒；
 四个反节流开关没有可测量的作用，保留作零成本保险。
 
 ## 抓取日期
 
-2026-12-05；trace 录制一节更新于 2026-12-16。
+2026-12-05；trace 录制一节与禁止自动开窗入口修正于 2026-12-16。
 
 ## 更新方式
 

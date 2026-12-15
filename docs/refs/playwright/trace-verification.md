@@ -48,15 +48,28 @@
   `deploydeck clickAndWaitForResponse .refresh-btn`（内部 `Wait for event "response"` 504ms）与 Evaluate。
 - 收尾清理：Chrome 已关闭；profile 副本首次删除遇 `lockfile` EACCES，等待后已手工确认删除干净（e2e 既有收尾竞态，不影响录制功能）。
 
-## 4. 查看与回放验证
+## 4. 查看与回放验证（安全入口，headless only）
 
-- `pnpm exec playwright show-trace --port 9324 <trace.zip>`：验证启动本地 Trace Viewer 服务并输出
-  `Listening on http://localhost:9324`；用本地 Chromium 打开该地址验证页面标题
-  `Playwright Trace Viewer`、时间线刻度、`deploydeck ...` 动作列表与 Before/After 面板正常渲染，页面无 JS 报错。
-- `pnpm exec playwright trace open/actions/requests/errors/action/close`：在真实控制台 trace 上验证通过。
+> **更正（2026-12-16）**：本节早先记录使用了 Playwright 自带 Trace Viewer 命令行入口并指定端口验证；
+> 该入口在 Playwright 1.66 中带端口/主机参数时会调用系统 opener，WSL 下 `open` 包通过 PowerShell `Start`
+> 打开 Windows 默认浏览器（主人正在用的 Chrome）Trace Viewer 标签——这就是本次侵入事故的直接原因。
+> 相关命令与推荐已从全部文档删除；查看改用只打印 URL 的本地只读服务，自动验证只用 headless。
+
+- `./node_modules/.bin/tsx scripts/serve-trace.ts <trace.zip>`：实测只监听 `127.0.0.1` 并打印 URL，
+  服务进程无子进程、不调用 opener、不创建可见窗口。
+- 用本地 **headless** Chromium（`chromium.launch({ headless: true, executablePath: ... })`，独立临时 profile）
+  打开打印出的 URL：页面标题 `Playwright Trace Viewer`、时间线刻度、`deploydeck goto` / `waitFor .el-table` /
+  `clickAndWaitForResponse .refresh-btn` 动作与 Before/After 面板正常渲染，页面 0 个 JS 报错；
+  本地 `/trace/...` 静态资源与 trace zip 请求均 200（快照 iframe 对 trace 未收录的 autodl 样式表有 404，不影响查看）。
+- 无可见窗口证据：验证前后各取一次 Windows 侧 `Get-Process chrome` 的 PID 与 `MainWindowTitle` 快照，
+  两次完全一致（主窗口仍为用户原窗口，无新增 Chrome 进程/窗口）；安全服务进程树只有 tsx 的 node 启动壳，
+  无浏览器、opener、`powershell.exe`/`explorer.exe`/`xdg-open` 子进程；自动验证全程 headless。
+- 防回归：`src/console/trace-viewer.spec.ts` 断言 docs/README/scripts/e2e/src 不再出现自动开窗入口，
+  且 `trace-viewer.ts`/`serve-trace.ts` 不含 `child_process`/opener 调用；`pnpm test` 58 文件 768 用例全过。
+- `pnpm exec playwright trace open/actions/requests/errors/action/close`：在真实控制台 trace 上验证通过（离线，不启动浏览器）。
 - `playwright trace snapshot <action-id> -- screenshot/eval`：本机未安装当前 Playwright 版本要求的
   `chromium_headless_shell-1255`，命令提示需 `playwright install`；因此离线 DOM 快照命令在本机未跑通，
-  属可选能力，不影响 Trace Viewer 回看。
+  属可选能力（其代码固定 headless，不弹可见窗口），不影响本地只读 Trace Viewer 回看。
 
 ## 5. 未覆盖/边界
 
