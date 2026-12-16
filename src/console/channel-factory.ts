@@ -15,7 +15,7 @@ import { createHttpDiscovery, type CdpDiscovery, type CdpPageTarget } from './pa
 import { selectPageTarget } from './page-scripts.js'
 import { createPlaywrightChannel, type PlaywrightChannel } from './playwright-channel.js'
 import type { ConsoleChannel } from './ports.js'
-import { createConsoleTracer, type ConsoleTracer } from './trace.js'
+import { createConsoleTracer, type ConsoleTraceOutcome, type ConsoleTracer } from './trace.js'
 import { createTracedConsoleChannel } from './traced-channel.js'
 
 /**
@@ -110,7 +110,7 @@ export interface ConsoleSession {
   /** 未登录即抛 `LoginRequiredError`（退出码 2）。 */
   ensureLoggedIn(): Promise<void>
   /** 关闭通道与内嵌 MCP。不关闭浏览器：登录态要留到下一次运行。 */
-  close(): Promise<void>
+  close(outcome?: ConsoleTraceOutcome): Promise<void>
 }
 
 /**
@@ -236,38 +236,47 @@ export async function openConsoleSession(options: ConsoleSessionOptions): Promis
     lockKey: browserUrl,
     ...(options.logger === undefined ? {} : { logger: options.logger }),
   })
-  if (options.trace?.autoStart === true && tracer.enabled) {
-    await tracer.begin(options.trace.label ?? 'console-session')
-  }
   const channelWithTrace = createTracedConsoleChannel(abortable, tracer)
-
-  // 页面已经在目标地址时不整页刷新：一次导航就是一次控制台访问（ADR-0005 第 7 条）。
-  if (needsNavigation(target.url, options.consoleUrl)) {
-    await channelWithTrace.goto(options.consoleUrl)
-  }
-
-  const mcp = await openMcpIfEnabled(options, rawChannel)
-
-  return {
-    channel: channelWithTrace,
-    chrome,
-    pageTargetId: target.id,
-    mcp,
-    trace: tracer,
-    isLoggedIn: async () =>
-      decideLoginState(await readLoginProbe(channelWithTrace)) === 'logged-in',
-    ensureLoggedIn: async () => {
-      await assertLoggedIn(channelWithTrace)
-    },
-    close: async () => {
-      // 先停 trace 再断连接：tracing.stop 需要浏览器连接还在。
-      await tracer.finish()
-      await mcp?.close()
-      await abortable.close()
-      if (options.pageBinding === 'dedicated' && options.keepPage !== true) {
-        await discovery.closePage(target.id)
-      }
-    },
+  let mcp: EmbeddedMcp | undefined
+  try {
+    if (options.trace?.autoStart === true && tracer.enabled) {
+      await tracer.begin(options.trace.label ?? 'console-session')
+    }
+    // 页面已经在目标地址时不整页刷新：一次导航就是一次控制台访问（ADR-0005 第 7 条）。
+    if (needsNavigation(target.url, options.consoleUrl)) {
+      await channelWithTrace.goto(options.consoleUrl)
+    }
+    mcp = await openMcpIfEnabled(options, rawChannel)
+    return {
+      channel: channelWithTrace,
+      chrome,
+      pageTargetId: target.id,
+      mcp,
+      trace: tracer,
+      isLoggedIn: async () =>
+        decideLoginState(await readLoginProbe(channelWithTrace)) === 'logged-in',
+      ensureLoggedIn: async () => {
+        await assertLoggedIn(channelWithTrace)
+      },
+      close: async (outcome) => {
+        // 先停 trace 再断连接：tracing.stop 需要浏览器连接还在。
+        await tracer.finish(outcome)
+        await mcp?.close()
+        await abortable.close()
+        if (options.pageBinding === 'dedicated' && options.keepPage !== true) {
+          await discovery.closePage(target.id)
+        }
+      },
+    }
+  } catch (error: unknown) {
+    // 打开阶段失败也必须收尾已开始的录制与页面，否则互斥锁与浏览器上下文 trace 会泄漏。
+    await tracer.finish({ failed: true, error })
+    await mcp?.close().catch(() => undefined)
+    await abortable.close().catch(() => undefined)
+    if (options.pageBinding === 'dedicated' && options.keepPage !== true) {
+      await discovery.closePage(target.id).catch(() => undefined)
+    }
+    throw error
   }
 }
 

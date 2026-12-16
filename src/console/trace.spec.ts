@@ -23,6 +23,7 @@ class FakeTracing {
   stopError: Error | undefined
   groupError: Error | undefined
   groupEndError: Error | undefined
+  stopWait: Promise<void> | undefined
 
   async start(options?: unknown): Promise<void> {
     this.calls.push('start')
@@ -35,6 +36,9 @@ class FakeTracing {
   async stop(options?: { readonly path?: string }): Promise<void> {
     this.calls.push('stop')
     this.stopPaths.push(options?.path)
+    if (this.stopWait !== undefined) {
+      await this.stopWait
+    }
     if (this.stopError !== undefined) {
       throw this.stopError
     }
@@ -125,6 +129,8 @@ function makeTracer(
     readonly lockKey?: string
     readonly logger?: Logger
     readonly randomSuffix?: () => string
+    readonly stopTimeoutMs?: number
+    readonly startTimeoutMs?: number
   } = {},
 ): ConsoleTracer {
   return createConsoleTracer({
@@ -134,6 +140,8 @@ function makeTracer(
     randomSuffix: options.randomSuffix ?? (() => 'abcd'),
     ...(options.lockKey === undefined ? {} : { lockKey: options.lockKey }),
     ...(options.logger === undefined ? {} : { logger: options.logger }),
+    ...(options.stopTimeoutMs === undefined ? {} : { stopTimeoutMs: options.stopTimeoutMs }),
+    ...(options.startTimeoutMs === undefined ? {} : { startTimeoutMs: options.startTimeoutMs }),
   })
 }
 
@@ -350,6 +358,88 @@ describe('ConsoleTracer：失败语义', () => {
     const entriesB = await readIndex(dirB)
     expect(entriesB[0]?.['traceStatus']).toBe('failed')
     expect(String(entriesB[0]?.['traceError'])).toContain('已有录制在进行中')
+  })
+
+  it('生成录制 id 失败不抛给动作，清单记启动失败且不占锁', async () => {
+    const logDir = await tempDir()
+    const tracer = makeTracer(logDir, fakeContext(), {
+      randomSuffix: () => {
+        throw new Error('random failed')
+      },
+    })
+
+    await expect(tracer.run('provider.clone', async () => 'done')).resolves.toBe('done')
+
+    const entries = await readIndex(logDir)
+    expect(entries).toHaveLength(1)
+    expect(entries[0]?.['traceStatus']).toBe('failed')
+    expect(String(entries[0]?.['traceError'])).toContain('random failed')
+  })
+
+  it('启动录制超时：动作照常返回，清单记失败且打 error 日志', async () => {
+    const logDir = await tempDir()
+    const tracing = new FakeTracing()
+    const tracer = createConsoleTracer({
+      enabled: true,
+      logDir,
+      contextProvider: async () => fakeContext(tracing),
+      lockKey: 'browser-start-timeout',
+      startTimeoutMs: 20,
+      stopTimeoutMs: 20,
+    })
+    const originalStart = tracing.start.bind(tracing)
+    let releaseStart: (() => void) | undefined
+    tracing.start = async (options?: unknown): Promise<void> => {
+      await new Promise<void>((resolve) => {
+        releaseStart = resolve
+      })
+      await originalStart(options)
+    }
+
+    await expect(tracer.run('action', async () => 'done')).resolves.toBe('done')
+    const entries = await readIndex(logDir)
+    expect(entries[0]?.['traceStatus']).toBe('failed')
+    expect(String(entries[0]?.['traceError'])).toContain('启动录制超时')
+    releaseStart?.()
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20)
+    })
+  })
+
+  it('结束录制超时：写失败清单，锁延后到底层 stop 真正结束后释放', async () => {
+    const logDir = await tempDir()
+    const tracing = new FakeTracing()
+    let releaseStop: (() => void) | undefined
+    tracing.stopWait = new Promise<void>((resolve) => {
+      releaseStop = resolve
+    })
+    const tracer = makeTracer(logDir, fakeContext(tracing), {
+      lockKey: 'browser-timeout',
+      stopTimeoutMs: 25,
+    })
+
+    await expect(tracer.run('action', async () => 'done')).resolves.toBe('done')
+    const entries = await readIndex(logDir)
+    expect(entries[0]?.['traceStatus']).toBe('failed')
+    expect(String(entries[0]?.['traceError'])).toContain('结束录制超时')
+
+    const whileHeldDir = await tempDir()
+    const whileHeld = makeTracer(whileHeldDir, fakeContext(new FakeTracing()), {
+      lockKey: 'browser-timeout',
+    })
+    await expect(whileHeld.run('other', async () => 'other-ok')).resolves.toBe('other-ok')
+    expect((await readIndex(whileHeldDir))[0]?.['traceStatus']).toBe('failed')
+
+    releaseStop?.()
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20)
+    })
+    const afterDir = await tempDir()
+    const after = makeTracer(afterDir, fakeContext(new FakeTracing()), {
+      lockKey: 'browser-timeout',
+    })
+    await expect(after.run('after', async () => 'after-ok')).resolves.toBe('after-ok')
+    expect((await readIndex(afterDir))[0]?.['traceStatus']).toBe('ok')
   })
 })
 

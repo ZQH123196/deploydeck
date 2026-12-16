@@ -28,7 +28,7 @@ import {
   type InstanceStatusProbe,
 } from '../console/instance-list.js'
 import type { ConsoleRuntimeContext } from '../console/ports.js'
-import type { ConsoleTracer } from '../console/trace.js'
+import type { ConsoleTraceOutcome, ConsoleTracer } from '../console/trace.js'
 import type { Profile } from '../domain/profile.js'
 import type { Project } from '../domain/project.js'
 import { ConfigError, InstanceNotRunningError } from '../errors.js'
@@ -139,8 +139,6 @@ export interface AppDependencies {
   readonly stateDir: string
   /** 控制台地址。`login` 与 provider 装配共用这一个来源。 */
   readonly consoleUrl: string
-  /** 控制台 trace 录制是否开启（`DEPLOYDECK_TRACE=1`）。测试夹具可不提供。 */
-  readonly traceEnabled?: boolean
   /** 注入时钟。测试用假时钟。 */
   readonly clock: Clock
   /** 结构化日志。人读进度与引擎日志都走它（stderr）。 */
@@ -371,7 +369,10 @@ export function createRealAppDependencies(
     const openConsoleActionSession = async (
       logDir: string,
       label: string,
-    ): Promise<{ readonly context: ConsoleRuntimeContext; close(): Promise<void> }> => {
+    ): Promise<{
+      readonly context: ConsoleRuntimeContext
+      close(outcome?: ConsoleTraceOutcome): Promise<void>
+    }> => {
       const session = await openConsoleSession({
         consoleUrl: consoleInstanceListUrl,
         port: resolveCdpPort(env),
@@ -389,8 +390,17 @@ export function createRealAppDependencies(
         ...traceOptions(logDir, label, true),
       })
       rememberPage(session.pageTargetId)
-      // 未登录时直接抛 LoginRequiredError：此时不返回端口，调用方无从建立任何连接。
-      await session.ensureLoggedIn()
+      try {
+        // 未登录时直接抛 LoginRequiredError：此时不返回端口，调用方无从建立任何连接。
+        await session.ensureLoggedIn()
+      } catch (error: unknown) {
+        await session.close({ failed: true, error }).catch((closeError: unknown) => {
+          logger.error('console.session.close_failed', {
+            error: closeError instanceof Error ? closeError.message : String(closeError),
+          })
+        })
+        throw error
+      }
       const context: ConsoleRuntimeContext = {
         channel: session.channel,
         consoleUrl: consoleInstanceListUrl,
@@ -411,8 +421,8 @@ export function createRealAppDependencies(
       }
       return {
         context,
-        close: async () => {
-          await session.close()
+        close: async (outcome) => {
+          await session.close(outcome)
         },
       }
     }
@@ -454,7 +464,6 @@ export function createRealAppDependencies(
     configDir,
     stateDir,
     consoleUrl: consoleInstanceListUrl,
-    traceEnabled,
     clock,
     logger,
     accessGate: getAccessGate,
@@ -607,7 +616,7 @@ export function createRealAppDependencies(
           signal: request.signal,
         })
       } catch (error: unknown) {
-        await session.close()
+        await session.close({ failed: true, error })
         throw error
       }
       // 凭据到手、转发建好，浏览器会话立刻关：转发是独立的 SSH 连接，不需要控制台。

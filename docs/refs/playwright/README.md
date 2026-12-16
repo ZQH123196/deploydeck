@@ -133,6 +133,9 @@ Trace Viewer 里可以按时间线回放整段动作、看每个动作前后的�
 - **支持（离线回看/检查）**：本地只读 Trace Viewer 服务的时间线回放、截图、DOM 快照、网络、控制台、动作树；
   `playwright trace` CLI 检查；装有匹配 headless 浏览器时 `playwright trace snapshot <action-id> [--phase before|after] -- eval|screenshot`
   可以对冻结的 DOM 快照离线查询/截图（固定 headless，不弹可见窗口；`--serve` 只打印 URL；需要 `playwright install chromium`）。
+  已核对锁定版本 `playwright-core@1.66.0-alpha-2026-11-18` 源码：`traceSnapshot` 的 `runCommandOnSnapshot` 固定
+  `chromium.launch({ headless: true })`；`--serve` 只打印 `Serving snapshot at <url>` 并等待，没有系统 opener。
+  本机未安装匹配 headless 浏览器，因此未实际执行该命令；自动验证不使用此入口。
 - **不支持（本版取舍）**：
   1. 不把 trace 当脚本对真实控制台重放点击/输入。Playwright 没有 trace→action 执行器；真实控制台写动作有副作用，
      还会绕过控制台访问闸门与幂等判断。

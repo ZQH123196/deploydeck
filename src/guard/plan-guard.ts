@@ -92,15 +92,15 @@ export interface PlanGuardProviderSession {
   close(): Promise<void>
 }
 
+/** 没有绑定 run 目录时的动作证据落点（相对状态目录）。不占 runs 根，见 state-layout。 */
+export const PLAN_GUARD_EVIDENCE_DIRECTORY_PATH = 'plan-guard/console'
+
 /**
  * 守护循环共用的 provider 会话池。
  *
  * 判据（ADR-0003 第 4 条）：一个守护循环只有一个页面、一个会话。
  * 池只在第一次需要控制台时开会话，之后每轮复用；循环结束才关闭。
  */
-/** 没有绑定 run 目录时的动作证据落点（相对状态目录）。不占 runs 根，见 state-layout。 */
-export const PLAN_GUARD_EVIDENCE_DIRECTORY_PATH = 'plan-guard/console'
-
 export interface PlanGuardProviderPool {
   /** 取会话。首次调用才真正打开浏览器，`logDir` 取首次调用的值。 */
   acquire(logDir: string): Promise<Provider>
@@ -598,7 +598,7 @@ async function latestRunForInstance(
   return [...runs].reverse().find((candidate) => candidate.instanceId === instanceId)
 }
 
-/** 销毁动作的现场落点：绑定该实例那次 run 的目录。找不到时用 runs 根。 */
+/** 销毁动作的现场落点：绑定该实例那次 run 的目录。找不到时用 plan-guard/console。 */
 async function planGuardLogDir(deps: PlanGuardDependencies, plan: Plan): Promise<string> {
   if (plan.instanceId !== null) {
     const run = await latestRunForInstance(deps, plan.id, plan.instanceId)

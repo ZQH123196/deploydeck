@@ -76,3 +76,16 @@
 - 未在真实控制台上录制写动作（开机/克隆/销毁等），因为部署暂停且写动作有副作用；录制链路与只读动作相同。
 - 未测试多标签页同时操作：tracing 录的是浏览器上下文，trace 可能包含同上下文其它标签页的活动。
 - 未做自动磁盘清理；trace 含 DOM/截图/网络，按敏感证据处理。
+
+## 6. 最终独立子 agent 评审与修复（2026-12-16）
+
+评审方式：最终交付前用独立子 agent 只读评审提交 `7d056d7` 与 `2659b58`（相对 `c0b995d`）。
+初评结论：**需修改**。修复记录：
+
+- 高：打开会话时导航失败或 `ensureLoggedIn()` 失败会泄漏 trace 录制锁 → 在 `channel-factory.ts` 与
+  `dependencies.ts` 增加失败收尾，并补 `channel-factory-trace.spec.ts`、`dependencies-session.spec.ts`。
+- 中：`status` 证据目录与文档不一致 → `status.ts` 统一落 `status/console/`。
+- 中低：结束录制超时后并发 `stop` 与提前释放锁竞态 → 只调用一次首次 `stop`，超时等底层 stop 结束后再释放锁；
+  启动录制增加 15 秒超时；补超时与 id 生成失败用例。
+- 低：`plan-guard` 注释错位、`trace snapshot` 文档缺少源码证据、防回归扫描盲区、HEAD 响应体 → 已修复并更新文档。
+- 修复后 `pnpm typecheck` 通过，`pnpm test` 60 文件 773 用例通过。

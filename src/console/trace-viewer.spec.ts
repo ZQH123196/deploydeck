@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, relative } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ConfigError } from '../errors.js'
 import { resolveTraceViewerRoot, startTraceViewerServer } from './trace-viewer.js'
@@ -79,6 +80,11 @@ describe('trace 查看服务：只读、只打印 URL、不启动浏览器或 op
 
       const badMethod = await fetch(`${origin}/`, { method: 'POST' })
       expect(badMethod.status).toBe(405)
+
+      const head = await fetch(`${origin}/missing`, { method: 'HEAD' })
+      expect(head.status).toBe(404)
+      expect(await head.text()).toBe('')
+      expect(head.headers.get('content-length')).not.toBe('0')
     } finally {
       await server.close()
     }
@@ -107,10 +113,11 @@ async function collectFiles(directory: string, pattern: RegExp): Promise<string[
 }
 
 describe('防回归：仓内文档/脚本不得再推荐会自动开窗的 Trace Viewer 入口', () => {
-  const repoRoot = process.cwd()
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
   const forbiddenPatterns: readonly RegExp[] = [
     /playwright\s+show-trace/i,
     /show-trace\s+--(?:port|host)\b/i,
+    /\bshow-trace\b/i,
   ]
   const forbiddenViewerCodePatterns: readonly RegExp[] = [
     /node:child_process/,
@@ -127,8 +134,8 @@ describe('防回归：仓内文档/脚本不得再推荐会自动开窗的 Trace
 
   it('docs/README/scripts/e2e/src 不包含会触发系统 opener 或可见窗口的用法', async () => {
     const docs = await collectFiles(join(repoRoot, 'docs'), /\.md$/)
-    const scripts = await collectFiles(join(repoRoot, 'scripts'), /\.(?:ts|mjs|js)$/)
-    const e2e = await collectFiles(join(repoRoot, 'e2e'), /\.ts$/)
+    const scripts = await collectFiles(join(repoRoot, 'scripts'), /\.(?:ts|mjs|js|md)$/)
+    const e2e = await collectFiles(join(repoRoot, 'e2e'), /\.(?:ts|md)$/)
     const src = (await collectFiles(join(repoRoot, 'src'), /\.ts$/)).filter(
       (file) => !file.endsWith('trace-viewer.spec.ts'),
     )

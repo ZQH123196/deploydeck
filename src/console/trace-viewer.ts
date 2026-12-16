@@ -110,7 +110,7 @@ export async function startTraceViewerServer(
           response.destroy()
           return
         }
-        sendText(response, 500, `本地 trace 查看服务内部错误：${describeError(error)}`)
+        sendText(request, response, 500, `本地 trace 查看服务内部错误：${describeError(error)}`)
       },
     )
   })
@@ -188,7 +188,7 @@ async function handleRequest(
   try {
     url = new URL(request.url ?? '/', `http://${LOOPBACK_HOST}`)
   } catch {
-    sendText(response, 400, '请求地址非法。')
+    sendText(request, response, 400, '请求地址非法。')
     return
   }
 
@@ -201,11 +201,11 @@ async function handleRequest(
   if (url.pathname === TRACE_FILE_ROUTE) {
     const requested = url.searchParams.get('path')
     if (requested === null || requested.length === 0) {
-      sendText(response, 400, '缺少 path 参数。')
+      sendText(request, response, 400, '缺少 path 参数。')
       return
     }
     if (resolve(requested) !== context.traceFile) {
-      sendText(response, 403, '只允许读取启动时指定的那一个 trace 文件。')
+      sendText(request, response, 403, '只允许读取启动时指定的那一个 trace 文件。')
       return
     }
     const body = await readFile(context.traceFile)
@@ -222,16 +222,16 @@ async function handleRequest(
     try {
       relativePath = decodeURIComponent(url.pathname.slice(TRACE_PREFIX.length))
     } catch {
-      sendText(response, 400, '请求路径非法。')
+      sendText(request, response, 400, '请求路径非法。')
       return
     }
     if (relativePath.length === 0 || relativePath.includes('\0')) {
-      sendText(response, 404, '资源不存在。')
+      sendText(request, response, 404, '资源不存在。')
       return
     }
     const candidate = resolve(context.viewerRoot, relativePath)
     if (!isInsideOrEqual(context.viewerRoot, candidate)) {
-      sendText(response, 403, '只允许读取 Trace Viewer 静态资源。')
+      sendText(request, response, 403, '只允许读取 Trace Viewer 静态资源。')
       return
     }
     let realCandidate: string
@@ -239,15 +239,15 @@ async function handleRequest(
       realCandidate = await realpath(candidate)
       const info = await stat(realCandidate)
       if (!info.isFile()) {
-        sendText(response, 404, '资源不存在。')
+        sendText(request, response, 404, '资源不存在。')
         return
       }
     } catch {
-      sendText(response, 404, '资源不存在。')
+      sendText(request, response, 404, '资源不存在。')
       return
     }
     if (!isInsideOrEqual(context.viewerRoot, realCandidate)) {
-      sendText(response, 403, '只允许读取 Trace Viewer 静态资源。')
+      sendText(request, response, 403, '只允许读取 Trace Viewer 静态资源。')
       return
     }
     const body = await readFile(realCandidate)
@@ -257,17 +257,22 @@ async function handleRequest(
     return
   }
 
-  sendText(response, 404, '资源不存在。')
+  sendText(request, response, 404, '资源不存在。')
 }
 
-function sendText(response: ServerResponse, status: number, text: string): void {
+function sendText(
+  request: IncomingMessage,
+  response: ServerResponse,
+  status: number,
+  text: string,
+): void {
   const body = Buffer.from(`${text}\n`, 'utf8')
   response.writeHead(status, {
     'content-type': 'text/plain; charset=utf-8',
     'content-length': String(body.byteLength),
     'cache-control': 'no-store',
   })
-  response.end(body)
+  response.end(request.method === 'HEAD' ? undefined : body)
 }
 
 function sendFile(

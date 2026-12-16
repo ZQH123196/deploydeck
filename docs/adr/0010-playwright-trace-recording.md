@@ -44,7 +44,7 @@
 7. **重放范围：本地只读 Trace Viewer 服务 + CLI 检查 + 可选离线 DOM 快照。**
    - 支持：本仓 `scripts/serve-trace.ts`（基于 `src/console/trace-viewer.ts`）的本地只读服务（时间线逐帧回放、DOM 快照、网络、控制台、动作树）；
      `playwright trace open/actions/requests/console/errors/action/close` 命令行检查。
-   - 可选：`playwright trace snapshot <action-id>` 对已存 DOM 快照离线 eval/截图/起本地服务（固定 headless，`--serve` 只打印 URL）；需要安装与当前 Playwright 版本匹配的浏览器二进制（`playwright install`，不影响 CDP 主路径）。
+   - 可选：`playwright trace snapshot <action-id>` 对已存 DOM 快照离线 eval/截图/起本地服务（已核对锁定版本源码固定 `headless: true`，`--serve` 只打印 URL 无 opener；本机未装匹配浏览器未实测）；需要安装与当前 Playwright 版本匹配的浏览器二进制（`playwright install`，不影响 CDP 主路径）。
    - **不做**：把 trace 当脚本重放真实点击/输入（Playwright 无 trace→action 执行器）；自动 HAR 回放或视频录制。
      原因：真实控制台写动作有副作用且绕过访问闸门/幂等判定；trace 已录网络与截图，HAR/视频在既有 CDP 上下文与最小化约束下收益低、落盘与兼容成本高。
 8. **文档与登记。**

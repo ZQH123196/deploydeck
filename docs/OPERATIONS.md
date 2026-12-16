@@ -729,6 +729,7 @@ curl -fsS -X POST "$BASE/v1/plans/$plan_id/teardown"
 ├── balance/console/                 余额读取的控制台证据
 ├── login/session/                   登录会话的控制台证据
 ├── console/session/                 其它服务级控制台会话证据
+├── mcp/session/                     MCP 会话的调用日志与 traces
 ├── plan-guard/console/              plan-guard 无常驻 run 目录时的证据
 ├── <证据目录>/traces/               DEPLOYDECK_TRACE=1 时的 trace.zip 与 index.jsonl
 ├── ledger.jsonl                     账本，只追加

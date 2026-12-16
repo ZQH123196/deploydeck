@@ -27,6 +27,16 @@ export const CONSOLE_TRACE_INDEX_NAME = 'index.jsonl'
 
 /** 结束录制等待上限，毫秒。超时按录制失败记，不阻塞动作收尾。 */
 const TRACE_STOP_TIMEOUT_MS = 15_000
+/** 启动录制等待上限，毫秒。浏览器无响应时不能拖住原动作。 */
+const TRACE_START_TIMEOUT_MS = 15_000
+
+/** trace 操作超时错误。用于区分超时与其他失败，决定是否延迟释放浏览器级锁。 */
+class TraceTimeoutError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'TraceTimeoutError'
+  }
+}
 
 /** 同一浏览器上同一时刻只允许一条录制。值是占用者的 trace id。 */
 const activeTraceLocks = new Map<string, string>()
@@ -56,6 +66,10 @@ export interface ConsoleTracerOptions {
   readonly logger?: Logger
   readonly clock?: Clock
   readonly randomSuffix?: () => string
+  /** 结束录制等待上限，毫秒。缺省 15 秒；测试注入短超时。 */
+  readonly stopTimeoutMs?: number
+  /** 启动录制等待上限，毫秒。缺省 15 秒；测试注入短超时。 */
+  readonly startTimeoutMs?: number
 }
 
 export interface ConsoleTracer {
@@ -118,6 +132,8 @@ class RecordingConsoleTracer implements ConsoleTracer {
   private readonly options: ConsoleTracerOptions
   private readonly clock: Clock
   private readonly traceDirectory: string
+  private readonly stopTimeoutMs: number
+  private readonly startTimeoutMs: number
   private recording: Recording | undefined
   private startFailure: StartFailure | undefined
   private heldLock: { readonly key: string; readonly traceId: string } | undefined
@@ -127,6 +143,8 @@ class RecordingConsoleTracer implements ConsoleTracer {
     this.options = options
     this.clock = options.clock ?? systemClock
     this.traceDirectory = join(options.logDir, CONSOLE_TRACE_DIRECTORY_NAME)
+    this.stopTimeoutMs = options.stopTimeoutMs ?? TRACE_STOP_TIMEOUT_MS
+    this.startTimeoutMs = options.startTimeoutMs ?? TRACE_START_TIMEOUT_MS
   }
 
   get active(): boolean {
@@ -140,10 +158,24 @@ class RecordingConsoleTracer implements ConsoleTracer {
     }
     const startedAtMs = this.clock.now()
     const now = new Date(startedAtMs)
-    const id = createId('trace', {
-      now: () => now,
-      ...(this.options.randomSuffix === undefined ? {} : { randomSuffix: this.options.randomSuffix }),
-    })
+    let id = `trace-${String(startedAtMs)}`
+    try {
+      id = createId('trace', {
+        now: () => now,
+        ...(this.options.randomSuffix === undefined
+          ? {}
+          : { randomSuffix: this.options.randomSuffix }),
+      })
+    } catch (error: unknown) {
+      this.startFailure = {
+        id,
+        label,
+        startedAtMs,
+        startedAt: beijingIso(now),
+        error: `生成录制 id 失败：${describeError(error)}`,
+      }
+      return
+    }
     const base = { id, label, startedAtMs, startedAt: beijingIso(now) }
 
     const lockKey = this.options.lockKey
@@ -160,32 +192,70 @@ class RecordingConsoleTracer implements ConsoleTracer {
       this.heldLock = { key: lockKey, traceId: id }
     }
 
+    const fileName = `${id}${slugSuffix(label)}.zip`
+    let context: BrowserContext
     try {
       await mkdir(this.traceDirectory, { recursive: true })
-      const context = await this.options.contextProvider()
-      const tracing = context.tracing
-      await tracing.start({
-        screenshots: true,
-        snapshots: true,
-        sources: true,
-        title: `deploydeck ${label}`,
-      })
-      const fileName = `${id}${slugSuffix(label)}.zip`
-      this.recording = {
-        ...base,
-        tracing,
-        fileName,
-        relativeFile: `${CONSOLE_TRACE_DIRECTORY_NAME}/${fileName}`,
-        absoluteFile: join(this.traceDirectory, fileName),
-        temporaryFile: join(this.traceDirectory, `.${fileName}.tmp`),
-        traceDirectory: this.traceDirectory,
-      }
+      context = await withTimeout(
+        this.options.contextProvider(),
+        this.startTimeoutMs,
+        `启动录制超时（${String(this.startTimeoutMs)}ms）`,
+      )
     } catch (error: unknown) {
       this.releaseLock()
       this.startFailure = {
         ...base,
         error: `录制启动失败：${describeError(error)}`,
       }
+      return
+    }
+    const tracing = context.tracing
+    const startPromise = tracing.start({
+      screenshots: true,
+      snapshots: true,
+      sources: true,
+      title: `deploydeck ${label}`,
+    })
+    try {
+      await withTimeout(
+        startPromise,
+        this.startTimeoutMs,
+        `启动录制超时（${String(this.startTimeoutMs)}ms）`,
+      )
+    } catch (error: unknown) {
+      if (error instanceof TraceTimeoutError) {
+        // 迟到的 start 成功不能把 trace 留在上下文上；等它结束后清理并释放锁。
+        const cleanup = async (): Promise<void> => {
+          try {
+            await withTimeout(
+              tracing.stop().catch(() => undefined),
+              Math.min(2_000, this.startTimeoutMs),
+              '清理录制状态超时',
+            )
+          } catch {
+            // 清理超时只影响锁的持有时间，不覆盖启动失败本身。
+          } finally {
+            this.releaseLock()
+          }
+        }
+        void startPromise.then(cleanup, cleanup)
+      } else {
+        this.releaseLock()
+      }
+      this.startFailure = {
+        ...base,
+        error: `录制启动失败：${describeError(error)}`,
+      }
+      return
+    }
+    this.recording = {
+      ...base,
+      tracing,
+      fileName,
+      relativeFile: `${CONSOLE_TRACE_DIRECTORY_NAME}/${fileName}`,
+      absoluteFile: join(this.traceDirectory, fileName),
+      temporaryFile: join(this.traceDirectory, `.${fileName}.tmp`),
+      traceDirectory: this.traceDirectory,
     }
   }
 
@@ -196,6 +266,7 @@ class RecordingConsoleTracer implements ConsoleTracer {
       // finish 在动作的 finally 里调用：任何意外都不能抛出去覆盖原动作结果/错误。
       this.recording = undefined
       this.startFailure = undefined
+      this.pendingFailure = undefined
       this.releaseLock()
       this.options.logger?.error('console.trace.failed', {
         label: 'unknown',
@@ -218,12 +289,13 @@ class RecordingConsoleTracer implements ConsoleTracer {
     this.pendingFailure = undefined
 
     if (recording === undefined && startFailure !== undefined) {
+      const mergedError = mergeFailure(pendingFailure, startFailure.error)
       const artifact: ConsoleTraceArtifact = {
         id: startFailure.id,
         label: startFailure.label,
         traceStatus: 'failed',
         traceFile: null,
-        traceError: startFailure.error,
+        traceError: mergedError,
         actionStatus: actionStatusOf(outcome),
       }
       await this.writeIndex({
@@ -241,7 +313,7 @@ class RecordingConsoleTracer implements ConsoleTracer {
         traceId: startFailure.id,
         label: startFailure.label,
         logDir: this.options.logDir,
-        error: startFailure.error,
+        error: mergedError,
       })
       return artifact
     }
@@ -252,27 +324,42 @@ class RecordingConsoleTracer implements ConsoleTracer {
 
     let traceError: string | undefined = pendingFailure
     let traceFile: string | null = null
+    let deferredLockRelease = false
+    const stopPromise = recording.tracing.stop({ path: recording.temporaryFile })
     try {
       await withTimeout(
-        recording.tracing.stop({ path: recording.temporaryFile }),
-        TRACE_STOP_TIMEOUT_MS,
-        `结束录制超时（${String(TRACE_STOP_TIMEOUT_MS)}ms）`,
+        stopPromise,
+        this.stopTimeoutMs,
+        `结束录制超时（${String(this.stopTimeoutMs)}ms）`,
       )
       await rename(recording.temporaryFile, recording.absoluteFile)
       traceFile = recording.relativeFile
     } catch (error: unknown) {
       traceError = mergeFailure(traceError, `录制落盘失败：${describeError(error)}`)
-      await rm(recording.temporaryFile, { force: true }).catch(() => undefined)
-      await rm(recording.absoluteFile, { force: true }).catch(() => undefined)
-      // 尽力停掉上下文上的 trace，避免把下一次录制卡在「已开始」状态。
-      // 不等待太久：收尾不能拖住动作。
-      await withTimeout(
-        recording.tracing.stop().catch(() => undefined),
-        2_000,
-        '清理录制状态超时',
-      ).catch(() => undefined)
+      if (error instanceof TraceTimeoutError) {
+        // 超时后底层 stop 可能仍在运行：不并发再次 stop，也不立即释放浏览器级锁。
+        // 等第一次 stop 真正结束后清理临时文件并释放锁，避免下一次录制与残留 stop 打架。
+        deferredLockRelease = true
+        const cleanup = async (): Promise<void> => {
+          await rm(recording.temporaryFile, { force: true }).catch(() => undefined)
+          await rm(recording.absoluteFile, { force: true }).catch(() => undefined)
+          this.releaseLock()
+        }
+        void stopPromise.then(cleanup, cleanup)
+      } else {
+        await rm(recording.temporaryFile, { force: true }).catch(() => undefined)
+        await rm(recording.absoluteFile, { force: true }).catch(() => undefined)
+        // 第一次 stop 已结束（失败）；串行做一次清理 stop，避免录制状态卡在「已开始」。
+        await withTimeout(
+          recording.tracing.stop().catch(() => undefined),
+          Math.min(2_000, this.stopTimeoutMs),
+          '清理录制状态超时',
+        ).catch(() => undefined)
+      }
     } finally {
-      this.releaseLock()
+      if (!deferredLockRelease) {
+        this.releaseLock()
+      }
     }
 
     const finishedAtMs = this.clock.now()
@@ -483,7 +570,7 @@ async function withTimeout<Result>(
       promise,
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
-          reject(new Error(message))
+          reject(new TraceTimeoutError(message))
         }, timeoutMs)
       }),
     ])
