@@ -1,4 +1,5 @@
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -47,7 +48,24 @@ describe('trace 查看服务：只读、只打印 URL、不启动浏览器或 op
 
       const page = await fetch(server.url)
       expect(page.status).toBe(200)
+      expect(page.headers.get('content-security-policy')).toContain("default-src 'self'")
+      expect(page.headers.get('content-security-policy')).toContain("frame-ancestors 'none'")
       expect(await page.text()).toContain('Playwright Trace Viewer')
+
+      // Host 头必须是本机回环地址，防 DNS rebinding；localhost 同样可用。
+      const evilHost = await rawGet({
+        port: server.port,
+        path: '/',
+        host: 'evil.example',
+      })
+      expect(evilHost.status).toBe(403)
+      expect(evilHost.body).not.toContain('Playwright')
+      const localhostHost = await rawGet({
+        port: server.port,
+        path: '/',
+        host: `localhost:${String(server.port)}`,
+      })
+      expect(localhostHost.status).toBe(302)
 
       const traceResponse = await fetch(
         `${origin}/trace/file?path=${encodeURIComponent(traceFile)}`,
@@ -97,6 +115,38 @@ describe('trace 查看服务：只读、只打印 URL、不启动浏览器或 op
     ).rejects.toBeInstanceOf(ConfigError)
   })
 })
+
+async function rawGet(options: {
+  readonly port: number
+  readonly path: string
+  readonly host: string
+}): Promise<{ readonly status: number; readonly body: string }> {
+  return await new Promise((resolvePromise, rejectPromise) => {
+    const request = httpRequest(
+      {
+        host: '127.0.0.1',
+        port: options.port,
+        path: options.path,
+        method: 'GET',
+        headers: { host: options.host },
+      },
+      (response) => {
+        const chunks: Buffer[] = []
+        response.on('data', (chunk: Buffer) => {
+          chunks.push(chunk)
+        })
+        response.on('end', () => {
+          resolvePromise({
+            status: response.statusCode ?? 0,
+            body: Buffer.concat(chunks).toString('utf8'),
+          })
+        })
+      },
+    )
+    request.on('error', rejectPromise)
+    request.end()
+  })
+}
 
 async function collectFiles(directory: string, pattern: RegExp): Promise<string[]> {
   const found: string[] = []

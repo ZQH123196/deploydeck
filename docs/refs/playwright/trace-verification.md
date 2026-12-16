@@ -88,4 +88,7 @@
 - 中低：结束录制超时后并发 `stop` 与提前释放锁竞态 → 只调用一次首次 `stop`，超时等底层 stop 结束后再释放锁；
   启动录制增加 15 秒超时；补超时与 id 生成失败用例。
 - 低：`plan-guard` 注释错位、`trace snapshot` 文档缺少源码证据、防回归扫描盲区、HEAD 响应体 → 已修复并更新文档。
-- 修复后 `pnpm typecheck` 通过，`pnpm test` 60 文件 773 用例通过。
+- 追加加固：trace 查看服务校验 `Host` 头（仅允许 `127.0.0.1:<port>`/`localhost:<port>`，防 DNS rebinding）；
+  静态资源加 CSP（保留 Trace Viewer 所需 inline/eval/blob，禁止外部脚本与外部连接）；trace/静态文件改为按 Range
+  流式读取，不再每次 Range 整文件 `readFile`；补 Host/CSP/HEAD 单测并用本地 headless Chromium 验证页面与 trace 正常打开、无 CSP 报错。
+- 修复后 `pnpm typecheck` 通过，`pnpm test` 60 文件 773 用例通过（加固后随提交再跑全量）。

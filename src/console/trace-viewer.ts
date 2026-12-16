@@ -1,7 +1,9 @@
-import { readFile, realpath, stat } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
+import { realpath, stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
 import { dirname, extname, join, resolve } from 'node:path'
+import { pipeline } from 'node:stream/promises'
 import { ConfigError } from '../errors.js'
 import { isErrnoCode, isInsideOrEqual } from '../util/validate.js'
 
@@ -23,6 +25,25 @@ import { isErrnoCode, isInsideOrEqual } from '../util/validate.js'
 const LOOPBACK_HOST = '127.0.0.1'
 const TRACE_FILE_ROUTE = '/trace/file'
 const TRACE_PREFIX = '/trace/'
+
+/**
+ * Trace Viewer 静态页 CSP：仍允许上游自带的 inline script 与 eval，
+ * 但禁止加载外部脚本/连接，降低本地服务被其它页面或恶意内容利用的风险。
+ */
+const VIEWER_CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "media-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self' blob: data:",
+  "worker-src 'self' blob:",
+  "frame-src 'self' data: blob: about:",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "frame-ancestors 'none'",
+].join('; ')
 
 const CONTENT_TYPES: Readonly<Record<string, string>> = Object.freeze({
   '.html': 'text/html; charset=utf-8',
@@ -103,16 +124,15 @@ export async function startTraceViewerServer(
   query.set('trace', `file?path=${encodeURIComponent(traceFile)}`)
   const indexPath = `${TRACE_PREFIX}index.html?${query.toString()}`
 
+  const requestContext: RequestContext = { traceFile, viewerRoot, indexPath, port: 0 }
   const server = createServer((request, response) => {
-    void handleRequest(request, response, { traceFile, viewerRoot, indexPath }).catch(
-      (error: unknown) => {
-        if (response.headersSent) {
-          response.destroy()
-          return
-        }
-        sendText(request, response, 500, `本地 trace 查看服务内部错误：${describeError(error)}`)
-      },
-    )
+    void handleRequest(request, response, requestContext).catch((error: unknown) => {
+      if (response.headersSent) {
+        response.destroy()
+        return
+      }
+      sendText(request, response, 500, `本地 trace 查看服务内部错误：${describeError(error)}`)
+    })
   })
 
   try {
@@ -147,6 +167,7 @@ export async function startTraceViewerServer(
     })
     throw new ConfigError('本地 trace 查看服务没有取到监听端口。')
   }
+  requestContext.port = address.port
   const url = `http://${LOOPBACK_HOST}:${String(address.port)}${indexPath}`
   return {
     url,
@@ -171,6 +192,18 @@ interface RequestContext {
   readonly traceFile: string
   readonly viewerRoot: string
   readonly indexPath: string
+  port: number
+}
+
+function isAllowedHostHeader(header: string | undefined, port: number): boolean {
+  if (header === undefined) {
+    return false
+  }
+  const normalized = header.trim().toLowerCase()
+  return (
+    normalized === `${LOOPBACK_HOST}:${String(port)}` ||
+    normalized === `localhost:${String(port)}`
+  )
 }
 
 async function handleRequest(
@@ -182,6 +215,11 @@ async function handleRequest(
   if (method !== 'GET' && method !== 'HEAD') {
     response.writeHead(405, { allow: 'GET, HEAD' })
     response.end()
+    return
+  }
+  // 校验 Host 头，防止 DNS rebinding 借用户浏览器读取本地 trace 服务。
+  if (!isAllowedHostHeader(request.headers.host, context.port)) {
+    sendText(request, response, 403, '只允许通过本机回环地址访问 trace 查看服务。')
     return
   }
   let url: URL
@@ -208,8 +246,19 @@ async function handleRequest(
       sendText(request, response, 403, '只允许读取启动时指定的那一个 trace 文件。')
       return
     }
-    const body = await readFile(context.traceFile)
-    sendFile(request, response, body, 'application/zip', {
+    let traceSize: number
+    try {
+      const info = await stat(context.traceFile)
+      if (!info.isFile()) {
+        sendText(request, response, 404, 'trace 文件不存在。')
+        return
+      }
+      traceSize = info.size
+    } catch {
+      sendText(request, response, 404, 'trace 文件不存在。')
+      return
+    }
+    await sendFile(request, response, context.traceFile, traceSize, 'application/zip', {
       'content-security-policy': 'sandbox',
       'x-content-type-options': 'nosniff',
       'cache-control': 'no-store',
@@ -235,6 +284,7 @@ async function handleRequest(
       return
     }
     let realCandidate: string
+    let fileSize: number
     try {
       realCandidate = await realpath(candidate)
       const info = await stat(realCandidate)
@@ -242,6 +292,7 @@ async function handleRequest(
         sendText(request, response, 404, '资源不存在。')
         return
       }
+      fileSize = info.size
     } catch {
       sendText(request, response, 404, '资源不存在。')
       return
@@ -250,10 +301,12 @@ async function handleRequest(
       sendText(request, response, 403, '只允许读取 Trace Viewer 静态资源。')
       return
     }
-    const body = await readFile(realCandidate)
     const contentType =
       CONTENT_TYPES[extname(realCandidate).toLowerCase()] ?? 'application/octet-stream'
-    sendFile(request, response, body, contentType, { 'x-content-type-options': 'nosniff' })
+    await sendFile(request, response, realCandidate, fileSize, contentType, {
+      'x-content-type-options': 'nosniff',
+      'content-security-policy': VIEWER_CONTENT_SECURITY_POLICY,
+    })
     return
   }
 
@@ -275,17 +328,18 @@ function sendText(
   response.end(request.method === 'HEAD' ? undefined : body)
 }
 
-function sendFile(
+async function sendFile(
   request: IncomingMessage,
   response: ServerResponse,
-  body: Buffer,
+  filePath: string,
+  size: number,
   contentType: string,
   extraHeaders: Readonly<Record<string, string>>,
-): void {
-  const range = parseRangeHeader(request.headers.range, body.byteLength)
+): Promise<void> {
+  const range = parseRangeHeader(request.headers.range, size)
   if (range === 'invalid') {
     response.writeHead(416, {
-      'content-range': `bytes */${String(body.byteLength)}`,
+      'content-range': `bytes */${String(size)}`,
       ...extraHeaders,
     })
     response.end()
@@ -296,18 +350,27 @@ function sendFile(
     'accept-ranges': 'bytes',
     ...extraHeaders,
   }
+  const isHead = request.method === 'HEAD'
   if (range === undefined) {
-    response.writeHead(200, { ...headers, 'content-length': String(body.byteLength) })
-    response.end(request.method === 'HEAD' ? undefined : body)
+    response.writeHead(200, { ...headers, 'content-length': String(size) })
+    if (isHead) {
+      response.end()
+      return
+    }
+    await pipeline(createReadStream(filePath), response)
     return
   }
-  const chunk = body.subarray(range.start, range.end + 1)
+  const length = range.end - range.start + 1
   response.writeHead(206, {
     ...headers,
-    'content-length': String(chunk.byteLength),
-    'content-range': `bytes ${String(range.start)}-${String(range.end)}/${String(body.byteLength)}`,
+    'content-length': String(length),
+    'content-range': `bytes ${String(range.start)}-${String(range.end)}/${String(size)}`,
   })
-  response.end(request.method === 'HEAD' ? undefined : chunk)
+  if (isHead) {
+    response.end()
+    return
+  }
+  await pipeline(createReadStream(filePath, { start: range.start, end: range.end }), response)
 }
 
 function parseRangeHeader(
