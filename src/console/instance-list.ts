@@ -13,6 +13,7 @@ import { ConsoleInstanceSnapshotSchema } from '../domain/instance.js'
 import type { ConsoleInstanceSnapshot, InstanceStatus } from '../domain/instance.js'
 import { ConfigError, ConsoleParseError, InstanceNotFoundError } from '../errors.js'
 import { systemClock, type Clock } from '../util/clock.js'
+import { pollUntil } from '../util/poll.js'
 import {
   addMinutesIso,
   BEIJING_TIME_ZONE,
@@ -554,6 +555,103 @@ function describeRawRow(row: RawInstanceRow): string {
   return `该行原文：${cells}`
 }
 
+/** 实例列表加载完成判据的页内脚本。 */
+export interface InstanceListReadyState {
+  readonly ready: boolean
+  readonly reason: 'rows' | 'empty' | 'loading' | 'no-table' | 'no-content'
+  readonly rowCount: number
+}
+
+/**
+ * 页内读取列表是否加载完成。
+ *
+ * 判据来自控制台实现（2026-12-17 真机核对）：
+ * - `.loading-box` 上的 v-loading 会在加载时插入 `.el-loading-mask` 并加 `.is-loading`；
+ * - 数据加载完毕后遮罩消失，有数据时出现 `.el-table__row`，空列表出现 `.el-table__empty-block`；
+ * - 刚导航完成的页面表格壳先出现，数据行要等 `/api/v1/instance` 返回后才渲染。
+ * 读之前必须等到「非加载中且已有行或空态块」，否则会把加载中读成空列表。
+ */
+export function buildReadInstanceListReadyScript(): string {
+  const selectors = {
+    loadingBox: INSTANCE_LIST.loadingBox,
+    tableBox: INSTANCE_LIST.tableBox,
+    loadingMask: INSTANCE_LIST.loadingMask,
+    table: INSTANCE_LIST.table,
+    row: INSTANCE_LIST.row,
+    emptyBlock: INSTANCE_LIST.emptyBlock,
+  }
+  return `(() => {
+  const selectors = ${JSON.stringify(selectors)}
+  const table = document.querySelector(selectors.table)
+  if (table === null) return { ready: false, reason: 'no-table', rowCount: 0 }
+  const loadingBox = table.closest(selectors.loadingBox)
+  const tableBox = table.closest(selectors.tableBox)
+  const loadingMask =
+    loadingBox === null
+      ? null
+      : [...loadingBox.children].find((child) => child.matches(selectors.loadingMask)) ?? null
+  if (loadingMask !== null || (tableBox !== null && tableBox.classList.contains('is-loading'))) {
+    return { ready: false, reason: 'loading', rowCount: 0 }
+  }
+  const rowCount = table.querySelectorAll(selectors.row).length
+  if (rowCount > 0) return { ready: true, reason: 'rows', rowCount }
+  if (table.querySelector(selectors.emptyBlock) !== null) {
+    return { ready: true, reason: 'empty', rowCount: 0 }
+  }
+  return { ready: false, reason: 'no-content', rowCount: 0 }
+})()`
+}
+
+function parseInstanceListReadyState(raw: unknown): InstanceListReadyState {
+  if (typeof raw !== 'object' || raw === null) {
+    throw new ConsoleParseError('实例列表就绪求值结果不是对象：页面脚本与结构不兼容。')
+  }
+  const record = raw as Record<string, unknown>
+  const ready = record['ready']
+  const reason = record['reason']
+  const rowCount = record['rowCount']
+  if (
+    typeof ready !== 'boolean' ||
+    (reason !== 'rows' && reason !== 'empty' && reason !== 'loading' && reason !== 'no-table' && reason !== 'no-content') ||
+    typeof rowCount !== 'number' ||
+    !Number.isFinite(rowCount)
+  ) {
+    throw new ConsoleParseError(`实例列表就绪求值结果形状不符：${JSON.stringify(raw)}`)
+  }
+  return { ready, reason, rowCount }
+}
+
+/** 就绪轮询间隔，毫秒。比状态轮询短：导航结束后的加载通常不到 1 秒。 */
+const INSTANCE_LIST_READY_POLL_INTERVAL_MS = 200
+
+async function waitForInstanceListReady(
+  channel: ConsoleChannel,
+  clock: Clock,
+  timeoutMs: number,
+  pollIntervalMs = INSTANCE_LIST_READY_POLL_INTERVAL_MS,
+): Promise<void> {
+  let lastState = '尚未读取'
+  const outcome = await pollUntil<InstanceListReadyState>({
+    description: '等待实例列表数据就绪',
+    timeoutMs,
+    intervalMs: pollIntervalMs,
+    now: () => clock.now(),
+    sleep: (milliseconds) => clock.sleep(milliseconds),
+    probe: async () => {
+      const state = parseInstanceListReadyState(
+        await channel.evaluate<unknown>(buildReadInstanceListReadyScript()),
+      )
+      lastState = state.ready ? state.reason : `${state.reason}（rows=${String(state.rowCount)}）`
+      return state.ready ? state : undefined
+    },
+  })
+  if (outcome.status === 'timeout') {
+    throw new ConsoleParseError(
+      `实例列表在 ${String(timeoutMs)}ms 内未就绪（最后状态：${lastState}）。`,
+    )
+  }
+}
+
 /**
  * 实例列表动作。
  *
@@ -633,10 +731,12 @@ export function createInstanceListActions(context: ConsoleActionContext): Instan
   return {
     async listInstances(options?: ListInstancesOptions): Promise<readonly ConsoleInstanceSnapshot[]> {
       await context.channel.goto(context.consoleUrl ?? CONSOLE_INSTANCE_LIST_URL)
-      // 等表格本身，不等数据行：没有实例时表格仍在，数据行为 0。
+      // 等表格壳，再等加载遮罩消失且数据行或空态块已渲染。
       await context.channel.waitFor(INSTANCE_LIST.table, context.timeoutMs)
+      await waitForInstanceListReady(context.channel, clock, context.timeoutMs)
       if (options?.refresh === true) {
         await refreshInstanceList(context.channel, clock, REFRESH_SETTLE_MS)
+        await waitForInstanceListReady(context.channel, clock, context.timeoutMs)
       }
       const rows = await readInstanceRows(context.channel)
       return parseInstanceList(rows, {
@@ -766,9 +866,10 @@ export async function readInstanceStatus(
   const clock = context.clock ?? systemClock
   if (context.timeoutMs !== undefined) {
     // 刚导航到列表页时 SPA 还在渲染，表格与刷新按钮尚未挂载；
-    // 先等它们出现，再直查行状态，避免把加载中间态误报成页面改版。
+    // 先等它们出现与列表数据就绪，再直查行状态，避免把加载中间态误报成页面改版。
     await context.channel.waitFor(INSTANCE_LIST.table, context.timeoutMs)
     await context.channel.waitFor(INSTANCE_LIST.refreshButton, context.timeoutMs)
+    await waitForInstanceListReady(context.channel, clock, context.timeoutMs)
   }
   for (let attempt = 0; ; attempt += 1) {
     const probe = await readInstanceStatusOnce(context.channel, instanceId)
@@ -779,6 +880,9 @@ export async function readInstanceStatus(
       throw new InstanceNotFoundError(instanceId)
     }
     await refreshInstanceList(context.channel, clock, INSTANCE_STATUS_REFRESH_SETTLE_MS)
+    if (context.timeoutMs !== undefined) {
+      await waitForInstanceListReady(context.channel, clock, context.timeoutMs)
+    }
   }
 }
 

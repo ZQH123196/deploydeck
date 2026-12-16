@@ -52,6 +52,14 @@ describe('needsNavigation', () => {
   it('地址不同即导航', () => {
     expect(needsNavigation('about:blank', CONSOLE_URL)).toBe(true)
   })
+
+  it('只有 _random_ 缓存破坏参数不同时不导航', () => {
+    expect(needsNavigation(`${CONSOLE_URL}?_random_=1797453591752`, CONSOLE_URL)).toBe(false)
+  })
+
+  it('其它查询参数不同仍要导航', () => {
+    expect(needsNavigation(`${CONSOLE_URL}?status=%5B%22running%22%5D`, CONSOLE_URL)).toBe(true)
+  })
 })
 
 describe('resolveChromeStartUrl：服务持有的页面', () => {

@@ -1,4 +1,5 @@
 import type { ConsoleAccessGate } from './access-gate.js'
+import { isSameConsoleUrl } from './console-url.js'
 import type { ConsoleChannel } from './ports.js'
 
 /**
@@ -14,7 +15,7 @@ export function createGuardedConsoleChannel(
   return {
     async goto(url: string): Promise<void> {
       const currentUrl = await base.currentUrl()
-      if (currentUrl === url) {
+      if (isSameConsoleUrl(currentUrl, url)) {
         await base.goto(url)
         return
       }

@@ -24,10 +24,19 @@ CSS 过渡不推进，弹层卡在半开状态且 `getBoundingClientRect()` 高�
 | 项 | 选择器 |
 |---|---|
 | 表格 | `.el-table` |
+| 加载容器 | `.loading-box`（刷新时挂 `v-loading` 遮罩） |
+| 表格容器 | `.table-box`（加载中带 `is-loading`） |
+| 加载遮罩 | `.loading-box > .el-loading-mask` |
 | 表头单元格 | `.el-table__header th` |
 | 数据行 | `.el-table__row` |
+| 空态块 | `.el-table__empty-block`（加载完成且无实例时出现） |
 | 行内单元格 | `.el-table__row td` |
 | 单元格内容 | `td .cell` |
+
+判据（2026-12-17 复核）：导航结束或点刷新后，表格壳先出现，数据行要等
+`/api/v1/instance` 返回并重渲染后才出现。读取前必须等到
+`.loading-box` 遮罩与 `.table-box.is-loading` 消失，且出现数据行或空态块。
+加载中读到 0 行不是空列表，不能据此判定账号没有实例。
 
 表头顺序，10 列，0 基：
 
@@ -60,7 +69,9 @@ CSS 过渡不推进，弹层卡在半开状态且 `getBoundingClientRect()` 高�
 按钮没有文字。判据：**等状态变化的轮询必须先点它再读**，
 否则会一直读到同一份旧 DOM，把「状态没变」误判成超时。
 
-实测点它之后会重新发 `GET /api/v1/instance`。
+实测点它之后会重新发 `GET /api/v1/instance`。刷新按钮是 SPA 路由更新：
+它给当前路由 query 加上 `_random_=<毫秒时间戳>` 并触发列表重新加载。
+文档不重新加载，所以比较当前页面 URL 时必须忽略 `_random_`。
 
 ### 1.2 第 0 列结构
 

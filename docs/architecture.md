@@ -44,7 +44,7 @@ flowchart TB
 
 进程形态：L5「服务」是唯一的常驻进程（`deploydeck-service`），监听 `127.0.0.1:8787`，
 由 pm2 托管。外部只有 HTTP / MCP HTTP / WebSocket Web PTY 入口；阶段 4 已删除 CLI 与 `/v1/exec`
-（ADR-0009）。守护循环在服务进程内装配，不经过 HTTP。服务与执行共用一个控制台页面，一次只跑一条；
+（ADR-0009）。守护循环在服务进程内装配，不经过 HTTP。服务、执行与守护共用一个控制台页面，一次只跑一条；
 页面归服务所有。接口见 [REST / HTTP API](api.md)。
 
 ## 3. 每层只回答一个问题

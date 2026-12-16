@@ -21,9 +21,17 @@ export const INSTANCE_LIST = {
    * 按钮没有文字，只有 `.el-icon-refresh-right` 图标。
    */
   refreshButton: '.refresh-btn',
+  /** 列表加载容器：Element Plus 的 v-loading 遮罩挂在它下面。 */
+  loadingBox: '.loading-box',
+  /** 表格外层容器；加载中带 `is-loading` 类。 */
+  tableBox: '.table-box',
+  /** 加载遮罩。存在说明列表数据还没渲染完。 */
+  loadingMask: '.el-loading-mask',
   table: '.el-table',
   headerCell: '.el-table__header th',
   row: '.el-table__row',
+  /** 无数据行时 Element Plus 渲染的空态块；它是「合法的空列表」判据。 */
+  emptyBlock: '.el-table__empty-block',
   cell: 'td',
   cellContent: '.cell',
 } as const

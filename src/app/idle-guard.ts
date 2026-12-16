@@ -153,6 +153,8 @@ export interface IdleGuardRunOptions {
     roundNumber: number,
     hadRunningInstance: boolean,
   ) => void
+  /** 服务守护传入：每轮在共享控制台页面的租约内执行。 */
+  readonly withPageLease?: <Result>(action: () => Promise<Result>) => Promise<Result>
 }
 
 async function prepareIdleGuard(deps: AppDependencies): Promise<{
@@ -230,12 +232,18 @@ export async function runIdleGuardServiceLoop(
       }
 
       round += 1
-      const { report, hadRunningInstance } = await runOneRound(
-        deps,
-        await provider(),
-        prepared.projects,
-        prepared.profiles,
-        prepared.logDir,
+      const withPageLease =
+        options.withPageLease ??
+        (<Result>(action: () => Promise<Result>): Promise<Result> => action())
+      const { report, hadRunningInstance } = await withPageLease(
+        async () =>
+          await runOneRound(
+            deps,
+            await provider(),
+            prepared.projects,
+            prepared.profiles,
+            prepared.logDir,
+          ),
       )
       options.onRound?.(report, round, hadRunningInstance)
       deps.logger.info('idle-guard.round', {

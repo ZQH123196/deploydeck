@@ -384,12 +384,12 @@ export function createRealAppDependencies(
           ? {}
           : { pageTargetId: options.consolePage.targetId }),
         ...(options.keepPage === true ? { keepPage: true } : {}),
+        onPageTarget: rememberPage,
         ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
         accessGate: await getAccessGate(),
         ...mcpOptions(logDir),
         ...traceOptions(logDir, label, true),
       })
-      rememberPage(session.pageTargetId)
       try {
         // 未登录时直接抛 LoginRequiredError：此时不返回端口，调用方无从建立任何连接。
         await session.ensureLoggedIn()
@@ -488,12 +488,12 @@ export function createRealAppDependencies(
           ? {}
           : { pageTargetId: options.consolePage.targetId }),
         ...(options.keepPage === true ? { keepPage: true } : {}),
+        onPageTarget: rememberPage,
         ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
         accessGate: await getAccessGate(),
         ...mcpOptions(join(stateDir, 'mcp', 'session')),
         ...(traceLogDir === undefined ? {} : traceOptions(traceLogDir, label, true)),
       })
-      rememberPage(session.pageTargetId)
       return session
     },
 

@@ -5,6 +5,7 @@ import type { Clock } from '../util/clock.js'
 import type { ParseInstanceListOptions, RawInstanceRow } from './instance-list.js'
 import {
   buildIdentityTextsExpression,
+  buildReadInstanceListReadyScript,
   createInstanceListActions,
   detectNoGpuMode,
   INSTANCE_STATUS_MISS_REFRESH_ATTEMPTS,
@@ -511,7 +512,97 @@ describe('createInstanceListActions', () => {
 
     expect(clicked).toEqual([])
   })
+
+  it('加载中的空表不算空列表：等到加载结束再读行', async () => {
+    const slept: number[] = []
+    let now = NOW.getTime()
+    let readyCalls = 0
+    const readyStates = [
+      { ready: false, reason: 'loading', rowCount: 0 },
+      { ready: false, reason: 'loading', rowCount: 0 },
+      { ready: true, reason: 'rows', rowCount: REAL_ROWS.length },
+    ]
+    const channel: ConsoleChannel = {
+      ...makeChannel(REAL_ROWS),
+      evaluate: async <Result,>(script: string): Promise<Result> => {
+        if (script === buildReadInstanceListReadyScript()) {
+          const state = readyStates[Math.min(readyCalls, readyStates.length - 1)]
+          readyCalls += 1
+          return state as Result
+        }
+        return REAL_ROWS as Result
+      },
+    }
+    const actions = createInstanceListActions({
+      channel,
+      logDir: '.tmp/unused',
+      timeoutMs: 1000,
+      pollIntervalMs: 100,
+      clock: {
+        now: () => now,
+        sleep: async (milliseconds: number): Promise<void> => {
+          slept.push(milliseconds)
+          now += milliseconds
+        },
+      },
+    })
+
+    const snapshots = await actions.listInstances()
+
+    expect(readyCalls).toBe(3)
+    expect(slept).toEqual([200, 200])
+    expect(snapshots).toHaveLength(REAL_ROWS.length)
+  })
+
+  it('加载完成但没有数据行时返回合法空列表', async () => {
+    const channel: ConsoleChannel = {
+      ...makeChannel([]),
+      evaluate: async <Result,>(script: string): Promise<Result> =>
+        (script === buildReadInstanceListReadyScript()
+          ? { ready: true, reason: 'empty', rowCount: 0 }
+          : []) as Result,
+    }
+    const actions = createInstanceListActions({
+      channel,
+      logDir: '.tmp/unused',
+      timeoutMs: 1000,
+      pollIntervalMs: 100,
+      clock: {
+        now: () => NOW.getTime(),
+        sleep: async (): Promise<void> => undefined,
+      },
+    })
+
+    await expect(actions.listInstances()).resolves.toEqual([])
+  })
+
+  it('列表始终未就绪时在超时后报 ConsoleParseError，不返回空列表', async () => {
+    let now = NOW.getTime()
+    const channel: ConsoleChannel = {
+      ...makeChannel(REAL_ROWS),
+      evaluate: async <Result,>(script: string): Promise<Result> =>
+        (script === buildReadInstanceListReadyScript()
+          ? { ready: false, reason: 'loading', rowCount: 0 }
+          : REAL_ROWS) as Result,
+    }
+    const actions = createInstanceListActions({
+      channel,
+      logDir: '.tmp/unused',
+      timeoutMs: 500,
+      pollIntervalMs: 100,
+      clock: {
+        now: () => now,
+        sleep: async (milliseconds: number): Promise<void> => {
+          now += milliseconds
+        },
+      },
+    })
+
+    await expect(actions.listInstances()).rejects.toBeInstanceOf(ConsoleParseError)
+  })
 })
+
+const READY_FOR_TEST = { ready: true, reason: 'rows', rowCount: 2 } as const
 
 function makeChannel(
   evaluated: unknown,
@@ -526,7 +617,8 @@ function makeChannel(
       onGoto?.(url)
     },
     currentUrl: async () => 'https://www.autodl.com/console/instance/list',
-    evaluate: async <Result,>(_script: string): Promise<Result> => evaluated as Result,
+    evaluate: async <Result,>(script: string): Promise<Result> =>
+      (script === buildReadInstanceListReadyScript() ? READY_FOR_TEST : evaluated) as Result,
     click: async (selector: string): Promise<void> => {
       onClick?.(selector)
     },
@@ -601,7 +693,10 @@ describe('readInstanceStatus：只读状态', () => {
       channel: {
         goto: async (): Promise<void> => undefined,
         currentUrl: async (): Promise<string> => 'https://www.autodl.com/console/instance/list',
-        evaluate: async <Result,>(): Promise<Result> => {
+        evaluate: async <Result,>(script: string): Promise<Result> => {
+          if (script === buildReadInstanceListReadyScript()) {
+            return { ready: true, reason: 'rows', rowCount: 1 } as Result
+          }
           const answer = answers[Math.min(index, answers.length - 1)]
           index += 1
           if (answer instanceof Error) {

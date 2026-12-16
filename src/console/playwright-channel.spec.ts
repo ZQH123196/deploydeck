@@ -51,6 +51,7 @@ interface FixtureOptions {
   readonly screenshot?: (callIndex: number) => Promise<Buffer>
   /** undefined 表示不发送 screencast 帧。 */
   readonly frame?: Buffer
+  readonly currentUrl?: string
 }
 
 interface Fixture {
@@ -58,6 +59,7 @@ interface Fixture {
   readonly page: {
     readonly screenshot: ReturnType<typeof vi.fn>
     readonly bringToFront: ReturnType<typeof vi.fn>
+    readonly goto: ReturnType<typeof vi.fn>
     readonly context: () => unknown
     readonly url: () => string
     readonly isClosed: () => boolean
@@ -76,12 +78,14 @@ function createFixture(options: FixtureOptions = {}): Fixture {
     return Buffer.from('playwright-png')
   })
   const bringToFront = vi.fn(async () => undefined)
+  const goto = vi.fn(async () => null)
 
   const page = {
     screenshot,
     bringToFront,
+    goto,
     context: () => context,
-    url: () => 'https://www.autodl.com/console/instance/list',
+    url: () => options.currentUrl ?? 'https://www.autodl.com/console/instance/list',
     isClosed: () => false,
   }
   const context = {
@@ -291,5 +295,20 @@ describe('Playwright 通道截图：后台最小化与超时兜底', () => {
     expect(fixture.page.screenshot).toHaveBeenCalledTimes(2)
     expect(fixture.page.bringToFront).toHaveBeenCalledTimes(1)
     expect(fixture.session.methods()).toContain('Page.startScreencast')
+  })
+})
+
+
+describe('Playwright 通道 goto：缓存破坏参数不刷新整页', () => {
+  it('当前地址只多 _random_ 时不调用 page.goto', async () => {
+    const fixture = createFixture({
+      currentUrl:
+        'https://www.autodl.com/console/instance/list?_random_=1797453591752',
+    })
+    const channel = startChannel(fixture)
+
+    await channel.goto('https://www.autodl.com/console/instance/list')
+
+    expect(fixture.page.goto).not.toHaveBeenCalled()
   })
 })

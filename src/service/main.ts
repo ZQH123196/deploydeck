@@ -43,22 +43,24 @@ const startedAt = beijingNowIso()
 /** 命令/页面动作超时，毫秒（ADR-0004 第 5 条、ADR-0005 第 4 条）。 */
 const COMMAND_TIMEOUT_MS = 5 * 60_000
 
-const daemonDeps = createRealAppDependencies({
-  pageBinding: 'dedicated',
-  backgroundLaunch: true,
-})
-// 服务只有一个闸门：守护、REST 动作与额度端点共用它，告警去重与等待状态才不会分裂。
-const accessGate = await daemonDeps.accessGate()
-
 /**
  * 服务持有的控制台页面。
  *
  * 判据（ADR-0005 第 1 条）：页面归服务所有。第一次动作创建，之后复用，服务退出时关闭。
  * `targetId` 是唯一的页面身份；页面被人关掉时下一次会话会重建并覆盖它。
+ * 守护与 REST 动作共用这一页，各自按页面租约串行使用。
  */
 const consolePage: { targetId: string | null } = { targetId: null }
-
 const pageCoordinator = createPageCoordinator()
+
+const daemonDeps = createRealAppDependencies({
+  pageBinding: 'dedicated',
+  backgroundLaunch: true,
+  keepPage: true,
+  consolePage,
+})
+// 服务只有一个闸门：守护、REST 动作与额度端点共用它，告警去重与等待状态才不会分裂。
+const accessGate = await daemonDeps.accessGate()
 const serviceDepsFactory = createServiceDepsFactory({ accessGate, consolePage })
 const restApi = createRestApi({
   createDeps: serviceDepsFactory,
@@ -173,6 +175,7 @@ const handle = await startHttpService({
 const daemons: DaemonHandle = await startDaemonLoops({
   deps: daemonDeps,
   logger: daemonDeps.logger,
+  pageCoordinator,
 })
 
 console.log(`deploydeck 服务监听 ${handle.url}，pid ${String(process.pid)}`)
@@ -188,9 +191,9 @@ async function shutdown(): Promise<void> {
   // 页面归服务所有：退出时关掉它，不给下一次运行留一个孤儿标签页。
   if (consolePage.targetId !== null) {
     const debugBaseUrl = `http://127.0.0.1:${String(resolveCdpPort())}`
-    await fetch(`${debugBaseUrl}/json/close/${encodeURIComponent(consolePage.targetId)}`).catch(
-      () => undefined,
-    )
+    await fetch(`${debugBaseUrl}/json/close/${encodeURIComponent(consolePage.targetId)}`, {
+      signal: AbortSignal.timeout(5_000),
+    }).catch(() => undefined)
   }
   process.exit(0)
 }

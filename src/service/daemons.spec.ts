@@ -3,7 +3,9 @@ import { ConsoleAccessBlockedError, LoginRequiredError } from '../errors.js'
 import type { Logger } from '../logging/logger.js'
 import type { Clock } from '../util/clock.js'
 import { beijingIso } from '../util/time.js'
-import { computeRetryDelayMs, superviseDaemonLoop } from './daemons.js'
+import { computeRetryDelayMs, createPageLeaseRunner, superviseDaemonLoop } from './daemons.js'
+import { createPageCoordinator } from './page-coordinator.js'
+import { ConsolePageBusyError } from '../errors.js'
 
 /**
  * 守护退避的用例。
@@ -87,5 +89,39 @@ describe('守护：失败后的退避', () => {
 
     // Assert
     expect(clock.sleeps).toEqual([45 * 60_000])
+  })
+})
+
+
+describe('守护页面租约：单页串行与失败释放', () => {
+  it('轮次持有共享页面租约，期间命令取页失败，结束后释放', async () => {
+    // Arrange
+    const coordinator = createPageCoordinator()
+    const run = createPageLeaseRunner(coordinator)
+
+    // Act
+    const result = await run('idle-guard', async () => {
+      // Assert：守护轮次占用页面时，命令立即报占用者。
+      expect(() => coordinator.acquire('balance', 60_000)).toThrow(ConsolePageBusyError)
+      return 42
+    })
+
+    expect(result).toBe(42)
+    expect(coordinator.current()).toBeNull()
+  })
+
+  it('轮次失败也释放租约，不把页面卡死', async () => {
+    const coordinator = createPageCoordinator()
+    const run = createPageLeaseRunner(coordinator)
+
+    await expect(
+      run('idle-guard', async () => {
+        throw new Error('轮次失败（测试注入）')
+      }),
+    ).rejects.toThrow('轮次失败（测试注入）')
+
+    expect(coordinator.current()).toBeNull()
+    const next = coordinator.acquire('balance', 60_000)
+    next.release()
   })
 })

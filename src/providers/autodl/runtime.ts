@@ -142,6 +142,7 @@ export async function openAutodlProvider(options: AutodlProviderOptions): Promis
     pageBinding: options.pageBinding,
     ...(options.pageTargetId === undefined ? {} : { pageTargetId: options.pageTargetId }),
     ...(options.keepPage === true ? { keepPage: true } : {}),
+    ...(options.onPageTarget === undefined ? {} : { onPageTarget: options.onPageTarget }),
     ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
     backgroundLaunch: options.backgroundLaunch ?? false,
     ...(options.accessGate === undefined ? {} : { accessGate: options.accessGate }),
@@ -151,7 +152,6 @@ export async function openAutodlProvider(options: AutodlProviderOptions): Promis
       ? { trace: { enabled: true, logDir: options.logDir, autoStart: false } }
       : {}),
   })
-  options.onPageTarget?.(session.pageTargetId)
 
   try {
     await session.ensureLoggedIn()

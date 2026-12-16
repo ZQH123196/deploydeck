@@ -9,6 +9,7 @@ import {
 } from '../app/guards.js'
 import { ConsoleAccessBlockedError, isDeploydeckErrorWithCode } from '../errors.js'
 import type { Logger } from '../logging/logger.js'
+import type { PageCoordinator } from './page-coordinator.js'
 
 
 /**
@@ -24,6 +25,8 @@ import type { Logger } from '../logging/logger.js'
 export interface DaemonOptions {
   readonly deps: AppDependencies
   readonly logger: Logger
+  /** 服务页面协调器。给出时每个守护轮次独占共享页面，避免与命令并发驱动同一页。 */
+  readonly pageCoordinator?: PageCoordinator
 }
 
 export interface DaemonHandle {
@@ -48,6 +51,32 @@ const ACCESS_BLOCKED_MIN_RECHECK_MS = 10 * 60_000
 /** 硬停且给不出恢复时刻时的重查间隔，毫秒。 */
 const ACCESS_BLOCKED_RECHECK_MS = 60 * 60_000
 
+/** 守护单轮占用共享控制台页面的上限，毫秒。 */
+const GUARD_PAGE_LEASE_TIMEOUT_MS = 5 * 60_000
+
+/**
+ * 把守护轮次套进页面租约。
+ *
+ * 判据（单页复用）：守护与 REST 共用服务持有的同一页，轮次之间必须串行。
+ * 页面被命令占用时，`acquire` 立即抛错，由守护循环按普通失败退避。
+ */
+export function createPageLeaseRunner(
+  coordinator: PageCoordinator | undefined,
+  timeoutMs = GUARD_PAGE_LEASE_TIMEOUT_MS,
+): <Result>(name: string, action: () => Promise<Result>) => Promise<Result> {
+  return async (name, action) => {
+    if (coordinator === undefined) {
+      return await action()
+    }
+    const lease = coordinator.acquire(name, timeoutMs)
+    try {
+      return await action()
+    } finally {
+      lease.release()
+    }
+  }
+}
+
 let started = false
 
 export async function startDaemonLoops(options: DaemonOptions): Promise<DaemonHandle> {
@@ -63,6 +92,7 @@ export async function startDaemonLoops(options: DaemonOptions): Promise<DaemonHa
     },
   }
 
+  const runWithPageLease = createPageLeaseRunner(options.pageCoordinator)
   const idleGuardProjects = await loadProjects(resolveProjectsDir(options.deps.configDir))
   const watched = idleGuardProjects.filter((project) => project.idleShutdown !== undefined)
   if (watched.length === 0) {
@@ -75,6 +105,7 @@ export async function startDaemonLoops(options: DaemonOptions): Promise<DaemonHa
       async () =>
         await runIdleGuardServiceLoop(options.deps, {
           intervalMinutes: DEFAULT_IDLE_GUARD_INTERVAL_MINUTES,
+          withPageLease: async (action) => await runWithPageLease('idle-guard', action),
         }),
       options.logger,
       options.deps,
@@ -90,6 +121,7 @@ export async function startDaemonLoops(options: DaemonOptions): Promise<DaemonHa
       async () =>
         await runPlanGuardServiceLoop(options.deps, {
           intervalMinutes: DEFAULT_PLAN_GUARD_INTERVAL_MINUTES,
+          withPageLease: async (action) => await runWithPageLease('plan-guard', action),
         }),
       options.logger,
       options.deps,

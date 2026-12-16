@@ -100,4 +100,51 @@ describe('openConsoleActionSession：未登录失败时关闭会话并释放资�
     expect(close).toHaveBeenCalledWith({ failed: true, error: loginError })
     expect(errors).toEqual([])
   })
+
+  it('页面选定即回调：导航失败时 consolePage 仍记住页面 id', async () => {
+    const root = await tempDir()
+    const configDir = join(root, 'config')
+    const stateDir = join(root, 'state')
+    const navError = new Error('导航失败')
+    mocks.openConsoleSession.mockImplementation(async (options: {
+      readonly onPageTarget?: (id: string) => void
+    }) => {
+      options.onPageTarget?.('PAGE-EARLY')
+      throw navError
+    })
+    const { logger } = fakeLogger()
+    const gate = {
+      acquire: async () => undefined,
+      status: async () => {
+        throw new Error('not used')
+      },
+      permit: async () => {
+        throw new Error('not used')
+      },
+    } as unknown as ConsoleAccessGate
+    const consolePage: { targetId: string | null } = { targetId: null }
+    const deps = createRealAppDependencies({
+      env: {
+        DEPLOYDECK_CONFIG_DIR: configDir,
+        DEPLOYDECK_STATE_DIR: stateDir,
+        DEPLOYDECK_WINDOWS_PROFILE_ROOT: 'C:\\profiles',
+      },
+      logger,
+      backgroundLaunch: true,
+      pageBinding: 'dedicated',
+      keepPage: true,
+      consolePage,
+      accessGate: gate,
+    })
+
+    await expect(
+      deps.openShell({
+        logDir: join(stateDir, 'shell', 'inst-1'),
+        term: 'xterm-256color',
+        instanceId: 'inst-1',
+      }),
+    ).rejects.toBe(navError)
+
+    expect(consolePage.targetId).toBe('PAGE-EARLY')
+  })
 })

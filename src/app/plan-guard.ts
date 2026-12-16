@@ -8,6 +8,8 @@ export interface PlanGuardRunOptions {
   readonly intervalMinutes?: number
   /** 每轮结束回调，供服务守护打进度日志。 */
   readonly onRound?: (roundReport: PlanGuardRoundReport, round: number) => void
+  /** 服务守护传入：每轮在共享控制台页面的租约内执行。 */
+  readonly withPageLease?: <Result>(action: () => Promise<Result>) => Promise<Result>
 }
 
 function buildGuardDeps(deps: AppDependencies): PlanGuardDependencies {
@@ -60,5 +62,6 @@ export async function runPlanGuardServiceLoop(
       round += 1
       options.onRound?.(roundReport, round)
     },
+    ...(options.withPageLease === undefined ? {} : { withPageLease: options.withPageLease }),
   })
 }

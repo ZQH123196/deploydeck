@@ -137,6 +137,8 @@ export interface PlanGuardLoopOptions extends PlanGuardRoundSettings {
   readonly once: boolean
   /** 每轮结束后的回调。常驻模式用它打进度。 */
   readonly onRound?: (report: PlanGuardRoundReport) => void
+  /** 服务守护传入：每轮在共享控制台页面的租约内执行。 */
+  readonly withPageLease?: <Result>(action: () => Promise<Result>) => Promise<Result>
 }
 
 /**
@@ -359,16 +361,21 @@ export async function runPlanGuardLoop(
   let lastActivePlanCount = 0
   // 整轮循环共用一个会话：每轮新建标签页正是要修掉的访问放大源。
   const pool = createPlanGuardProviderPool(deps)
+  const withPageLease =
+    options.withPageLease ?? (<Result>(action: () => Promise<Result>): Promise<Result> => action())
   try {
     for (;;) {
       const nowMs = deps.clock.now()
       const balanceDue =
         lastActivePlanCount > 0 || lastBalanceAtMs === 0 || nowMs - lastBalanceAtMs >= 60 * 60_000
-      const report = await runPlanGuardRound(deps, {
-        balanceWarnBelowYuan: options.balanceWarnBelowYuan,
-        readBalance: balanceDue,
-        providerPool: pool,
-      })
+      const report = await withPageLease(
+        async () =>
+          await runPlanGuardRound(deps, {
+            balanceWarnBelowYuan: options.balanceWarnBelowYuan,
+            readBalance: balanceDue,
+            providerPool: pool,
+          }),
+      )
       if (balanceDue) {
         lastBalanceAtMs = nowMs
       }

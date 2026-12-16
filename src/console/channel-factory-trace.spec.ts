@@ -108,6 +108,7 @@ describe('openConsoleSession trace 生命周期：打开阶段失败不泄漏录
       profileDir: 'C:\\profile',
     })
     mocks.createPlaywrightChannel.mockReturnValue(fakeChannel({ context, gotoError }))
+    const onPageTarget = vi.fn()
 
     await expect(
       openConsoleSession({
@@ -117,9 +118,11 @@ describe('openConsoleSession trace 生命周期：打开阶段失败不泄漏录
         pageBinding: 'dedicated',
         backgroundLaunch: true,
         discovery,
+        onPageTarget,
         trace: { enabled: true, logDir, autoStart: true, label: 'shell' },
       }),
     ).rejects.toBe(gotoError)
+    expect(onPageTarget).toHaveBeenCalledWith('PAGE-1')
 
     const index = await readFile(join(logDir, 'traces', 'index.jsonl'), 'utf8')
     const entry = JSON.parse(index.trim()) as Record<string, unknown>
@@ -140,5 +143,43 @@ describe('openConsoleSession trace 生命周期：打开阶段失败不泄漏录
       (await readFile(join(nextDir, 'traces', 'index.jsonl'), 'utf8')).trim(),
     ) as Record<string, unknown>
     expect(nextEntry['traceStatus']).toBe('ok')
+  })
+
+  it('keepPage 时导航失败也先交出页面 id，且不关闭服务持有的页面', async () => {
+    const context = { tracing: new FakeTracing() } as unknown as BrowserContext
+    const gotoError = new Error('导航失败')
+    const closePage = vi.fn(async () => undefined)
+    const pageTarget: CdpPageTarget = { id: 'PAGE-7', url: 'about:blank' } as CdpPageTarget
+    const discovery = {
+      listPages: async () => [pageTarget],
+      createPage: async () => pageTarget,
+      browserWebSocketUrl: async () => BROWSER_URL,
+      closePage,
+    } as unknown as CdpDiscovery
+    mocks.ensureChromeRunning.mockResolvedValue({
+      port: 9223,
+      debugBaseUrl: 'http://127.0.0.1:9223',
+      launched: false,
+      executablePath: '/bin/chrome',
+      profileDir: 'C:\\profile',
+    })
+    mocks.createPlaywrightChannel.mockReturnValue(fakeChannel({ context, gotoError }))
+    const onPageTarget = vi.fn()
+
+    await expect(
+      openConsoleSession({
+        consoleUrl: CONSOLE_URL,
+        port: 9223,
+        chromeProfileDir: 'C:\\profile',
+        pageBinding: 'dedicated',
+        keepPage: true,
+        backgroundLaunch: true,
+        discovery,
+        onPageTarget,
+      }),
+    ).rejects.toBe(gotoError)
+
+    expect(onPageTarget).toHaveBeenCalledWith('PAGE-7')
+    expect(closePage).not.toHaveBeenCalled()
   })
 })

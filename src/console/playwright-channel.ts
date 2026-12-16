@@ -3,6 +3,7 @@ import { chromium } from 'playwright'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { BrowserChannelError, ConsoleParseError } from '../errors.js'
+import { isSameConsoleUrl } from './console-url.js'
 import { pollUntil } from '../util/poll.js'
 import {
   buildHasElementScript,
@@ -148,7 +149,7 @@ class PlaywrightConsoleChannel implements PlaywrightChannel {
   }
 
   async goto(url: string): Promise<void> {
-    if ((await this.currentUrl()) === url) {
+    if (isSameConsoleUrl(await this.currentUrl(), url)) {
       return
     }
     const connection = await this.connectionOrConnect()

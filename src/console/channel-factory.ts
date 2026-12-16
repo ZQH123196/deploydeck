@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { Logger } from '../logging/logger.js'
 import { createAbortableChannel } from './abortable-channel.js'
 import type { ConsoleAccessGate } from './access-gate.js'
+import { isSameConsoleUrl } from './console-url.js'
 import { createGuardedConsoleChannel } from './guarded-channel.js'
 import {
   ensureChromeRunning,
@@ -60,6 +61,12 @@ export interface ConsoleSessionOptions {
    * 钉成自己持有的那一页（ADR-0005）。不给时按 `pageBinding` 选页。
    */
   readonly pageTargetId?: string
+  /**
+   * 页面选定后立即回调，早于导航与登录检查。
+   *
+   * 服务用它在打开失败时也能记住自己持有的页面，避免下一次重开造成孤儿标签页。
+   */
+  readonly onPageTarget?: (targetId: string) => void
   /**
    * 会话结束时不关页面。
    *
@@ -169,23 +176,13 @@ async function findBlankPageOrCreate(
   return blank ?? (await discovery.createPage('about:blank'))
 }
 
-/** 比较 URL 用规范形式。解析失败时退回原文：比较只为了省一次导航，不抛错。 */
-function normalizeUrl(url: string): string {
-  try {
-    // 尾斜杠不算变了地址：`/list` 与 `/list/` 是同一页。
-    return new URL(url).href.replace(/\/$/, '')
-  } catch {
-    return url.replace(/\/$/, '')
-  }
-}
-
 /**
  * 页面已经在目标地址时不需要导航。
  *
  * 判据（ADR-0005 第 7 条）：一次整页刷新就是一次控制台访问，地址一致时跳过它。
  */
 export function needsNavigation(currentUrl: string, wantedUrl: string): boolean {
-  return normalizeUrl(currentUrl) !== normalizeUrl(wantedUrl)
+  return !isSameConsoleUrl(currentUrl, wantedUrl)
 }
 
 /** 打开控制面：保证 Chrome 在跑 → 连上浏览器 → 驱动控制台页面。不判登录态。 */
@@ -208,6 +205,8 @@ export async function openConsoleSession(options: ConsoleSessionOptions): Promis
 
   const discovery = options.discovery ?? createHttpDiscovery(chrome.debugBaseUrl)
   const target = await resolveTargetPage(discovery, options)
+  // 页面一旦选定就交给调用方记住：后面的导航/登录失败时，服务仍能识别并回收这一页。
+  options.onPageTarget?.(target.id)
 
   const browserUrl = await discovery.browserWebSocketUrl()
   const rawChannel: PlaywrightChannel = createPlaywrightChannel({
