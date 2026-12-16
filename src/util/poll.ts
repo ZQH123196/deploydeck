@@ -20,6 +20,8 @@ export interface PollOptions<Result> {
   readonly now?: () => number
   /** 注入等待。默认使用真实定时器。 */
   readonly sleep?: (milliseconds: number) => Promise<void>
+  /** 中止信号。中止时停止等待并抛出信号携带的错误。 */
+  readonly signal?: AbortSignal
 }
 
 const defaultSleep = (milliseconds: number): Promise<void> =>
@@ -27,8 +29,37 @@ const defaultSleep = (milliseconds: number): Promise<void> =>
     setTimeout(resolve, milliseconds)
   })
 
+function abortError(signal: AbortSignal): unknown {
+  return signal.reason ?? new Error('轮询已被中止。')
+}
+
+async function sleepInterruptible(
+  sleep: (milliseconds: number) => Promise<void>,
+  milliseconds: number,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  if (signal === undefined) {
+    await sleep(milliseconds)
+    return
+  }
+  if (signal.aborted) {
+    throw abortError(signal)
+  }
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      reject(abortError(signal))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    Promise.resolve(sleep(milliseconds))
+      .then(resolve, reject)
+      .finally(() => {
+        signal.removeEventListener('abort', onAbort)
+      })
+  })
+}
+
 export async function pollUntil<Result>(options: PollOptions<Result>): Promise<PollOutcome<Result>> {
-  const { description, probe, timeoutMs, intervalMs } = options
+  const { description, probe, timeoutMs, intervalMs, signal } = options
   if (timeoutMs <= 0) {
     throw new RangeError(`轮询超时必须为正：${description}（${timeoutMs}ms）`)
   }
@@ -41,13 +72,16 @@ export async function pollUntil<Result>(options: PollOptions<Result>): Promise<P
   const deadline = now() + timeoutMs
 
   for (;;) {
+    signal?.throwIfAborted()
     const value = await probe()
     if (value !== undefined) {
       return { status: 'matched', value }
     }
+    signal?.throwIfAborted()
     if (now() >= deadline) {
       return { status: 'timeout' }
     }
-    await sleep(intervalMs)
+    // 不把等待拖过截止时刻或租约中止：最多等剩余预算，且中止时立即退出。
+    await sleepInterruptible(sleep, Math.min(intervalMs, deadline - now()), signal)
   }
 }

@@ -87,4 +87,83 @@ describe('guard 运行时：once 与服务共用实现', () => {
     expect(status.idleGuard.mutationEndpoints).toBe(true)
     expect(fixture.provider.calls).toEqual([])
   })
+
+  it('idle-guard 常驻循环把租约 signal 传给每轮 provider，并在轮末关闭会话', async () => {
+    const { runIdleGuardServiceLoop } = await import('./idle-guard.js')
+    const fixture = await createFixture()
+    const signals: Array<AbortSignal | undefined> = []
+    let closed = 0
+    const stopError = new Error('测试停止循环')
+    const deps = {
+      ...fixture.deps,
+      clock: {
+        ...fixture.clock,
+        sleep: async (): Promise<void> => {
+          throw stopError
+        },
+      },
+      openProvider: async (options: {
+        readonly logDir: string
+        readonly abortSignal?: AbortSignal
+      }) => {
+        signals.push(options.abortSignal)
+        return {
+          provider: fixture.provider,
+          close: async (): Promise<void> => {
+            closed += 1
+          },
+        }
+      },
+    }
+    const signal = new AbortController().signal
+
+    await expect(
+      runIdleGuardServiceLoop(deps, {
+        withPageLease: async (action) => await action(signal),
+      }),
+    ).rejects.toBe(stopError)
+
+    expect(signals).toEqual([signal])
+    expect(closed).toBe(1)
+  })
+
+  it('plan-guard 常驻循环把租约 signal 传给每轮 provider，并在轮末关闭会话', async () => {
+    const { runPlanGuardServiceLoop } = await import('./plan-guard.js')
+    const fixture = await createFixture()
+    const signals: Array<AbortSignal | undefined> = []
+    let closed = 0
+    const stopError = new Error('测试停止循环')
+    const deps = {
+      ...fixture.deps,
+      clock: {
+        ...fixture.clock,
+        sleep: async (): Promise<void> => {
+          throw stopError
+        },
+      },
+      openProvider: async (options: {
+        readonly logDir: string
+        readonly abortSignal?: AbortSignal
+      }) => {
+        signals.push(options.abortSignal)
+        return {
+          provider: fixture.provider,
+          close: async (): Promise<void> => {
+            closed += 1
+          },
+        }
+      },
+    }
+    const signal = new AbortController().signal
+
+    await expect(
+      runPlanGuardServiceLoop(deps, {
+        intervalMinutes: 5,
+        withPageLease: async (action) => await action(signal),
+      }),
+    ).rejects.toBe(stopError)
+
+    expect(signals).toEqual([signal])
+    expect(closed).toBe(1)
+  })
 })

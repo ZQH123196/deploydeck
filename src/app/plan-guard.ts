@@ -1,6 +1,6 @@
 import { runPlanGuardLoop, type PlanGuardDependencies, type PlanGuardRoundReport } from '../guard/plan-guard.js'
 import type { AppDependencies } from './dependencies.js'
-import { DEFAULT_PLAN_GUARD_INTERVAL_MINUTES } from './guards.js'
+import { DEFAULT_PLAN_GUARD_INTERVAL_MINUTES, type WithPageLease } from './guards.js'
 import { createAppStores } from './stores.js'
 
 export interface PlanGuardRunOptions {
@@ -9,7 +9,7 @@ export interface PlanGuardRunOptions {
   /** 每轮结束回调，供服务守护打进度日志。 */
   readonly onRound?: (roundReport: PlanGuardRoundReport, round: number) => void
   /** 服务守护传入：每轮在共享控制台页面的租约内执行。 */
-  readonly withPageLease?: <Result>(action: () => Promise<Result>) => Promise<Result>
+  readonly withPageLease?: WithPageLease
 }
 
 function buildGuardDeps(deps: AppDependencies): PlanGuardDependencies {

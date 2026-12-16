@@ -208,38 +208,44 @@ export async function openConsoleSession(options: ConsoleSessionOptions): Promis
   // 页面一旦选定就交给调用方记住：后面的导航/登录失败时，服务仍能识别并回收这一页。
   options.onPageTarget?.(target.id)
 
-  const browserUrl = await discovery.browserWebSocketUrl()
-  const rawChannel: PlaywrightChannel = createPlaywrightChannel({
-    browserUrl,
-    targetPageId: () => target.id,
-    allowBringToFront: options.backgroundLaunch !== true,
-    ...(options.navigationTimeoutMs === undefined
-      ? {}
-      : { navigationTimeoutMs: options.navigationTimeoutMs }),
-  })
-
-  const channel =
-    options.accessGate === undefined
-      ? rawChannel
-      : createGuardedConsoleChannel(rawChannel, options.accessGate)
-  const abortable =
-    options.abortSignal === undefined
-      ? channel
-      : createAbortableChannel(channel, options.abortSignal)
-
-  const traceEnabled = options.trace?.enabled === true && options.trace.logDir.length > 0
-  const tracer = createConsoleTracer({
-    enabled: traceEnabled,
-    logDir: traceEnabled ? (options.trace?.logDir ?? '') : '',
-    contextProvider: async () => await rawChannel.context(),
-    lockKey: browserUrl,
-    ...(options.logger === undefined ? {} : { logger: options.logger }),
-  })
-  const channelWithTrace = createTracedConsoleChannel(abortable, tracer)
+  let activeChannel: ConsoleChannel | undefined
+  let tracer: ReturnType<typeof createConsoleTracer> | undefined
   let mcp: EmbeddedMcp | undefined
   try {
-    if (options.trace?.autoStart === true && tracer.enabled) {
-      await tracer.begin(options.trace.label ?? 'console-session')
+    const browserUrl = await discovery.browserWebSocketUrl()
+    const rawChannel: PlaywrightChannel = createPlaywrightChannel({
+      browserUrl,
+      targetPageId: () => target.id,
+      allowBringToFront: options.backgroundLaunch !== true,
+      ...(options.navigationTimeoutMs === undefined
+        ? {}
+        : { navigationTimeoutMs: options.navigationTimeoutMs }),
+    })
+    activeChannel = rawChannel
+
+    const channel =
+      options.accessGate === undefined
+        ? rawChannel
+        : createGuardedConsoleChannel(rawChannel, options.accessGate)
+    activeChannel = channel
+    const abortable =
+      options.abortSignal === undefined
+        ? channel
+        : createAbortableChannel(channel, options.abortSignal)
+    activeChannel = abortable
+
+    const traceEnabled = options.trace?.enabled === true && options.trace.logDir.length > 0
+    const activeTracer = createConsoleTracer({
+      enabled: traceEnabled,
+      logDir: traceEnabled ? (options.trace?.logDir ?? '') : '',
+      contextProvider: async () => await rawChannel.context(),
+      lockKey: browserUrl,
+      ...(options.logger === undefined ? {} : { logger: options.logger }),
+    })
+    tracer = activeTracer
+    const channelWithTrace = createTracedConsoleChannel(abortable, activeTracer)
+    if (options.trace?.autoStart === true && activeTracer.enabled) {
+      await activeTracer.begin(options.trace.label ?? 'console-session')
     }
     // 页面已经在目标地址时不整页刷新：一次导航就是一次控制台访问（ADR-0005 第 7 条）。
     if (needsNavigation(target.url, options.consoleUrl)) {
@@ -251,7 +257,7 @@ export async function openConsoleSession(options: ConsoleSessionOptions): Promis
       chrome,
       pageTargetId: target.id,
       mcp,
-      trace: tracer,
+      trace: activeTracer,
       isLoggedIn: async () =>
         decideLoginState(await readLoginProbe(channelWithTrace)) === 'logged-in',
       ensureLoggedIn: async () => {
@@ -259,7 +265,7 @@ export async function openConsoleSession(options: ConsoleSessionOptions): Promis
       },
       close: async (outcome) => {
         // 先停 trace 再断连接：tracing.stop 需要浏览器连接还在。
-        await tracer.finish(outcome)
+        await activeTracer.finish(outcome)
         await mcp?.close()
         await abortable.close()
         if (options.pageBinding === 'dedicated' && options.keepPage !== true) {
@@ -268,10 +274,11 @@ export async function openConsoleSession(options: ConsoleSessionOptions): Promis
       },
     }
   } catch (error: unknown) {
-    // 打开阶段失败也必须收尾已开始的录制与页面，否则互斥锁与浏览器上下文 trace 会泄漏。
-    await tracer.finish({ failed: true, error })
+    // 打开阶段失败也必须收尾已开始的录制、通道与页面；
+    // 选定页面后的 browserWebSocketUrl/channel/tracer 构造失败同样在这里回收，避免泄漏标签页。
+    await tracer?.finish({ failed: true, error }).catch(() => undefined)
     await mcp?.close().catch(() => undefined)
-    await abortable.close().catch(() => undefined)
+    await activeChannel?.close().catch(() => undefined)
     if (options.pageBinding === 'dedicated' && options.keepPage !== true) {
       await discovery.closePage(target.id).catch(() => undefined)
     }

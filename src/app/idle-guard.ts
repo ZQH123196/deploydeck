@@ -17,7 +17,11 @@ import type { Provider } from '../providers/provider.js'
 import type { StateStore } from '../state/ports.js'
 import { beijingIso, parseIso } from '../util/time.js'
 import type { AppDependencies } from './dependencies.js'
-import { DEFAULT_IDLE_GUARD_INTERVAL_MINUTES, IDLE_GUARD_BACKOFF_MINUTES } from './guards.js'
+import {
+  DEFAULT_IDLE_GUARD_INTERVAL_MINUTES,
+  IDLE_GUARD_BACKOFF_MINUTES,
+  type WithPageLease,
+} from './guards.js'
 import { createAppStores } from './stores.js'
 
 export const IDLE_GUARD_EVIDENCE_DIRECTORY = 'idle-guard'
@@ -154,7 +158,7 @@ export interface IdleGuardRunOptions {
     hadRunningInstance: boolean,
   ) => void
   /** 服务守护传入：每轮在共享控制台页面的租约内执行。 */
-  readonly withPageLease?: <Result>(action: () => Promise<Result>) => Promise<Result>
+  readonly withPageLease?: WithPageLease
 }
 
 async function prepareIdleGuard(deps: AppDependencies): Promise<{
@@ -212,58 +216,59 @@ export async function runIdleGuardServiceLoop(
   }
   const stores = createAppStores(deps)
   let round = 0
-  let session: { readonly provider: Provider; close(): Promise<void> } | undefined
-  const provider = async (): Promise<Provider> => {
-    session ??= await deps.openProvider({ logDir: prepared.logDir })
-    return session.provider
-  }
 
-  try {
-    for (;;) {
-      const activePlans = await stores.planStore.listActive(new Date(deps.clock.now()))
-      const hasInProgressRun = (await stores.runs.listAll()).some((run) => run.state === 'running')
-      if (activePlans.length === 0 && !hasInProgressRun) {
-        const nextAt = await readNextAccess(stores.stateStore)
-        const now = deps.clock.now()
-        if (nextAt !== null && nextAt > now) {
-          await deps.clock.sleep(Math.min(intervalMinutes * 60_000, nextAt - now))
-          continue
-        }
+  for (;;) {
+    const activePlans = await stores.planStore.listActive(new Date(deps.clock.now()))
+    const hasInProgressRun = (await stores.runs.listAll()).some((run) => run.state === 'running')
+    if (activePlans.length === 0 && !hasInProgressRun) {
+      const nextAt = await readNextAccess(stores.stateStore)
+      const now = deps.clock.now()
+      if (nextAt !== null && nextAt > now) {
+        await deps.clock.sleep(Math.min(intervalMinutes * 60_000, nextAt - now))
+        continue
       }
-
-      round += 1
-      const withPageLease =
-        options.withPageLease ??
-        (<Result>(action: () => Promise<Result>): Promise<Result> => action())
-      const { report, hadRunningInstance } = await withPageLease(
-        async () =>
-          await runOneRound(
-            deps,
-            await provider(),
-            prepared.projects,
-            prepared.profiles,
-            prepared.logDir,
-          ),
-      )
-      options.onRound?.(report, round, hadRunningInstance)
-      deps.logger.info('idle-guard.round', {
-        round,
-        scopedInstanceCount: report.instances.length,
-        poweredOffInstanceIds: report.poweredOffInstanceIds,
-        hadRunningInstance,
-      })
-
-      const idle = shouldEnterIdleBackoff({
-        activePlanCount: activePlans.length,
-        hasInProgressRun,
-        hasRunningInstance: hadRunningInstance,
-      })
-      const delayMinutes = idle ? IDLE_GUARD_BACKOFF_MINUTES : intervalMinutes
-      await writeNextAccess(stores.stateStore, deps.clock.now() + delayMinutes * 60_000)
-      await deps.clock.sleep(intervalMinutes * 60_000)
     }
-  } finally {
-    await session?.close()
+
+    round += 1
+    const withPageLease: WithPageLease =
+      options.withPageLease ??
+      (<Result>(action: (signal: AbortSignal | undefined) => Promise<Result>): Promise<Result> =>
+        action(undefined))
+    const { report, hadRunningInstance } = await withPageLease(async (signal) => {
+      // 每轮新建会话并绑定本轮租约信号：页面被重建后能跟随新的 targetId，
+      // 租约超时或 kill 也能在本轮动作边界中止，而不是继续占着共享页。
+      const session = await deps.openProvider({
+        logDir: prepared.logDir,
+        ...(signal === undefined ? {} : { abortSignal: signal }),
+      })
+      try {
+        return await runOneRound(
+          deps,
+          session.provider,
+          prepared.projects,
+          prepared.profiles,
+          prepared.logDir,
+        )
+      } finally {
+        await session.close()
+      }
+    })
+    options.onRound?.(report, round, hadRunningInstance)
+    deps.logger.info('idle-guard.round', {
+      round,
+      scopedInstanceCount: report.instances.length,
+      poweredOffInstanceIds: report.poweredOffInstanceIds,
+      hadRunningInstance,
+    })
+
+    const idle = shouldEnterIdleBackoff({
+      activePlanCount: activePlans.length,
+      hasInProgressRun,
+      hasRunningInstance: hadRunningInstance,
+    })
+    const delayMinutes = idle ? IDLE_GUARD_BACKOFF_MINUTES : intervalMinutes
+    await writeNextAccess(stores.stateStore, deps.clock.now() + delayMinutes * 60_000)
+    await deps.clock.sleep(intervalMinutes * 60_000)
   }
 }
 

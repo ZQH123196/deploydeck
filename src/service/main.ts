@@ -186,7 +186,7 @@ async function shutdown(): Promise<void> {
     return
   }
   closing = true
-  daemons.stop()
+  await daemons.stop()
   await handle.close()
   // 页面归服务所有：退出时关掉它，不给下一次运行留一个孤儿标签页。
   if (consolePage.targetId !== null) {

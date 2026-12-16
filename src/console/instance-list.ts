@@ -11,7 +11,7 @@
 
 import { ConsoleInstanceSnapshotSchema } from '../domain/instance.js'
 import type { ConsoleInstanceSnapshot, InstanceStatus } from '../domain/instance.js'
-import { ConfigError, ConsoleParseError, InstanceNotFoundError } from '../errors.js'
+import { ConfigError, ConsoleParseError, InstanceNotFoundError, isDeploydeckErrorWithCode } from '../errors.js'
 import { systemClock, type Clock } from '../util/clock.js'
 import { pollUntil } from '../util/poll.js'
 import {
@@ -186,6 +186,7 @@ export function buildIdentityTextsExpression(input: {
  */
 function buildReadInstanceRowsScript(): string {
   const selectors = {
+    table: INSTANCE_LIST.table,
     row: INSTANCE_LIST.row,
     cell: INSTANCE_LIST.cell,
     cellTextDivs: INSTANCE_CELL_TEXT_DIVS,
@@ -212,6 +213,13 @@ function buildReadInstanceRowsScript(): string {
   const columns = ${JSON.stringify(columns)}
   const clean = (text) => (text === null || text === undefined ? '' : text.replace(/\\s+/g, ' ').trim())
   const textOf = (element) => (element === null || element === undefined ? '' : clean(element.innerText))
+  const isVisible = (element) => {
+    if (element === null || element === undefined) return false
+    const style = window.getComputedStyle(element)
+    if (style.display === 'none' || style.visibility === 'hidden') return false
+    const rect = element.getBoundingClientRect()
+    return rect.width > 0 && rect.height > 0
+  }
 ${buildIdentityTextsExpression({
   cellTextDivs: INSTANCE_CELL_TEXT_DIVS,
   region: INSTANCE_IDENTITY_CELL.regionText,
@@ -224,7 +232,9 @@ ${buildIdentityTextsExpression({
     const progress = cell.querySelector(selectors.progressText)
     return progress === null ? { text: '', progress: null } : { text: textOf(progress), progress: textOf(progress) }
   }
-  const rows = [...document.querySelectorAll(selectors.row)]
+  // 页面上可能同时存在隐藏/其它用途的表格：只读当前可见的实例列表表格，避免误把别的表格行当实例。
+  const table = [...document.querySelectorAll(selectors.table)].find((candidate) => isVisible(candidate)) ?? null
+  const rows = table === null ? [] : [...table.querySelectorAll(selectors.row)].filter((row) => isVisible(row))
   return rows.map((row, rowIndex) => {
     const cells = [...row.querySelectorAll(selectors.cell)]
     const cellTexts = cells.map((cell) => clean(cell.innerText))
@@ -582,22 +592,34 @@ export function buildReadInstanceListReadyScript(): string {
   }
   return `(() => {
   const selectors = ${JSON.stringify(selectors)}
-  const table = document.querySelector(selectors.table)
+  const isVisible = (element) => {
+    if (element === null || element === undefined) return false
+    const style = window.getComputedStyle(element)
+    if (style.display === 'none' || style.visibility === 'hidden') return false
+    const rect = element.getBoundingClientRect()
+    return rect.width > 0 && rect.height > 0
+  }
+  const table = [...document.querySelectorAll(selectors.table)].find((candidate) => isVisible(candidate)) ?? null
   if (table === null) return { ready: false, reason: 'no-table', rowCount: 0 }
   const loadingBox = table.closest(selectors.loadingBox)
   const tableBox = table.closest(selectors.tableBox)
-  const loadingMask =
-    loadingBox === null
-      ? null
-      : [...loadingBox.children].find((child) => child.matches(selectors.loadingMask)) ?? null
-  if (loadingMask !== null || (tableBox !== null && tableBox.classList.contains('is-loading'))) {
+  // 不假设加载遮罩一定挂在 .loading-box > .el-loading-mask：
+  // Pro 等列表形态的容器结构可能不同，按页面上可见的遮罩与加载类统一判。
+  const hasVisibleLoadingMask = [...document.querySelectorAll(selectors.loadingMask)].some((mask) => isVisible(mask))
+  const hasLoadingClass =
+    table.classList.contains('is-loading') ||
+    (loadingBox !== null && loadingBox.classList.contains('is-loading')) ||
+    (tableBox !== null && tableBox.classList.contains('is-loading')) ||
+    [...document.querySelectorAll(
+      selectors.loadingBox + '.is-loading, ' + selectors.tableBox + '.is-loading, ' + selectors.table + '.is-loading',
+    )].some((box) => isVisible(box))
+  if (hasVisibleLoadingMask || hasLoadingClass) {
     return { ready: false, reason: 'loading', rowCount: 0 }
   }
-  const rowCount = table.querySelectorAll(selectors.row).length
+  const rowCount = [...table.querySelectorAll(selectors.row)].filter((row) => isVisible(row)).length
   if (rowCount > 0) return { ready: true, reason: 'rows', rowCount }
-  if (table.querySelector(selectors.emptyBlock) !== null) {
-    return { ready: true, reason: 'empty', rowCount: 0 }
-  }
+  const emptyBlock = [...table.querySelectorAll(selectors.emptyBlock)].find((element) => isVisible(element)) ?? null
+  if (emptyBlock !== null) return { ready: true, reason: 'empty', rowCount: 0 }
   return { ready: false, reason: 'no-content', rowCount: 0 }
 })()`
 }
@@ -614,7 +636,11 @@ function parseInstanceListReadyState(raw: unknown): InstanceListReadyState {
     typeof ready !== 'boolean' ||
     (reason !== 'rows' && reason !== 'empty' && reason !== 'loading' && reason !== 'no-table' && reason !== 'no-content') ||
     typeof rowCount !== 'number' ||
-    !Number.isFinite(rowCount)
+    !Number.isInteger(rowCount) ||
+    rowCount < 0 ||
+    (reason === 'rows' && (!ready || rowCount === 0)) ||
+    (reason === 'empty' && (!ready || rowCount !== 0)) ||
+    (reason !== 'rows' && reason !== 'empty' && (ready || rowCount !== 0))
   ) {
     throw new ConsoleParseError(`实例列表就绪求值结果形状不符：${JSON.stringify(raw)}`)
   }
@@ -628,21 +654,49 @@ async function waitForInstanceListReady(
   channel: ConsoleChannel,
   clock: Clock,
   timeoutMs: number,
+  signal?: AbortSignal,
   pollIntervalMs = INSTANCE_LIST_READY_POLL_INTERVAL_MS,
 ): Promise<void> {
   let lastState = '尚未读取'
+  let previousReady: InstanceListReadyState | null = null
   const outcome = await pollUntil<InstanceListReadyState>({
     description: '等待实例列表数据就绪',
     timeoutMs,
     intervalMs: pollIntervalMs,
     now: () => clock.now(),
     sleep: (milliseconds) => clock.sleep(milliseconds),
+    ...(signal === undefined ? {} : { signal }),
     probe: async () => {
-      const state = parseInstanceListReadyState(
-        await channel.evaluate<unknown>(buildReadInstanceListReadyScript()),
-      )
-      lastState = state.ready ? state.reason : `${state.reason}（rows=${String(state.rowCount)}）`
-      return state.ready ? state : undefined
+      let raw: unknown
+      try {
+        raw = await channel.evaluate<unknown>(buildReadInstanceListReadyScript())
+      } catch (error: unknown) {
+        // 租约中止与访问硬停必须原样上抛；重渲染期间瞬时的求值错误继续轮询。
+        if (isDeploydeckErrorWithCode(error, 'COMMAND_ABORTED', 'CONSOLE_ACCESS_BLOCKED')) {
+          throw error
+        }
+        previousReady = null
+        lastState = `求值异常：${error instanceof Error ? error.message : String(error)}`
+        return undefined
+      }
+      // 脚本返回形状不符是页面脚本与页面结构不兼容，立即报错，不当作瞬态异常重试。
+      const state = parseInstanceListReadyState(raw)
+      if (!state.ready) {
+        previousReady = null
+        lastState = `${state.reason}（rows=${String(state.rowCount)}）`
+        return undefined
+      }
+      lastState = `${state.reason}（rows=${String(state.rowCount)}）`
+      // 就绪要连续两次观测一致：空态块可能在数据回来前先渲染出来，避免再次把加载中当空列表。
+      if (
+        previousReady !== null &&
+        previousReady.reason === state.reason &&
+        previousReady.rowCount === state.rowCount
+      ) {
+        return state
+      }
+      previousReady = state
+      return undefined
     },
   })
   if (outcome.status === 'timeout') {
@@ -706,6 +760,7 @@ async function refreshInstanceList(
   channel: ConsoleChannel,
   clock: Clock,
   settleMs: number,
+  responseTimeoutMs = REFRESH_RESPONSE_TIMEOUT_MS,
 ): Promise<void> {
   const count = await channel.countVisible(INSTANCE_LIST.refreshButton)
   if (count !== 1) {
@@ -717,7 +772,7 @@ async function refreshInstanceList(
   const waited = await channel.clickAndWaitForResponse(
     INSTANCE_LIST.refreshButton,
     '/api/v1/instance',
-    REFRESH_RESPONSE_TIMEOUT_MS,
+    responseTimeoutMs,
   )
   if (waited) {
     await clock.sleep(REFRESH_RENDER_SETTLE_MS)
@@ -728,15 +783,51 @@ async function refreshInstanceList(
 
 export function createInstanceListActions(context: ConsoleActionContext): InstanceListPort {
   const clock = context.clock ?? systemClock
+  const remainingBudgetMs = (
+    deadlineMs: number,
+    clock: Clock,
+    totalTimeoutMs: number,
+    phase: string,
+  ): number => {
+    const remaining = deadlineMs - clock.now()
+    if (remaining <= 0) {
+      throw new ConsoleParseError(
+        `实例列表操作在 ${String(totalTimeoutMs)}ms 内未完成（等待阶段：${phase}）。`,
+      )
+    }
+    return remaining
+  }
   return {
     async listInstances(options?: ListInstancesOptions): Promise<readonly ConsoleInstanceSnapshot[]> {
+      const deadlineMs = clock.now() + context.timeoutMs
       await context.channel.goto(context.consoleUrl ?? CONSOLE_INSTANCE_LIST_URL)
       // 等表格壳，再等加载遮罩消失且数据行或空态块已渲染。
-      await context.channel.waitFor(INSTANCE_LIST.table, context.timeoutMs)
-      await waitForInstanceListReady(context.channel, clock, context.timeoutMs)
+      await context.channel.waitFor(
+        INSTANCE_LIST.table,
+        remainingBudgetMs(deadlineMs, clock, context.timeoutMs, '等待表格'),
+      )
+      await waitForInstanceListReady(
+        context.channel,
+        clock,
+        remainingBudgetMs(deadlineMs, clock, context.timeoutMs, '等待数据就绪'),
+        context.abortSignal,
+      )
       if (options?.refresh === true) {
-        await refreshInstanceList(context.channel, clock, REFRESH_SETTLE_MS)
-        await waitForInstanceListReady(context.channel, clock, context.timeoutMs)
+        await refreshInstanceList(
+          context.channel,
+          clock,
+          REFRESH_SETTLE_MS,
+          Math.min(
+            REFRESH_RESPONSE_TIMEOUT_MS,
+            remainingBudgetMs(deadlineMs, clock, context.timeoutMs, '等待刷新响应'),
+          ),
+        )
+        await waitForInstanceListReady(
+          context.channel,
+          clock,
+          remainingBudgetMs(deadlineMs, clock, context.timeoutMs, '刷新后等待数据就绪'),
+          context.abortSignal,
+        )
       }
       const rows = await readInstanceRows(context.channel)
       return parseInstanceList(rows, {
@@ -766,6 +857,7 @@ export interface InstanceStatusProbe {
 /** 页内读取脚本：按实例 ID 定位行，只取状态格的原文。 */
 function buildReadInstanceStatusScript(instanceId: string): string {
   const selectors = {
+    table: INSTANCE_LIST.table,
     row: INSTANCE_LIST.row,
     cell: INSTANCE_LIST.cell,
     cellTextDivs: INSTANCE_CELL_TEXT_DIVS,
@@ -781,12 +873,20 @@ function buildReadInstanceStatusScript(instanceId: string): string {
   const columns = ${JSON.stringify(columns)}
   const clean = (text) => (text === null || text === undefined ? '' : text.replace(/\\s+/g, ' ').trim())
   const textOf = (element) => (element === null || element === undefined ? '' : clean(element.innerText))
+  const isVisible = (element) => {
+    if (element === null || element === undefined) return false
+    const style = window.getComputedStyle(element)
+    if (style.display === 'none' || style.visibility === 'hidden') return false
+    const rect = element.getBoundingClientRect()
+    return rect.width > 0 && rect.height > 0
+  }
 ${buildIdentityTextsExpression({
   cellTextDivs: INSTANCE_CELL_TEXT_DIVS,
   region: INSTANCE_IDENTITY_CELL.regionText,
 })}
   const targetInstanceId = ${JSON.stringify(instanceId)}
-  const rows = [...document.querySelectorAll(selectors.row)]
+  const table = [...document.querySelectorAll(selectors.table)].find((candidate) => isVisible(candidate)) ?? null
+  const rows = table === null ? [] : [...table.querySelectorAll(selectors.row)].filter((row) => isVisible(row))
   for (const row of rows) {
     const cells = [...row.querySelectorAll(selectors.cell)]
     const rowInstanceId = identityTextsOf(cells.length > columns.identity ? cells[columns.identity] : null)[0]
@@ -812,6 +912,8 @@ ${buildIdentityTextsExpression({
 export type InstanceStatusProbeContext = Pick<ConsoleActionContext, 'channel' | 'clock'> & {
   /** 提供时先等实例列表表格与刷新按钮渲染出来，避免刚导航完的 SPA 页面被误判为改版。 */
   readonly timeoutMs?: number
+  /** 调用方的中止信号；等待就绪的轮询会随租约中止及时退出。 */
+  readonly abortSignal?: AbortSignal
 }
 
 /**
@@ -864,12 +966,30 @@ export async function readInstanceStatus(
   instanceId: string,
 ): Promise<InstanceStatusProbe> {
   const clock = context.clock ?? systemClock
+  const deadlineMs = context.timeoutMs === undefined ? null : clock.now() + context.timeoutMs
+  const remaining = (phase: string): number => {
+    if (deadlineMs === null) {
+      return INSTANCE_STATUS_REFRESH_SETTLE_MS
+    }
+    const left = deadlineMs - clock.now()
+    if (left <= 0) {
+      throw new ConsoleParseError(
+        `读取实例状态在 ${String(context.timeoutMs)}ms 内未完成（等待阶段：${phase}）。`,
+      )
+    }
+    return left
+  }
   if (context.timeoutMs !== undefined) {
     // 刚导航到列表页时 SPA 还在渲染，表格与刷新按钮尚未挂载；
     // 先等它们出现与列表数据就绪，再直查行状态，避免把加载中间态误报成页面改版。
-    await context.channel.waitFor(INSTANCE_LIST.table, context.timeoutMs)
-    await context.channel.waitFor(INSTANCE_LIST.refreshButton, context.timeoutMs)
-    await waitForInstanceListReady(context.channel, clock, context.timeoutMs)
+    await context.channel.waitFor(INSTANCE_LIST.table, remaining('等待表格'))
+    await context.channel.waitFor(INSTANCE_LIST.refreshButton, remaining('等待刷新按钮'))
+    await waitForInstanceListReady(
+      context.channel,
+      clock,
+      remaining('等待列表就绪'),
+      context.abortSignal,
+    )
   }
   for (let attempt = 0; ; attempt += 1) {
     const probe = await readInstanceStatusOnce(context.channel, instanceId)
@@ -879,9 +999,21 @@ export async function readInstanceStatus(
     if (attempt >= INSTANCE_STATUS_MISS_REFRESH_ATTEMPTS) {
       throw new InstanceNotFoundError(instanceId)
     }
-    await refreshInstanceList(context.channel, clock, INSTANCE_STATUS_REFRESH_SETTLE_MS)
-    if (context.timeoutMs !== undefined) {
-      await waitForInstanceListReady(context.channel, clock, context.timeoutMs)
+    await refreshInstanceList(
+      context.channel,
+      clock,
+      INSTANCE_STATUS_REFRESH_SETTLE_MS,
+      deadlineMs === null
+        ? REFRESH_RESPONSE_TIMEOUT_MS
+        : Math.min(REFRESH_RESPONSE_TIMEOUT_MS, remaining('等待刷新响应')),
+    )
+    if (deadlineMs !== null) {
+      await waitForInstanceListReady(
+        context.channel,
+        clock,
+        remaining('刷新后等待列表就绪'),
+        context.abortSignal,
+      )
     }
   }
 }

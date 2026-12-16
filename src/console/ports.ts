@@ -65,6 +65,8 @@ export interface ConsoleActionContext {
   readonly timeoutMs: number
   /** 等状态变化时的轮询间隔。 */
   readonly pollIntervalMs: number
+  /** 本动作的中止信号。轮询等待也应在中止时及时退出，不拖过租约超时。 */
+  readonly abortSignal?: AbortSignal
   /**
    * 时钟与等待。测试注入假时钟。
    * 不传时用系统时钟；真实运行路径必须走系统时钟，测试必须显式注入。

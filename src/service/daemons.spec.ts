@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ConsoleAccessBlockedError, LoginRequiredError } from '../errors.js'
+import { CommandAbortedError, ConsoleAccessBlockedError, LoginRequiredError } from '../errors.js'
 import type { Logger } from '../logging/logger.js'
 import type { Clock } from '../util/clock.js'
 import { beijingIso } from '../util/time.js'
@@ -123,5 +123,38 @@ describe('守护页面租约：单页串行与失败释放', () => {
     expect(coordinator.current()).toBeNull()
     const next = coordinator.acquire('balance', 60_000)
     next.release()
+  })
+
+  it('把租约 signal 交给动作；kill 立即中止信号，动作返回后释放租约', async () => {
+    const coordinator = createPageCoordinator()
+    const run = createPageLeaseRunner(coordinator)
+
+    const result = await run('idle-guard', async (signal) => {
+      expect(signal).toBeInstanceOf(AbortSignal)
+      expect(signal?.aborted).toBe(false)
+      const killed = coordinator.kill()
+      expect(killed?.name).toBe('idle-guard')
+      expect(signal?.aborted).toBe(true)
+      expect(signal?.reason).toBeInstanceOf(CommandAbortedError)
+      return '已中止'
+    })
+
+    expect(result).toBe('已中止')
+    expect(coordinator.current()).toBeNull()
+  })
+
+  it('租约超时也会中止传给动作的 signal', async () => {
+    const coordinator = createPageCoordinator()
+    const run = createPageLeaseRunner(coordinator, 10)
+
+    const reason = await run('idle-guard', async (signal) => {
+      await new Promise<void>((resolve) => {
+        signal?.addEventListener('abort', () => resolve(), { once: true })
+      })
+      return signal?.reason
+    })
+
+    expect(reason).toBeInstanceOf(CommandAbortedError)
+    expect(coordinator.current()).toBeNull()
   })
 })

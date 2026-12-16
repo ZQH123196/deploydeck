@@ -6,6 +6,16 @@ export const DEFAULT_PLAN_GUARD_INTERVAL_MINUTES = 5
 export const DEFAULT_IDLE_GUARD_INTERVAL_MINUTES = 5
 export const IDLE_GUARD_BACKOFF_MINUTES = 60
 
+/**
+ * 在共享控制台页面的本轮租约内执行动作。
+ *
+ * 服务守护传入时会把租约的中止信号交给动作；动作应把它绑定到本轮的
+ * provider/channel，租约超时或被 kill 时在下一个动作边界中止并还页。
+ */
+export type WithPageLease = <Result>(
+  action: (signal: AbortSignal | undefined) => Promise<Result>,
+) => Promise<Result>
+
 export interface GuardedProjectStatus {
   readonly projectId: string
   readonly apps: readonly string[]

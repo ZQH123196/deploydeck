@@ -168,6 +168,7 @@ export async function openAutodlProvider(options: AutodlProviderOptions): Promis
       timeoutMs: options.timeoutMs,
       pollIntervalMs: options.pollIntervalMs,
       knownHostsPath: options.knownHostsPath,
+      ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
       ...(options.clock === undefined ? {} : { clock: options.clock }),
       ...(options.logger === undefined ? {} : { logger: options.logger }),
     }),
@@ -180,6 +181,7 @@ export async function openAutodlProvider(options: AutodlProviderOptions): Promis
     logDir: options.logDir,
     timeoutMs: options.timeoutMs,
     pollIntervalMs: options.pollIntervalMs,
+    ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
     ...(options.clock === undefined ? {} : { clock: options.clock }),
     ...(options.logger === undefined ? {} : { logger: options.logger }),
   }
@@ -208,6 +210,8 @@ export interface AutodlProviderInput {
   readonly timeoutMs: number
   readonly pollIntervalMs: number
   readonly knownHostsPath: string
+  /** 本会话的中止信号。动作上下文带下去，供轮询等待及时退出。 */
+  readonly abortSignal?: AbortSignal
   readonly clock?: Clock
   /** 本次运行的日志器。控制台动作模块用它记运行日志。 */
   readonly logger?: Logger
@@ -225,6 +229,7 @@ export function createAutodlProvider(input: AutodlProviderInput): Provider {
     logDir: input.logDir,
     timeoutMs: input.timeoutMs,
     pollIntervalMs: input.pollIntervalMs,
+    ...(input.abortSignal === undefined ? {} : { abortSignal: input.abortSignal }),
     ...(input.clock === undefined ? {} : { clock: input.clock }),
     ...(input.logger === undefined ? {} : { logger: input.logger }),
   }

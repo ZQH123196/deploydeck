@@ -149,7 +149,10 @@ export interface AppDependencies {
    * `logDir` 是本次动作的控制面证据落点。未登录抛 `LoginRequiredError`（退出码 2），
    * 此时不返回 provider：调用方拿不到端口，就无从在未登录状态点任何按钮。
    */
-  openProvider(options: { readonly logDir: string }): Promise<ProviderSession>
+  openProvider(options: {
+    readonly logDir: string
+    readonly abortSignal?: AbortSignal
+  }): Promise<ProviderSession>
   /** 打开控制台通道，给 `login` 与 MCP 会话用。 */
   openConsoleSession(options?: {
     readonly logDir?: string
@@ -409,6 +412,7 @@ export function createRealAppDependencies(
         pollIntervalMs: CONSOLE_POLL_INTERVAL_MS,
         clock,
         logger,
+        ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
         instances: createInstanceListActions({
           channel: session.channel,
           consoleUrl: consoleInstanceListUrl,
@@ -417,6 +421,7 @@ export function createRealAppDependencies(
           pollIntervalMs: CONSOLE_POLL_INTERVAL_MS,
           clock,
           logger,
+          ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
         }),
       }
       return {
@@ -427,14 +432,18 @@ export function createRealAppDependencies(
       }
     }
 
-    const realOpenProvider = async (logDir: string): Promise<ProviderSession> => {
+    const realOpenProvider = async (
+      logDir: string,
+      abortSignalOverride?: AbortSignal,
+    ): Promise<ProviderSession> => {
+      const effectiveAbortSignal = abortSignalOverride ?? options.abortSignal
       const runtime = await openAutodlProvider({
         pageBinding: options.pageBinding,
         ...(options.consolePage?.targetId === null || options.consolePage?.targetId === undefined
           ? {}
           : { pageTargetId: options.consolePage.targetId }),
         ...(options.keepPage === true ? { keepPage: true } : {}),
-        ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
+        ...(effectiveAbortSignal === undefined ? {} : { abortSignal: effectiveAbortSignal }),
         onPageTarget: rememberPage,
         consoleUrl: consoleInstanceListUrl,
         cdpPort: resolveCdpPort(env),
@@ -468,7 +477,8 @@ export function createRealAppDependencies(
     logger,
     accessGate: getAccessGate,
 
-    openProvider: async ({ logDir }) => await realOpenProvider(logDir),
+    openProvider: async ({ logDir, abortSignal }) =>
+      await realOpenProvider(logDir, abortSignal),
 
     openConsoleSession: async (sessionOptions) => {
       const label = sessionOptions?.traceLabel ?? 'console-session'

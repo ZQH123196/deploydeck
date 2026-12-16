@@ -183,3 +183,105 @@ describe('openConsoleSession trace 生命周期：打开阶段失败不泄漏录
     expect(closePage).not.toHaveBeenCalled()
   })
 })
+
+describe('openConsoleSession 页面回收：选定页面后、进入动作前的构造失败', () => {
+  function fakeChrome(): void {
+    mocks.ensureChromeRunning.mockResolvedValue({
+      port: 9223,
+      debugBaseUrl: 'http://127.0.0.1:9223',
+      launched: false,
+      executablePath: '/bin/chrome',
+      profileDir: 'C:\\profile',
+    })
+  }
+
+  it('browserWebSocketUrl 失败时关闭 dedicated 非 keepPage 的已选页面', async () => {
+    fakeChrome()
+    const error = new Error('浏览器地址读取失败')
+    const closePage = vi.fn(async () => undefined)
+    const pageTarget: CdpPageTarget = { id: 'PAGE-8', url: 'about:blank' } as CdpPageTarget
+    const discovery = {
+      listPages: async () => [pageTarget],
+      createPage: async () => pageTarget,
+      browserWebSocketUrl: async () => {
+        throw error
+      },
+      closePage,
+    } as unknown as CdpDiscovery
+    const onPageTarget = vi.fn()
+
+    await expect(
+      openConsoleSession({
+        consoleUrl: CONSOLE_URL,
+        port: 9223,
+        chromeProfileDir: 'C:\\profile',
+        pageBinding: 'dedicated',
+        backgroundLaunch: true,
+        discovery,
+        onPageTarget,
+      }),
+    ).rejects.toBe(error)
+
+    expect(onPageTarget).toHaveBeenCalledWith('PAGE-8')
+    expect(closePage).toHaveBeenCalledWith('PAGE-8')
+    expect(mocks.createPlaywrightChannel).not.toHaveBeenCalled()
+  })
+
+  it('keepPage 时同一失败不关闭服务持有的页面', async () => {
+    fakeChrome()
+    const error = new Error('浏览器地址读取失败')
+    const closePage = vi.fn(async () => undefined)
+    const pageTarget: CdpPageTarget = { id: 'PAGE-9', url: 'about:blank' } as CdpPageTarget
+    const discovery = {
+      listPages: async () => [pageTarget],
+      createPage: async () => pageTarget,
+      browserWebSocketUrl: async () => {
+        throw error
+      },
+      closePage,
+    } as unknown as CdpDiscovery
+
+    await expect(
+      openConsoleSession({
+        consoleUrl: CONSOLE_URL,
+        port: 9223,
+        chromeProfileDir: 'C:\\profile',
+        pageBinding: 'dedicated',
+        keepPage: true,
+        backgroundLaunch: true,
+        discovery,
+      }),
+    ).rejects.toBe(error)
+
+    expect(closePage).not.toHaveBeenCalled()
+  })
+
+  it('通道构造抛错时同样关闭页面并保留原错误', async () => {
+    fakeChrome()
+    const error = new Error('通道构造失败')
+    const closePage = vi.fn(async () => undefined)
+    const pageTarget: CdpPageTarget = { id: 'PAGE-10', url: 'about:blank' } as CdpPageTarget
+    const discovery = {
+      listPages: async () => [pageTarget],
+      createPage: async () => pageTarget,
+      browserWebSocketUrl: async () => BROWSER_URL,
+      closePage,
+    } as unknown as CdpDiscovery
+    mocks.createPlaywrightChannel.mockImplementation(() => {
+      throw error
+    })
+
+    await expect(
+      openConsoleSession({
+        consoleUrl: CONSOLE_URL,
+        port: 9223,
+        chromeProfileDir: 'C:\\profile',
+        pageBinding: 'dedicated',
+        backgroundLaunch: true,
+        discovery,
+      }),
+    ).rejects.toBe(error)
+
+    expect(closePage).toHaveBeenCalledWith('PAGE-10')
+  })
+})

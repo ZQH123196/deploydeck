@@ -27,7 +27,7 @@
    `evaluate`、网络、控制台消息与 DOM 快照由 Playwright 原生记录。
 4. **录制范围与生命周期。**
    - 一次性动作经 `withProvider` / `openConsoleActionSession`：整次动作一份 trace，provider 方法调用在 trace 内成为分组。
-   - 常驻守护复用的长生命周期 provider 会话：`withTracedProvider` 在每个 provider 方法外层 `run`，方法级各启停一份 trace，避免会话不关就永远写不出 trace。
+   - 守护每轮的 provider 会话：`withTracedProvider` 在每个 provider 方法外层 `run`，方法级各启停一份 trace，避免会话结束前无法落盘。
    - login / MCP 的独立控制台会话：随会话打开开始、关闭结束。
    - 同一浏览器（以 CDP WebSocket 地址为键）同一时刻只允许一条录制；后到者记录制失败但仍执行原动作。
 5. **落盘位置。**

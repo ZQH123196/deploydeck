@@ -491,7 +491,8 @@ describe('createInstanceListActions', () => {
     await actions.listInstances({ refresh: true })
 
     expect(clicked).toEqual(['.refresh-btn'])
-    expect(slept).toEqual([1000])
+    // 就绪判据要求连续两次观测一致，所以刷新前后各多一次轮询间隔。
+    expect(slept).toEqual([200, 1000, 200])
   })
 
   it('不要求刷新时不碰页面，直接读', async () => {
@@ -549,8 +550,8 @@ describe('createInstanceListActions', () => {
 
     const snapshots = await actions.listInstances()
 
-    expect(readyCalls).toBe(3)
-    expect(slept).toEqual([200, 200])
+    expect(readyCalls).toBe(4)
+    expect(slept).toEqual([200, 200, 200])
     expect(snapshots).toHaveLength(REAL_ROWS.length)
   })
 
@@ -599,6 +600,155 @@ describe('createInstanceListActions', () => {
     })
 
     await expect(actions.listInstances()).rejects.toBeInstanceOf(ConsoleParseError)
+  })
+
+  it('要求刷新后先观测到 loading 再到 rows，确认稳定后才读行', async () => {
+    const slept: number[] = []
+    let now = NOW.getTime()
+    let refreshed = false
+    let postRefreshReadyCalls = 0
+    const evaluated: string[] = []
+    const channel: ConsoleChannel = {
+      ...makeChannel(REAL_ROWS),
+      clickAndWaitForResponse: async (selector: string): Promise<boolean> => {
+        evaluated.push(`click:${selector}`)
+        refreshed = true
+        return false
+      },
+      evaluate: async <Result,>(script: string): Promise<Result> => {
+        if (script === buildReadInstanceListReadyScript()) {
+          evaluated.push('ready')
+          if (!refreshed) {
+            return { ready: true, reason: 'rows', rowCount: REAL_ROWS.length } as Result
+          }
+          postRefreshReadyCalls += 1
+          if (postRefreshReadyCalls <= 2) {
+            return { ready: false, reason: 'loading', rowCount: 0 } as Result
+          }
+          return { ready: true, reason: 'rows', rowCount: REAL_ROWS.length } as Result
+        }
+        evaluated.push('rows')
+        return REAL_ROWS as Result
+      },
+    }
+    const actions = createInstanceListActions({
+      channel,
+      logDir: '.tmp/unused',
+      timeoutMs: 5000,
+      pollIntervalMs: 100,
+      clock: {
+        now: () => now,
+        sleep: async (milliseconds: number): Promise<void> => {
+          slept.push(milliseconds)
+          now += milliseconds
+        },
+      },
+    })
+
+    const snapshots = await actions.listInstances({ refresh: true })
+
+    expect(snapshots).toHaveLength(REAL_ROWS.length)
+    expect(evaluated).toEqual([
+      'ready',
+      'ready',
+      'click:.refresh-btn',
+      'ready',
+      'ready',
+      'ready',
+      'ready',
+      'rows',
+    ])
+    expect(slept).toEqual([200, 1000, 200, 200, 200])
+  })
+
+  it('就绪轮询遇到瞬时求值异常继续重试，不误报失败', async () => {
+    const slept: number[] = []
+    let now = NOW.getTime()
+    let readyCalls = 0
+    const channel: ConsoleChannel = {
+      ...makeChannel(REAL_ROWS),
+      evaluate: async <Result,>(script: string): Promise<Result> => {
+        if (script === buildReadInstanceListReadyScript()) {
+          readyCalls += 1
+          if (readyCalls === 1) {
+            throw new Error('Execution context was destroyed, most likely because of a navigation')
+          }
+          return { ready: true, reason: 'rows', rowCount: REAL_ROWS.length } as Result
+        }
+        return REAL_ROWS as Result
+      },
+    }
+    const actions = createInstanceListActions({
+      channel,
+      logDir: '.tmp/unused',
+      timeoutMs: 5000,
+      pollIntervalMs: 100,
+      clock: {
+        now: () => now,
+        sleep: async (milliseconds: number): Promise<void> => {
+          slept.push(milliseconds)
+          now += milliseconds
+        },
+      },
+    })
+
+    await expect(actions.listInstances()).resolves.toHaveLength(REAL_ROWS.length)
+    expect(readyCalls).toBe(3)
+    expect(slept).toEqual([200, 200])
+  })
+
+  it('就绪结果 rowCount 非法（负数/小数）直接报 ConsoleParseError', async () => {
+    for (const invalid of [
+      { ready: true, reason: 'rows', rowCount: -1 },
+      { ready: true, reason: 'rows', rowCount: 1.5 },
+    ]) {
+      const channel: ConsoleChannel = {
+        ...makeChannel(REAL_ROWS),
+        evaluate: async <Result,>(script: string): Promise<Result> =>
+          (script === buildReadInstanceListReadyScript() ? invalid : REAL_ROWS) as Result,
+      }
+      const actions = createInstanceListActions({
+        channel,
+        logDir: '.tmp/unused',
+        timeoutMs: 1000,
+        pollIntervalMs: 100,
+        clock: {
+          now: () => NOW.getTime(),
+          sleep: async (): Promise<void> => undefined,
+        },
+      })
+
+      await expect(actions.listInstances()).rejects.toThrow(/形状不符/)
+    }
+  })
+
+  it('等待阶段共享同一份超时预算，不按阶段重复计算', async () => {
+    let now = NOW.getTime()
+    const channel: ConsoleChannel = {
+      ...makeChannel(REAL_ROWS),
+      waitFor: async (): Promise<void> => {
+        now += 600
+      },
+      evaluate: async <Result,>(script: string): Promise<Result> =>
+        (script === buildReadInstanceListReadyScript()
+          ? { ready: false, reason: 'loading', rowCount: 0 }
+          : REAL_ROWS) as Result,
+    }
+    const actions = createInstanceListActions({
+      channel,
+      logDir: '.tmp/unused',
+      timeoutMs: 1000,
+      pollIntervalMs: 100,
+      clock: {
+        now: () => now,
+        sleep: async (milliseconds: number): Promise<void> => {
+          now += milliseconds
+        },
+      },
+    })
+
+    await expect(actions.listInstances()).rejects.toBeInstanceOf(ConsoleParseError)
+    expect(now).toBeLessThanOrEqual(NOW.getTime() + 1000)
   })
 })
 
@@ -810,6 +960,111 @@ describe('readInstanceStatus：只读状态', () => {
     expect(probe).toEqual({ instanceId: INSTANCE_ID, status: 'running', statusRaw: '运行中' })
     expect(page.waited).toEqual([INSTANCE_LIST.table, INSTANCE_LIST.refreshButton])
   })
+
+  it('列表加载中等到 rows 稳定后再直查状态，不把加载中间态误报为实例不存在', async () => {
+    const slept: number[] = []
+    let now = 0
+    let readyCalls = 0
+    const readyStates = [
+      { ready: false, reason: 'loading', rowCount: 0 },
+      { ready: false, reason: 'loading', rowCount: 0 },
+      { ready: true, reason: 'rows', rowCount: 1 },
+    ]
+    const waited: string[] = []
+    const channel: ConsoleChannel = {
+      goto: async (): Promise<void> => undefined,
+      currentUrl: async (): Promise<string> => 'https://www.autodl.com/console/instance/list',
+      evaluate: async <Result,>(script: string): Promise<Result> => {
+        if (script === buildReadInstanceListReadyScript()) {
+          const state = readyStates[Math.min(readyCalls, readyStates.length - 1)]
+          readyCalls += 1
+          return state as Result
+        }
+        return RUNNING as Result
+      },
+      click: async (selector: string): Promise<void> => {
+        throw new Error(`加载完成后不应点刷新：${selector}`)
+      },
+      clickAndWaitForResponse: async (): Promise<boolean> => false,
+      countVisible: async (): Promise<number> => 1,
+      type: async (): Promise<never> => {
+        throw new Error('不应输入')
+      },
+      waitFor: async (selector: string): Promise<void> => {
+        waited.push(selector)
+      },
+      waitForGone: async (): Promise<void> => undefined,
+      screenshot: async (): Promise<never> => {
+        throw new Error('不应截图')
+      },
+      close: async (): Promise<void> => undefined,
+    }
+
+    const probe = await readInstanceStatus(
+      {
+        channel,
+        timeoutMs: 12_000,
+        clock: {
+          now: () => now,
+          sleep: async (milliseconds: number): Promise<void> => {
+            slept.push(milliseconds)
+            now += milliseconds
+          },
+        },
+      },
+      INSTANCE_ID,
+    )
+
+    expect(probe).toEqual({ instanceId: INSTANCE_ID, status: 'running', statusRaw: '运行中' })
+    expect(waited).toEqual([INSTANCE_LIST.table, INSTANCE_LIST.refreshButton])
+    expect(readyCalls).toBe(4)
+    expect(slept).toEqual([200, 200, 200])
+  })
+
+  it('列表就绪等待收到租约中止信号时立即抛出中止错误，不拖到轮询间隔', async () => {
+    const controller = new AbortController()
+    let sleepStarted!: () => void
+    const started = new Promise<void>((resolve) => {
+      sleepStarted = resolve
+    })
+    const channel: ConsoleChannel = {
+      goto: async (): Promise<void> => undefined,
+      currentUrl: async (): Promise<string> => 'https://www.autodl.com/console/instance/list',
+      evaluate: async <Result,>(): Promise<Result> =>
+        ({ ready: false, reason: 'loading', rowCount: 0 }) as Result,
+      click: async (): Promise<void> => undefined,
+      clickAndWaitForResponse: async (): Promise<boolean> => false,
+      countVisible: async (): Promise<number> => 1,
+      type: async (): Promise<never> => {
+        throw new Error('不应输入')
+      },
+      waitFor: async (): Promise<void> => undefined,
+      waitForGone: async (): Promise<void> => undefined,
+      screenshot: async (): Promise<never> => {
+        throw new Error('不应截图')
+      },
+      close: async (): Promise<void> => undefined,
+    }
+    const pending = readInstanceStatus(
+      {
+        channel,
+        timeoutMs: 12_000,
+        abortSignal: controller.signal,
+        clock: {
+          now: () => 0,
+          sleep: async (): Promise<void> => {
+            sleepStarted()
+            await new Promise<void>(() => undefined)
+          },
+        },
+      },
+      INSTANCE_ID,
+    )
+
+    await started
+    controller.abort(new Error('租约中止'))
+    await expect(pending).rejects.toThrow('租约中止')
+  })
 })
 
 describe('parseInstanceList：无卡模式快照', () => {
@@ -983,5 +1238,158 @@ describe('buildIdentityTextsExpression：第 0 列的身份字段', () => {
     const cell = cellOf([{ text: '  ab   cd  ', classes: [] }])
 
     expect(runSnippet(cell)).toEqual(['ab cd'])
+  })
+})
+
+class FakeElement {
+  readonly children: FakeElement[] = []
+  parentElement: FakeElement | null = null
+  hidden: boolean
+  readonly classNames: Set<string>
+
+  constructor(classes: readonly string[] = [], hidden = false) {
+    this.classNames = new Set(classes)
+    this.hidden = hidden
+  }
+
+  append(child: FakeElement): FakeElement {
+    child.parentElement = this
+    this.children.push(child)
+    return child
+  }
+
+  get classList(): { contains(name: string): boolean } {
+    return { contains: (name: string) => this.classNames.has(name) }
+  }
+
+  getBoundingClientRect(): { width: number; height: number } {
+    return this.hidden ? { width: 0, height: 0 } : { width: 100, height: 20 }
+  }
+
+  computedStyle(): { display: string; visibility: string } {
+    return { display: this.hidden ? 'none' : 'block', visibility: 'visible' }
+  }
+
+  matches(selector: string): boolean {
+    return selector.split(',').some((part) =>
+      part
+        .trim()
+        .split('.')
+        .filter((token) => token.length > 0)
+        .every((token) => this.classNames.has(token)),
+    )
+  }
+
+  closest(selector: string): FakeElement | null {
+    let current: FakeElement | null = this
+    while (current !== null) {
+      if (current.matches(selector)) return current
+      current = current.parentElement
+    }
+    return null
+  }
+
+  querySelectorAll(selector: string): FakeElement[] {
+    return collectDescendants(this, selector)
+  }
+
+  querySelector(selector: string): FakeElement | null {
+    return this.querySelectorAll(selector)[0] ?? null
+  }
+}
+
+function collectDescendants(root: FakeElement, selector: string): FakeElement[] {
+  const found: FakeElement[] = []
+  for (const child of root.children) {
+    if (child.matches(selector)) found.push(child)
+    found.push(...collectDescendants(child, selector))
+  }
+  return found
+}
+
+class FakeDocument {
+  readonly root = new FakeElement()
+  querySelectorAll(selector: string): FakeElement[] {
+    return collectDescendants(this.root, selector)
+  }
+}
+
+function runReadyScript(documentObject: FakeDocument): {
+  readonly ready: boolean
+  readonly reason: string
+  readonly rowCount: number
+} {
+  const run = new Function(
+    'document',
+    'window',
+    `return ${buildReadInstanceListReadyScript()}`,
+  ) as (
+    document: FakeDocument,
+    window: { getComputedStyle: (element: FakeElement) => { display: string; visibility: string } },
+  ) => { ready: boolean; reason: string; rowCount: number }
+  return run(documentObject, {
+    getComputedStyle: (element: FakeElement) => element.computedStyle(),
+  })
+}
+
+describe('buildReadInstanceListReadyScript：DOM 结构判定', () => {
+  it('多张表格时只按可见实例表判断行数，忽略隐藏表格', () => {
+    const documentObject = new FakeDocument()
+    const hiddenTable = documentObject.root.append(new FakeElement(['el-table'], true))
+    hiddenTable.append(new FakeElement(['el-table__row']))
+    hiddenTable.append(new FakeElement(['el-table__row']))
+    const visibleTable = documentObject.root.append(new FakeElement(['el-table']))
+    visibleTable.append(new FakeElement(['el-table__row']))
+
+    expect(runReadyScript(documentObject)).toEqual({ ready: true, reason: 'rows', rowCount: 1 })
+  })
+
+  it('加载遮罩不在 .loading-box 下时，只要页面有可见遮罩也判 loading', () => {
+    const documentObject = new FakeDocument()
+    const table = documentObject.root.append(new FakeElement(['el-table']))
+    table.append(new FakeElement(['el-table__row']))
+    documentObject.root.append(new FakeElement(['el-loading-mask']))
+
+    expect(runReadyScript(documentObject)).toEqual({ ready: false, reason: 'loading', rowCount: 0 })
+  })
+
+  it('没有 .loading-box 时 .table-box.is-loading 也判 loading', () => {
+    const documentObject = new FakeDocument()
+    const tableBox = documentObject.root.append(new FakeElement(['table-box', 'is-loading']))
+    const table = tableBox.append(new FakeElement(['el-table']))
+    table.append(new FakeElement(['el-table__row']))
+
+    expect(runReadyScript(documentObject)).toEqual({ ready: false, reason: 'loading', rowCount: 0 })
+  })
+
+  it('隐藏的加载遮罩不阻塞就绪', () => {
+    const documentObject = new FakeDocument()
+    const table = documentObject.root.append(new FakeElement(['el-table']))
+    table.append(new FakeElement(['el-table__row']))
+    documentObject.root.append(new FakeElement(['el-loading-mask'], true))
+
+    expect(runReadyScript(documentObject)).toEqual({ ready: true, reason: 'rows', rowCount: 1 })
+  })
+
+  it('无数据行且可见空态块为 empty；无表格为 no-table；无空态为 no-content', () => {
+    const emptyDoc = new FakeDocument()
+    emptyDoc.root
+      .append(new FakeElement(['el-table']))
+      .append(new FakeElement(['el-table__empty-block']))
+    expect(runReadyScript(emptyDoc)).toEqual({ ready: true, reason: 'empty', rowCount: 0 })
+
+    expect(runReadyScript(new FakeDocument())).toEqual({
+      ready: false,
+      reason: 'no-table',
+      rowCount: 0,
+    })
+
+    const noContentDoc = new FakeDocument()
+    noContentDoc.root.append(new FakeElement(['el-table']))
+    expect(runReadyScript(noContentDoc)).toEqual({
+      ready: false,
+      reason: 'no-content',
+      rowCount: 0,
+    })
   })
 })

@@ -1,4 +1,5 @@
 import type { Plan } from '../domain/plan.js'
+import type { WithPageLease } from '../app/guards.js'
 import type { Run } from '../domain/run.js'
 import { RUNS_DIRECTORY, type RunStore } from '../engine/run-store.js'
 import { isDeploydeckErrorWithCode } from '../errors.js'
@@ -117,7 +118,10 @@ export interface PlanGuardDependencies {
   readonly clock: Clock
   readonly logger: Logger
   /** 打开控制面。浏览器不可用时抛错，由本轮捕获并降级。 */
-  openProvider(options: { readonly logDir: string }): Promise<PlanGuardProviderSession>
+  openProvider(options: {
+    readonly logDir: string
+    readonly abortSignal?: AbortSignal
+  }): Promise<PlanGuardProviderSession>
 }
 
 /** 一轮守护的参数。 */
@@ -138,7 +142,7 @@ export interface PlanGuardLoopOptions extends PlanGuardRoundSettings {
   /** 每轮结束后的回调。常驻模式用它打进度。 */
   readonly onRound?: (report: PlanGuardRoundReport) => void
   /** 服务守护传入：每轮在共享控制台页面的租约内执行。 */
-  readonly withPageLease?: <Result>(action: () => Promise<Result>) => Promise<Result>
+  readonly withPageLease?: WithPageLease
 }
 
 /**
@@ -359,36 +363,38 @@ export async function runPlanGuardLoop(
 ): Promise<PlanGuardRoundReport | null> {
   let lastBalanceAtMs = 0
   let lastActivePlanCount = 0
-  // 整轮循环共用一个会话：每轮新建标签页正是要修掉的访问放大源。
-  const pool = createPlanGuardProviderPool(deps)
-  const withPageLease =
-    options.withPageLease ?? (<Result>(action: () => Promise<Result>): Promise<Result> => action())
-  try {
-    for (;;) {
-      const nowMs = deps.clock.now()
-      const balanceDue =
-        lastActivePlanCount > 0 || lastBalanceAtMs === 0 || nowMs - lastBalanceAtMs >= 60 * 60_000
-      const report = await withPageLease(
-        async () =>
-          await runPlanGuardRound(deps, {
-            balanceWarnBelowYuan: options.balanceWarnBelowYuan,
-            readBalance: balanceDue,
-            providerPool: pool,
-          }),
-      )
-      if (balanceDue) {
-        lastBalanceAtMs = nowMs
+  const withPageLease: WithPageLease =
+    options.withPageLease ??
+    (<Result>(action: (signal: AbortSignal | undefined) => Promise<Result>): Promise<Result> =>
+      action(undefined))
+  for (;;) {
+    const nowMs = deps.clock.now()
+    const balanceDue =
+      lastActivePlanCount > 0 || lastBalanceAtMs === 0 || nowMs - lastBalanceAtMs >= 60 * 60_000
+    const report = await withPageLease(async (signal) => {
+      // 每轮在页面租约内建本轮会话并绑定租约信号：一轮内多份计划仍只开一次会话；
+      // 轮末关会话不关页，下一轮重新读取共享页的当前 targetId，页面被重建也能恢复。
+      const pool = createPlanGuardProviderPool(deps, signal)
+      try {
+        return await runPlanGuardRound(deps, {
+          balanceWarnBelowYuan: options.balanceWarnBelowYuan,
+          readBalance: balanceDue,
+          providerPool: pool,
+        })
+      } finally {
+        await pool.close()
       }
-      lastActivePlanCount = report.activePlanCount
-      deps.logger.info('plan-guard.round', { ...report })
-      options.onRound?.(report)
-      if (options.once) {
-        return report
-      }
-      await deps.clock.sleep(options.intervalMs)
+    })
+    if (balanceDue) {
+      lastBalanceAtMs = nowMs
     }
-  } finally {
-    await pool.close()
+    lastActivePlanCount = report.activePlanCount
+    deps.logger.info('plan-guard.round', { ...report })
+    options.onRound?.(report)
+    if (options.once) {
+      return report
+    }
+    await deps.clock.sleep(options.intervalMs)
   }
 }
 
@@ -630,7 +636,10 @@ async function readBalance(deps: PlanGuardDependencies, pool: PlanGuardProviderP
  * 判据：只有真正要做控制台动作时才开浏览器。一次打开失败后清掉缓存的 promise，
  * 下一轮可以重试；硬停由调用方识别并向上抛，不在池内重试。
  */
-function createPlanGuardProviderPool(deps: PlanGuardDependencies): PlanGuardProviderPool {
+function createPlanGuardProviderPool(
+  deps: PlanGuardDependencies,
+  abortSignal?: AbortSignal,
+): PlanGuardProviderPool {
   let session: PlanGuardProviderSession | null = null
   let opening: Promise<PlanGuardProviderSession> | null = null
   return {
@@ -638,16 +647,21 @@ function createPlanGuardProviderPool(deps: PlanGuardDependencies): PlanGuardProv
       if (session !== null) {
         return session.provider
       }
-      opening ??= deps.openProvider({ logDir }).then(
-        (opened) => {
-          session = opened
-          return opened
-        },
-        (error: unknown) => {
-          opening = null
-          throw error
-        },
-      )
+      opening ??= deps
+        .openProvider({
+          logDir,
+          ...(abortSignal === undefined ? {} : { abortSignal }),
+        })
+        .then(
+          (opened) => {
+            session = opened
+            return opened
+          },
+          (error: unknown) => {
+            opening = null
+            throw error
+          },
+        )
       return (await opening).provider
     },
     async close() {

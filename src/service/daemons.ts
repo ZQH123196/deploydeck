@@ -30,8 +30,12 @@ export interface DaemonOptions {
 }
 
 export interface DaemonHandle {
-  /** 停止接收新的循环重试。已进入的循环随进程退出一起结束。 */
-  stop(): void
+  /**
+   * 停止接收新的循环轮次，并中止/等待正在占用共享页面的守护轮次释放租约。
+   *
+   * 最多等 5 秒，避免极端卡死拖住进程退出；等待结束也不关闭页面，页面由服务关闭。
+   */
+  stop(): Promise<void>
 }
 
 /** 普通失败的重试间隔，毫秒。 */
@@ -63,14 +67,19 @@ const GUARD_PAGE_LEASE_TIMEOUT_MS = 5 * 60_000
 export function createPageLeaseRunner(
   coordinator: PageCoordinator | undefined,
   timeoutMs = GUARD_PAGE_LEASE_TIMEOUT_MS,
-): <Result>(name: string, action: () => Promise<Result>) => Promise<Result> {
+): <Result>(
+  name: string,
+  action: (signal: AbortSignal | undefined) => Promise<Result>,
+) => Promise<Result> {
   return async (name, action) => {
     if (coordinator === undefined) {
-      return await action()
+      return await action(undefined)
     }
     const lease = coordinator.acquire(name, timeoutMs)
     try {
-      return await action()
+      // 把租约信号交给本轮动作，让它绑定到本轮 provider/channel：
+      // 超时或 POST /v1/kill 才能在动作边界中止并释放页面，而不是只 abort 一个没人看的信号。
+      return await action(lease.signal)
     } finally {
       lease.release()
     }
@@ -86,13 +95,39 @@ export async function startDaemonLoops(options: DaemonOptions): Promise<DaemonHa
   started = true
 
   let stopped = false
+  const guardNames = new Set(['idle-guard', 'plan-guard'])
   const handle: DaemonHandle = {
-    stop: () => {
+    stop: async () => {
       stopped = true
+      const coordinator = options.pageCoordinator
+      const current = coordinator?.current() ?? null
+      if (current !== null && guardNames.has(current.name)) {
+        coordinator?.kill()
+      }
+      if (coordinator === undefined) {
+        return
+      }
+      const deadline = Date.now() + 5_000
+      while (Date.now() < deadline) {
+        const occupant = coordinator.current()
+        if (occupant === null || !guardNames.has(occupant.name)) {
+          return
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25))
+      }
     },
   }
 
   const runWithPageLease = createPageLeaseRunner(options.pageCoordinator)
+  const leaseForGuard = async <Result>(
+    name: string,
+    action: (signal: AbortSignal | undefined) => Promise<Result>,
+  ): Promise<Result> => {
+    if (stopped) {
+      throw new Error('服务正在关闭，守护轮次不再启动。')
+    }
+    return await runWithPageLease(name, action)
+  }
   const idleGuardProjects = await loadProjects(resolveProjectsDir(options.deps.configDir))
   const watched = idleGuardProjects.filter((project) => project.idleShutdown !== undefined)
   if (watched.length === 0) {
@@ -105,7 +140,7 @@ export async function startDaemonLoops(options: DaemonOptions): Promise<DaemonHa
       async () =>
         await runIdleGuardServiceLoop(options.deps, {
           intervalMinutes: DEFAULT_IDLE_GUARD_INTERVAL_MINUTES,
-          withPageLease: async (action) => await runWithPageLease('idle-guard', action),
+          withPageLease: async (action) => await leaseForGuard('idle-guard', action),
         }),
       options.logger,
       options.deps,
@@ -121,7 +156,7 @@ export async function startDaemonLoops(options: DaemonOptions): Promise<DaemonHa
       async () =>
         await runPlanGuardServiceLoop(options.deps, {
           intervalMinutes: DEFAULT_PLAN_GUARD_INTERVAL_MINUTES,
-          withPageLease: async (action) => await runWithPageLease('plan-guard', action),
+          withPageLease: async (action) => await leaseForGuard('plan-guard', action),
         }),
       options.logger,
       options.deps,
