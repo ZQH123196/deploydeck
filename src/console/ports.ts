@@ -1,4 +1,5 @@
 import type { ConsoleInstanceSnapshot } from '../domain/instance.js'
+import type { PrivateImageSnapshot } from '../domain/image.js'
 import type { Logger } from '../logging/logger.js'
 import type { Clock } from '../util/clock.js'
 
@@ -92,6 +93,13 @@ export interface ListInstancesOptions {
    * 等状态变化的轮询必须带它，否则会一直读到同一份旧数据。
    */
   readonly refresh?: boolean
+  /**
+   * 目标实例 ID（可选提示）。
+   *
+   * 容器实例与容器实例Pro 是两个列表页。已知目标实例时，provider 据 ID 前缀选择
+   * 正确的列表，不把 Pro 实例误判成「不在列表」。
+   */
+  readonly instanceId?: string
 }
 
 /** 读实例列表。 */
@@ -215,3 +223,82 @@ export interface TeardownPort {
   /** 关机、释放、验证消失。任一环超时返回 escalated，不重试。 */
   destroy(instanceId: string): Promise<TeardownOutcome>
 }
+
+/** 保存私有镜像的请求。 */
+export interface SaveImageRequest {
+  readonly instanceId: string
+  readonly imageName: string
+}
+
+/** 私有镜像端口：保存、查询、等待完成。 */
+export interface ImagePort {
+  /** 列出全部私有镜像（分页取全）。 */
+  listImages(): Promise<readonly PrivateImageSnapshot[]>
+  /** 按 UUID 查询单个私有镜像；不存在抛 ImageNotFoundError。 */
+  getImage(imageUuid: string): Promise<PrivateImageSnapshot>
+  /** 对已关机实例发起保存镜像（新镜像，不覆盖旧镜像）。返回已受理的镜像快照。 */
+  saveImage(request: SaveImageRequest): Promise<PrivateImageSnapshot>
+  /** 轮询直到镜像 finished；失败抛 ImageSaveFailedError，超时抛 ImageSaveTimeoutError。 */
+  waitForImage(imageUuid: string, options?: { readonly timeoutMs?: number }): Promise<PrivateImageSnapshot>
+}
+
+/** 容器实例Pro 创建结果（全部来自控制台网页 DOM 读数）。 */
+export interface ProInstanceCreateResult {
+  readonly instanceId: string
+  readonly instanceName: string
+  /** 创建页区域码，当前固定为 `westDC3`。 */
+  readonly regionSign: string
+  /** 创建页区域文字，例如「西北B区」。 */
+  readonly regionName: string
+  /** 页面 GPU 型号单选项的 input value，例如 `vGPU-32GB`。 */
+  readonly gpuType: string
+  /** 页面展示的 GPU 型号，例如 `4080(S)-32G`。 */
+  readonly gpuModelLabel: string
+  readonly specName: string
+  readonly vcpuRange: string
+  readonly memoryRange: string
+  readonly priceYuanPerHour: number
+  readonly normalPriceYuanPerHour: number | null
+  /** 在「我的镜像」下拉中选中的镜像名称。 */
+  readonly imageName: string
+  /** 请求里的镜像 UUID（仅用于回显；未提供时为 null）。 */
+  readonly imageUuid: string | null
+  readonly cudaVersion: string | null
+  readonly status: ConsoleInstanceSnapshot['status']
+  readonly statusRaw: string
+  readonly noGpuMode: boolean | null
+  readonly startMode: string | null
+  readonly createdAt: string | null
+  readonly consideredCandidates: readonly ProGpuCandidate[]
+}
+
+/** Pro 可用机型/规格候选（从创建页点击各型号后读到的展示价）。 */
+export interface ProGpuCandidate {
+  readonly gpuType: string
+  readonly gpuModelLabel: string
+  readonly specName: string
+  readonly vcpuRange: string
+  readonly memoryRange: string
+  readonly idle: number
+  readonly total: number
+  readonly priceYuanPerHour: number
+  readonly normalPriceYuanPerHour: number | null
+}
+
+/** 容器实例Pro 端口（纯网页自动化实现，不调用控制台内部接口）。 */
+export interface ProInstanceCreateRequest {
+  /** 私有镜像 UUID；提供时经控制台「镜像」页面 DOM 查到名称。 */
+  readonly imageUuid?: string
+  /** 私有镜像名称（与创建页「我的镜像」下拉中的名称完全一致）。 */
+  readonly imageName?: string
+  readonly instanceName?: string
+  readonly region?: string
+  /** 页面「GPU驱动: 支持CUDA 大于等于」选项，如 120 表示 12.0、130 表示 13.0；省略则保留页面默认值。 */
+  readonly machineCudaV?: number
+}
+
+export interface ProInstancePort {
+  /** 通过控制台创建页网页交互创建 Pro 实例：强制西北B区。 */
+  createProInstance(request: ProInstanceCreateRequest): Promise<ProInstanceCreateResult>
+}
+

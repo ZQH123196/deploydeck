@@ -1,4 +1,4 @@
-import type { ClonePort, InstanceListPort, PowerPort, PricePort, TeardownPort } from '../console/ports.js'
+import type { ClonePort, ImagePort, InstanceListPort, PowerPort, PricePort, ProInstancePort, TeardownPort } from '../console/ports.js'
 import type { SshPort } from '../ssh/ports.js'
 
 /**
@@ -22,6 +22,8 @@ export interface ProviderCapabilities {
   imageSnapshot: boolean
   /** 支持克隆实例。 */
   clone: boolean
+  /** 支持用私有镜像创建容器实例Pro（指定区域、最低价自动选择）。 */
+  proCreate: boolean
 }
 
 /**
@@ -29,7 +31,7 @@ export interface ProviderCapabilities {
  *
  * L4 执行引擎只依赖这个接口。换云厂商时只换实现。
  */
-export interface Provider extends InstanceListPort, PowerPort, ClonePort, PricePort, TeardownPort, SshPort {
+export interface Provider extends InstanceListPort, PowerPort, ClonePort, PricePort, TeardownPort, SshPort, ImagePort, ProInstancePort {
   readonly id: string
   readonly capabilities: ProviderCapabilities
 }

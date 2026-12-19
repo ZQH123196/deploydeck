@@ -78,6 +78,41 @@ const sampleLoginJob = {
   links: { self: '/v1/login/login-1' },
 }
 
+const sampleImage = {
+  imageUuid: 'image-new',
+  name: 'deps-v1',
+  status: 'finished',
+  statusRaw: 'finished',
+  sizeBytes: 1234,
+  createdAt: '2026-12-18T01:00:00+08:00',
+  sourceInstanceId: 'inst-1',
+  sourceDataCenters: ['westDC3'],
+  baseImage: 'PyTorch:2.12.1 / 3.12 / CUDA 13.0',
+  progress: 100,
+  error: null,
+}
+
+const sampleProCreate = {
+  instanceId: 'pro-123',
+  instanceName: 'deps-probe',
+  regionSign: 'westDC3',
+  regionName: '西北B区',
+  gpuType: 'vGPU-32GB',
+  gpuModelLabel: '4080(S)-32G',
+  gpuSpecUuid: 'v-32g-p',
+  gpuSpecId: 3,
+  specName: '通用型',
+  priceYuanPerHour: 1.68,
+  normalPriceYuanPerHour: 1.77,
+  imageUuid: 'image-new',
+  status: 'running',
+  statusRaw: 'running',
+  startMode: 'gpu',
+  createdAt: null,
+  consideredCandidates: [],
+  recordPath: '/state/pro/records/pro-123/create.json',
+}
+
 const sampleTunnel = {
   tunnelId: 'tunnel-1',
   instanceId: 'inst-1',
@@ -145,6 +180,11 @@ interface FakeApi {
   getGuards: ReturnType<typeof vi.fn>
   runPlanGuard: ReturnType<typeof vi.fn>
   runIdleGuard: ReturnType<typeof vi.fn>
+  listImages: ReturnType<typeof vi.fn>
+  getImage: ReturnType<typeof vi.fn>
+  saveImage: ReturnType<typeof vi.fn>
+  waitForImage: ReturnType<typeof vi.fn>
+  createProInstance: ReturnType<typeof vi.fn>
   close: ReturnType<typeof vi.fn>
 }
 
@@ -253,6 +293,11 @@ function makeApi(): FakeApi {
       },
       hadRunningInstance: false,
     })),
+    listImages: vi.fn(async () => ({ images: [sampleImage] })),
+    getImage: vi.fn(async () => ({ image: sampleImage })),
+    saveImage: vi.fn(async () => ({ image: sampleImage, recordPath: '/state/image/inst-1/save-image-new.json' })),
+    waitForImage: vi.fn(async () => ({ image: sampleImage })),
+    createProInstance: vi.fn(async () => sampleProCreate),
     close: vi.fn(async () => undefined),
   }
 }
@@ -401,6 +446,50 @@ describe('REST：资源端点成功路径', () => {
     expect(teardown.status).toBe(200)
     expect(api.teardownPlan).toHaveBeenCalledWith('plan-1')
   })
+
+  it('images 与 pro/instances 路由正确传参与返回', async () => {
+    const api = makeApi()
+    const { handle } = await start(api)
+
+    const listed = await jsonRequest(`${handle.url}/v1/images`)
+    expect(listed.status).toBe(200)
+    expect(await listed.json()).toEqual({ images: [sampleImage] })
+    expect(api.listImages).toHaveBeenCalled()
+
+    const one = await jsonRequest(`${handle.url}/v1/images/image-new`)
+    expect(one.status).toBe(200)
+    expect(api.getImage).toHaveBeenCalledWith('image-new')
+
+    const saved = await jsonRequest(`${handle.url}/v1/images`, {
+      method: 'POST',
+      body: { instanceId: 'inst-1', name: 'deps-v1', wait: true, timeoutSeconds: 30 },
+    })
+    expect(saved.status).toBe(201)
+    expect(api.saveImage).toHaveBeenCalledWith({
+      instanceId: 'inst-1',
+      name: 'deps-v1',
+      wait: true,
+      timeoutSeconds: 30,
+    })
+
+    const waited = await jsonRequest(`${handle.url}/v1/images/image-new/wait`, {
+      method: 'POST',
+      body: { timeoutSeconds: 20 },
+    })
+    expect(waited.status).toBe(200)
+    expect(api.waitForImage).toHaveBeenCalledWith('image-new', { timeoutSeconds: 20 })
+
+    const created = await jsonRequest(`${handle.url}/v1/pro/instances`, {
+      method: 'POST',
+      body: { imageUuid: 'image-new', instanceName: 'deps-probe', region: 'westDC3' },
+    })
+    expect(created.status).toBe(201)
+    expect(api.createProInstance).toHaveBeenCalledWith({
+      imageUuid: 'image-new',
+      instanceName: 'deps-probe',
+      region: 'westDC3',
+    })
+  })
 })
 
 describe('REST：校验失败与统一错误体', () => {
@@ -488,6 +577,20 @@ describe('REST：校验失败与统一错误体', () => {
       body: { force: true },
     })
     expect(extraCancel.status).toBe(400)
+
+    for (const request of [
+      { url: '/v1/images', body: { instanceId: 'inst-1' } },
+      { url: '/v1/images', body: { instanceId: 'inst-1', name: 'x', timeoutSeconds: 0 } },
+      { url: '/v1/images', body: { instanceId: 'inst-1', name: 'x', extra: true } },
+      { url: '/v1/pro/instances', body: { imageUuid: '' } },
+      { url: '/v1/pro/instances', body: { imageUuid: 'image-new', unknown: true } },
+    ]) {
+      const response = await jsonRequest(`${handle.url}${request.url}`, {
+        method: 'POST',
+        body: request.body,
+      })
+      expect(response.status).toBe(400)
+    }
 
     expect(api.createPlan).not.toHaveBeenCalled()
     expect(api.createRun).not.toHaveBeenCalled()

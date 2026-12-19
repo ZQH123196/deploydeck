@@ -55,6 +55,8 @@ deploydeck 把这些收敛成一条链路：
 | 交互式终端（PTY） | `GET /terminal?instance=<id>`、`GET /v1/instances/:id/pty` | 可用 |
 | 单条命令执行（走 SSH exec，不开 PTY） | `POST /v1/instances/:id/exec` | 可用 |
 | 开关机 / 切换形态 | `POST /v1/instances/:id/{power,switch}` | 可用 |
+| 私有镜像保存 / 查询 / 等待完成（纯控制台网页） | `GET/POST /v1/images`、`GET /v1/images/:id`、`POST /v1/images/:id/wait` | 可用（系统盘保存为镜像；数据盘不进镜像） |
+| 容器实例Pro 创建（指定私有镜像、西北B区、最低价；纯控制台网页点击） | `POST /v1/pro/instances` | 可用（创建后默认有卡；无卡需先关机再 `power` `no-gpu`） |
 | 连通性探测 / 入口地址 | `POST /v1/instances/:id/probe`、`GET /v1/instances/:id/addresses` | 可用 |
 | SSH 凭据显式读取（confirm + no-store） | `POST /v1/instances/:id/credentials` | 可用 |
 | 本地端口转发 | `POST/GET /v1/tunnels`、`GET /v1/tunnels/:id`、`POST /v1/tunnels/:id/stop` | 可用 |
@@ -120,6 +122,7 @@ curl -sS http://127.0.0.1:8787/v1/health   # 在不在、pid、版本、启动�
 | `GET/POST` | `/v1/profiles`、`/v1/plans`、`/v1/plans/:id`、`/v1/plans/:id/teardown`、`/v1/account/balance`、`/v1/status` | 配置/计划/余额/状态/销毁 |
 | `POST/GET` | `/v1/runs`、`/v1/runs/:id`、`/v1/runs/:id/cancel` | 异步 run 创建/轮询/取消 |
 | `POST/GET` | `/v1/instances/:id/{power,switch,probe,exec,credentials}`、`/v1/instances/:id/addresses` | 实例动作、命令执行与凭据 |
+| `GET/POST` | `/v1/images`、`GET /v1/images/:id`、`POST /v1/images/:id/wait`、`POST /v1/pro/instances` | 私有镜像与容器实例Pro 创建 |
 | `POST/GET` | `/v1/login`、`/v1/login/:id` | 异步登录流程与状态查询 |
 | `POST/GET` | `/v1/tunnels`、`/v1/tunnels/:id`、`/v1/tunnels/:id/stop` | 服务端本地端口转发生命周期 |
 | `GET/POST` | `/v1/guards`、`/v1/guards/plan-guard/run`、`/v1/guards/idle-guard/run`、`GET /v1/mcp/status`、`/mcp` | guard 状态/单轮排障、MCP Streamable HTTP（默认关闭） |

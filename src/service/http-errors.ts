@@ -40,6 +40,7 @@ export function statusForDeploydeckError(error: DeploydeckError): number {
       return 400
     case 'STATE_FILE_MISSING':
     case 'INSTANCE_NOT_FOUND':
+    case 'IMAGE_NOT_FOUND':
       return 404
     case 'PLAN_INVALID':
       return error.message.startsWith('计划不存在') ? 404 : 409
@@ -47,6 +48,8 @@ export function statusForDeploydeckError(error: DeploydeckError): number {
       return 501
     case 'CONSOLE_ACCESS_BLOCKED':
       return 429
+    case 'IMAGE_SAVE_TIMEOUT':
+      return 504
     case 'SSH_AUTH_FAILED':
     case 'SSH_CONNECT_FAILED':
     case 'SSH_COMMAND_TIMEOUT':

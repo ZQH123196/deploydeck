@@ -59,5 +59,21 @@ export function withTracedProvider(provider: Provider, tracer: ConsoleTracer): P
         'provider.exec',
         async () => await provider.exec(instanceId, command, options),
       ),
+    listImages: async () =>
+      await tracer.run('provider.listImages', async () => await provider.listImages()),
+    getImage: async (imageUuid) =>
+      await tracer.run('provider.getImage', async () => await provider.getImage(imageUuid)),
+    saveImage: async (request) =>
+      await tracer.run('provider.saveImage', async () => await provider.saveImage(request)),
+    waitForImage: async (imageUuid, options) =>
+      await tracer.run(
+        'provider.waitForImage',
+        async () => await provider.waitForImage(imageUuid, options),
+      ),
+    createProInstance: async (request) =>
+      await tracer.run(
+        'provider.createProInstance',
+        async () => await provider.createProInstance(request),
+      ),
   }
 }

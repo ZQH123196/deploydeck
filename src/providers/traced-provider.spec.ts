@@ -15,6 +15,7 @@ function fakeProvider(): { provider: Provider; calls: string[] } {
       accessInfo: true,
       imageSnapshot: false,
       clone: true,
+      proCreate: false,
     },
     listInstances: async () => {
       calls.push('listInstances')
@@ -56,6 +57,26 @@ function fakeProvider(): { provider: Provider; calls: string[] } {
     },
     waitUntilReady: async (instanceId, timeoutMs) => {
       calls.push(`waitUntilReady:${instanceId}:${String(timeoutMs)}`)
+    },
+    listImages: async () => {
+      calls.push('listImages')
+      return []
+    },
+    getImage: async (imageUuid) => {
+      calls.push(`getImage:${imageUuid}`)
+      throw new Error('not used')
+    },
+    saveImage: async (request) => {
+      calls.push(`saveImage:${request.instanceId}`)
+      throw new Error('not used')
+    },
+    waitForImage: async (imageUuid) => {
+      calls.push(`waitForImage:${imageUuid}`)
+      throw new Error('not used')
+    },
+    createProInstance: async (request) => {
+      calls.push(`createProInstance:${request.imageUuid}`)
+      throw new Error('not used')
     },
     exec: async (instanceId, command, options) => {
       calls.push(`exec:${instanceId}:${command}:${String(options.timeoutSeconds)}`)

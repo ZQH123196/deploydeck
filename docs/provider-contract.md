@@ -21,8 +21,9 @@ provider 屏蔽云厂商差异。上层只按能力询问，不按厂商名分�
 | `noGpuMode` | 支持无卡模式开机 | 是 |
 | `timedShutdown` | 平台自带定时关机 | 是，控制台每行有入口 |
 | `accessInfo` | 能查询 SSH 登录信息 | 是，在列表的 SSH 登录列 |
-| `imageSnapshot` | 能把实例保存成镜像 | 否，见下 |
+| `imageSnapshot` | 能把实例保存成镜像 | 是（私有镜像保存/查询/等待；只保存系统盘） |
 | `clone` | 支持克隆实例 | 是。容器实例有每日次数上限，容器实例Pro 不限额 |
+| `proCreate` | 能用私有镜像创建容器实例Pro（指定区域、自动选最便宜可用规格） | 是（强制西北B区 westDC3；创建按平台默认先有卡开机） |
 
 判据：能力为否时，上层必须显式拒绝该路径，不得静默降级。
 
@@ -45,8 +46,9 @@ provider 屏蔽云厂商差异。上层只按能力询问，不按厂商名分�
 
 | 能力 | 平台事实 | 声明 | 理由 |
 |---|---|---|---|
-| `noGpuMode` | 控制台「更多」里有「无卡模式开机」 | `true` | 走不走这条路径由部署配置的 `powerOnMode` 决定。引擎不得自行降级到无卡模式，也不得从无卡模式升到有卡模式。判据见 [Phase 3 spec](specs/deploydeck-phase3-shell.md) 第 2 节。 |
-| `imageSnapshot` | 控制台有「保存镜像」 | `false` | Phase 2 不做镜像构建，端口也没有对应动作。能力为真是给上层一个可以走的路径，没有动作就不能声明为真。 |
+| `noGpuMode` | 控制台「更多」里有「无卡模式开机」（标准与 Pro 列表页均走网页点击+确认框） | `true` | 走不走这条路径由部署配置的 `powerOnMode` 决定。引擎不得自行降级到无卡模式，也不得从无卡模式升到有卡模式。判据见 [Phase 3 spec](specs/deploydeck-phase3-shell.md) 第 2 节。 |
+| `imageSnapshot` | 控制台「保存镜像」保存系统盘，数据盘不进入镜像；列表/状态读 `/console/image` 页面 DOM，保存走实例行「更多」→「保存镜像」对话框 | `true` | 2026-12-18 补齐 `ImagePort`（纯网页自动化，不调用 AutoDL API）：保存、查询私有镜像列表/详情、等待完成。只保存系统盘，镜像边界由调用方负责。 |
+| `proCreate` | 控制台 `/create/pro` 提供私有镜像创建 Pro；创建按钮为「创建并开机」，Pro 的无卡开机只对已有实例生效 | `true` | 2026-12-18 补齐 `ProInstancePort`（纯控制台网页点击/表单/DOM，不调用 AutoDL API）：强制西北B区、逐个读页面配置费用选最便宜可用型号/规格、在我的镜像下拉选择镜像。平台创建天然有卡，转无卡需显式先关机再无卡开机；不静默改地区或规格。 |
 
 ### 2.2 声明位置
 
@@ -55,10 +57,10 @@ provider 屏蔽云厂商差异。上层只按能力询问，不按厂商名分�
 
 ## 3. 接口形状
 
-provider 是一个组合对象，由四组端口装成。
+provider 是一个组合对象，由以下端口装成。
 
 ```text
-Provider = InstanceListPort + PowerPort + ClonePort + PricePort + TeardownPort + SshPort
+Provider = InstanceListPort + PowerPort + ClonePort + PricePort + TeardownPort + SshPort + ImagePort + ProInstancePort
 ```
 
 端口定义在 `src/console/ports.ts` 与 `src/ssh/ports.ts`。
@@ -71,6 +73,8 @@ Provider = InstanceListPort + PowerPort + ClonePort + PricePort + TeardownPort +
 | `PricePort` | 单价是多少，余额多少，怎么设定时关机与取消定时关机 |
 | `TeardownPort` | 怎么让实例彻底消失 |
 | `SshPort` | 怎么在实例里执行一条命令 |
+| `ImagePort` | 怎么保存私有镜像、查询镜像列表/状态、等待完成 |
+| `ProInstancePort` | 怎么用私有镜像创建容器实例Pro（西北B区、最低价自动选择） |
 
 判据：端口只描述动作与观测，不描述实现。上层不得知道 CDP、选择器、SSH 库的存在。
 

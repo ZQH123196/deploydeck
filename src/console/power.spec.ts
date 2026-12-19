@@ -478,6 +478,41 @@ describe('powerOff', () => {
     expect(fake.clicks).toEqual([POWER_OFF_BUTTON_SELECTOR, confirmSelector])
   })
 
+  it('点开机后页面显示已关机开机异常时立即返回失败，不重试', async () => {
+    const fake = createFakeChannel({
+      rowSelector: ROW_SELECTOR,
+      powerOnButtonSelector: POWER_ON_BUTTON_SELECTOR,
+      powerOffButtonSelector: null,
+      // 实测状态格的「开机异常」在补充文字里，snapshot.statusRaw 只含「已关机」。
+      pageStates: [{ notices: [], statusText: '已关机 开机异常' }],
+    })
+    const anomalous = {
+      ...createSnapshot('stopped'),
+      statusRaw: '已关机 开机异常',
+    }
+    const instances: InstanceListPort = {
+      listInstances: async () => [anomalous],
+    }
+    const clock = createFakeClock()
+    const power = createPowerActions(
+      createContext({
+        channel: fake.channel,
+        instances,
+        clock,
+        pollIntervalMs: 1_000,
+      }),
+    )
+
+    const outcome = await power.powerOn(INSTANCE_ID, 'gpu')
+
+    if (outcome.ok) {
+      throw new Error('预期开机失败，实际返回成功')
+    }
+    expect(outcome.reason).toBe('timeout')
+    expect(outcome.detail).toContain('开机异常')
+    expect(fake.clicks).toEqual([POWER_ON_BUTTON_SELECTOR])
+  })
+
   it('状态一直停在运行中时超时抛错，错误信息含实例 ID', async () => {
     const fake = createFakeChannel({
       rowSelector: ROW_SELECTOR,

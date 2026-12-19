@@ -121,11 +121,18 @@ class FakeGuardProvider implements Provider {
     accessInfo: true,
     imageSnapshot: false,
     clone: true,
+    proCreate: false,
   }
   readonly calls: string[] = []
   destroyResult: TeardownOutcome = { state: 'gone' }
   balanceYuan = 100
   destroyError: Error | null = null
+
+  async listImages(): Promise<never> { throw new Error('not used') }
+  async getImage(): Promise<never> { throw new Error('not used') }
+  async saveImage(): Promise<never> { throw new Error('not used') }
+  async waitForImage(): Promise<never> { throw new Error('not used') }
+  async createProInstance(): Promise<never> { throw new Error('not used') }
 
   async destroy(instanceId: string): Promise<TeardownOutcome> {
     this.calls.push(`destroy(${instanceId})`)

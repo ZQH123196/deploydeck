@@ -52,6 +52,13 @@ export type DeploydeckErrorCode =
   | 'CONSOLE_ACCESS_BLOCKED'
   | 'CONSOLE_PAGE_BUSY'
   | 'COMMAND_ABORTED'
+  | 'IMAGE_NOT_FOUND'
+  | 'IMAGE_NAME_EXISTS'
+  | 'IMAGE_SAVE_FAILED'
+  | 'IMAGE_SAVE_TIMEOUT'
+  | 'PRO_CAPACITY_UNAVAILABLE'
+  | 'PRO_CREATE_FAILED'
+  | 'PRO_REGION_MISMATCH'
 
 export const EXIT_OK: ExitCode = 0
 export const EXIT_BUSINESS_FAILURE: ExitCode = 1
@@ -693,3 +700,60 @@ export class CommandAbortedError extends DeploydeckError {
     this.name = 'CommandAbortedError'
   }
 }
+
+/** 私有镜像不存在。 */
+export class ImageNotFoundError extends DeploydeckError {
+  constructor(imageUuid: string) {
+    super('IMAGE_NOT_FOUND', `私有镜像不存在：${imageUuid}。`, EXIT_BUSINESS_FAILURE)
+    this.name = 'ImageNotFoundError'
+  }
+}
+
+/** 私有镜像名称已存在。平台要求镜像名称唯一。 */
+export class ImageNameExistsError extends DeploydeckError {
+  constructor(imageName: string) {
+    super('IMAGE_NAME_EXISTS', `私有镜像名称已存在：${imageName}。`, EXIT_BUSINESS_FAILURE)
+    this.name = 'ImageNameExistsError'
+  }
+}
+
+/** 镜像保存失败。 */
+export class ImageSaveFailedError extends DeploydeckError {
+  constructor(message: string) {
+    super('IMAGE_SAVE_FAILED', message, EXIT_HUMAN_REQUIRED)
+    this.name = 'ImageSaveFailedError'
+  }
+}
+
+/** 等待镜像保存完成超时。 */
+export class ImageSaveTimeoutError extends DeploydeckError {
+  constructor(message: string) {
+    super('IMAGE_SAVE_TIMEOUT', message, EXIT_HUMAN_REQUIRED)
+    this.name = 'ImageSaveTimeoutError'
+  }
+}
+
+/** 容器实例Pro 在指定区域没有可用机器/规格。 */
+export class ProCapacityUnavailableError extends DeploydeckError {
+  constructor(message: string) {
+    super('PRO_CAPACITY_UNAVAILABLE', message, EXIT_HUMAN_REQUIRED)
+    this.name = 'ProCapacityUnavailableError'
+  }
+}
+
+/** 容器实例Pro 创建失败。 */
+export class ProCreateFailedError extends DeploydeckError {
+  constructor(message: string) {
+    super('PRO_CREATE_FAILED', message, EXIT_HUMAN_REQUIRED)
+    this.name = 'ProCreateFailedError'
+  }
+}
+
+/** Pro 创建结果没有落在要求的区域。 */
+export class ProRegionMismatchError extends DeploydeckError {
+  constructor(message: string) {
+    super('PRO_REGION_MISMATCH', message, EXIT_HUMAN_REQUIRED)
+    this.name = 'ProRegionMismatchError'
+  }
+}
+

@@ -3,11 +3,11 @@ import type { ConsoleChannel, ConsoleRuntimeContext } from '../console/ports.js'
 import { jsString } from '../console/dom.js'
 import { buildVerifiedSelectorExpression } from '../console/locate.js'
 import {
-  CONSOLE_INSTANCE_LIST_URL,
   INSTANCE_CELL_TEXT_DIVS,
   INSTANCE_LIST,
   INSTANCE_LIST_COLUMN,
   SSH_LOGIN_CELL,
+  resolveConsoleListUrlForInstance,
 } from '../console/selectors.js'
 import { parseLocatedSelector } from '../console/power.js'
 import { ConsoleParseError } from '../errors.js'
@@ -70,7 +70,7 @@ export async function readSshCredentials(
   instanceId: string,
 ): Promise<SshCredentials> {
   const channel = context.channel
-  await channel.goto(context.consoleUrl ?? CONSOLE_INSTANCE_LIST_URL)
+  await channel.goto(resolveConsoleListUrlForInstance(context.consoleUrl, instanceId))
   await channel.waitFor(INSTANCE_LIST.row, context.timeoutMs)
   await channel.screenshot(join(context.logDir, BEFORE_SCREENSHOT_NAME))
 

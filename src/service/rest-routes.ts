@@ -108,6 +108,7 @@ function parseParams<Schema extends z.ZodType>(
 const PlanParamsSchema = z.object({ planId: z.string().min(1) })
 const RunParamsSchema = z.object({ runId: z.string().min(1) })
 const InstanceParamsSchema = z.object({ instanceId: z.string().min(1) })
+const ImageParamsSchema = z.object({ imageUuid: z.string().min(1) })
 
 const CreatePlanBodySchema = z.strictObject({
   profileId: z.string().min(1),
@@ -195,6 +196,26 @@ const ExecBodySchema = z.strictObject({
 
 const CredentialConfirmBodySchema = z.strictObject({
   confirm: z.literal(true),
+})
+
+const SaveImageBodySchema = z.strictObject({
+  instanceId: z.string().min(1),
+  name: z.string().min(1).max(64),
+  wait: z.boolean().optional(),
+  timeoutSeconds: z.number().int().min(1).max(3600).optional(),
+})
+
+const WaitImageBodySchema = z.strictObject({
+  timeoutSeconds: z.number().int().min(1).max(3600).optional(),
+})
+
+const CreateProInstanceBodySchema = z.strictObject({
+  imageUuid: z.string().min(1),
+  instanceName: z.string().max(100).optional(),
+  region: z.string().min(1).optional(),
+  waitForNoGpu: z.boolean().optional(),
+  waitForRunning: z.boolean().optional(),
+  machineCudaV: z.number().int().min(100).max(999).optional(),
 })
 
 const EmptyQuerySchema = z.strictObject({})
@@ -324,6 +345,45 @@ export function registerRestRoutes(app: FastifyInstance, api: RestApi): void {
       command: body.command,
       ...(body.timeoutSeconds === undefined ? {} : { timeoutSeconds: body.timeoutSeconds }),
     })
+  })
+
+  app.get('/v1/images', async () => await api.listImages())
+
+  app.post('/v1/images', async (request, reply) => {
+    const body = parseJsonBody(request, SaveImageBodySchema)
+    const result = await api.saveImage({
+      instanceId: body.instanceId,
+      name: body.name,
+      ...(body.wait === undefined ? {} : { wait: body.wait }),
+      ...(body.timeoutSeconds === undefined ? {} : { timeoutSeconds: body.timeoutSeconds }),
+    })
+    return reply.code(201).send(result)
+  })
+
+  app.get('/v1/images/:imageUuid', async (request) => {
+    const { imageUuid } = parseParams(request, ImageParamsSchema)
+    return await api.getImage(imageUuid)
+  })
+
+  app.post('/v1/images/:imageUuid/wait', async (request) => {
+    const { imageUuid } = parseParams(request, ImageParamsSchema)
+    const body = parseOptionalJsonBody(request, WaitImageBodySchema)
+    return await api.waitForImage(imageUuid, {
+      ...(body.timeoutSeconds === undefined ? {} : { timeoutSeconds: body.timeoutSeconds }),
+    })
+  })
+
+  app.post('/v1/pro/instances', async (request, reply) => {
+    const body = parseJsonBody(request, CreateProInstanceBodySchema)
+    const result = await api.createProInstance({
+      imageUuid: body.imageUuid,
+      ...(body.instanceName === undefined ? {} : { instanceName: body.instanceName }),
+      ...(body.region === undefined ? {} : { region: body.region }),
+      ...(body.waitForNoGpu === undefined ? {} : { waitForNoGpu: body.waitForNoGpu }),
+      ...(body.waitForRunning === undefined ? {} : { waitForRunning: body.waitForRunning }),
+      ...(body.machineCudaV === undefined ? {} : { machineCudaV: body.machineCudaV }),
+    })
+    return reply.code(201).send(result)
   })
 
   app.post('/v1/instances/:instanceId/credentials', async (request, reply) => {

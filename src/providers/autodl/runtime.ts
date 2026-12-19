@@ -2,6 +2,8 @@ import { isAbsolute } from 'node:path'
 import { openConsoleSession, type ConsoleSession } from '../../console/channel-factory.js'
 import type { ConsoleAccessGate } from '../../console/access-gate.js'
 import { createCloneActions } from '../../console/clone.js'
+import { createImageActions } from '../../console/images.js'
+import { createProActions } from '../../console/pro.js'
 import { createInstanceListActions } from '../../console/instance-list.js'
 import type {
   ConsoleActionContext,
@@ -43,8 +45,9 @@ export const AUTODL_PROVIDER_ID = 'autodl'
  * 是否真的走它由部署配置的 `powerOnMode` 决定，引擎不得自行降级或升级。
  * 与 docs/provider-contract.md 第 2 节的能力表一致。
  *
- * `imageSnapshot: false`：控制台有「保存镜像」，但 Phase 2 不做镜像构建，端口也没有对应动作。
- * 能力声明回答的是「引擎能不能走这条路」，不是「控制台有没有这个功能」。
+ * `imageSnapshot: true` / `proCreate: true`：通过控制台网页真实交互保存/查询私有镜像，
+ * 并通过创建页网页表单创建容器实例Pro；不调用 AutoDL 的任何 HTTP/内部接口。
+ * 页面事实与操作流程见 docs/refs/autodl/pro-web.md。
  */
 export const AUTODL_CAPABILITIES: ProviderCapabilities = {
   create: true,
@@ -52,8 +55,9 @@ export const AUTODL_CAPABILITIES: ProviderCapabilities = {
   noGpuMode: true,
   timedShutdown: true,
   accessInfo: true,
-  imageSnapshot: false,
+  imageSnapshot: true,
   clone: true,
+  proCreate: true,
 }
 
 /** 建立 SSH 连接（含握手与认证）的超时，毫秒。经验值：跨公网建连正常在 1 秒内。 */
@@ -244,6 +248,8 @@ export function createAutodlProvider(input: AutodlProviderInput): Provider {
   const clone = createCloneActions(runtimeContext)
   const price = createPriceActions(runtimeContext)
   const teardown = createTeardownActions(runtimeContext)
+  const images = createImageActions(runtimeContext)
+  const pro = createProActions(actionContext)
   const ssh = createSshPort({
     context: runtimeContext,
     knownHostsPath: input.knownHostsPath,
@@ -255,9 +261,20 @@ export function createAutodlProvider(input: AutodlProviderInput): Provider {
   return {
     id: AUTODL_PROVIDER_ID,
     capabilities: AUTODL_CAPABILITIES,
-    listInstances: async (options) => await instances.listInstances(options),
-    powerOn: async (instanceId, mode) => await power.powerOn(instanceId, mode),
-    powerOff: async (instanceId) => await power.powerOff(instanceId),
+    listInstances: async (options) => {
+      if (options?.instanceId !== undefined && /^pro-[0-9a-z]+$/i.test(options.instanceId)) {
+        return await pro.listInstances(options)
+      }
+      return await instances.listInstances(options)
+    },
+    powerOn: async (instanceId, mode) =>
+      /^pro-[0-9a-z]+$/i.test(instanceId)
+        ? await pro.powerOn(instanceId, mode)
+        : await power.powerOn(instanceId, mode),
+    powerOff: async (instanceId) =>
+      /^pro-[0-9a-z]+$/i.test(instanceId)
+        ? await pro.powerOff(instanceId)
+        : await power.powerOff(instanceId),
     readCloneQuota: async (sourceInstanceId) => await clone.readCloneQuota(sourceInstanceId),
     clone: async (request) => await clone.clone(request),
     readPriceQuote: async (instanceId, ttlMinutes) => await price.readPriceQuote(instanceId, ttlMinutes),
@@ -268,6 +285,11 @@ export function createAutodlProvider(input: AutodlProviderInput): Provider {
     destroy: async (instanceId) => await teardown.destroy(instanceId),
     waitUntilReady: async (instanceId, timeoutMs) => await ssh.waitUntilReady(instanceId, timeoutMs),
     exec: async (instanceId, command, options) => await ssh.exec(instanceId, command, options),
+    listImages: async () => await images.listImages(),
+    getImage: async (imageUuid) => await images.getImage(imageUuid),
+    saveImage: async (request) => await images.saveImage(request),
+    waitForImage: async (imageUuid, options) => await images.waitForImage(imageUuid, options),
+    createProInstance: async (request) => await pro.port.createProInstance(request),
   }
 }
 

@@ -196,6 +196,7 @@ const DEFAULT_CAPABILITIES: ProviderCapabilities = {
   accessInfo: true,
   imageSnapshot: false,
   clone: true,
+  proCreate: false,
 }
 
 /**
@@ -341,6 +342,12 @@ class FakeProvider implements Provider {
     this.snapshots = this.snapshots.filter((snapshot) => snapshot.instanceId !== instanceId)
     return { state: 'gone' }
   }
+
+  async listImages(): Promise<never> { throw new Error('not used') }
+  async getImage(): Promise<never> { throw new Error('not used') }
+  async saveImage(): Promise<never> { throw new Error('not used') }
+  async waitForImage(): Promise<never> { throw new Error('not used') }
+  async createProInstance(): Promise<never> { throw new Error('not used') }
 
   async waitUntilReady(instanceId: string, timeoutMs: number): Promise<void> {
     this.record('waitUntilReady', { instanceId, timeoutMs })

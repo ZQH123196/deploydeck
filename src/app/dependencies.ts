@@ -17,6 +17,7 @@ import {
 } from '../config/paths.js'
 import { loadProject } from '../config/project-loader.js'
 import { openConsoleSession, type ConsoleSession } from '../console/channel-factory.js'
+import { resolveConsoleListUrlForInstance } from '../console/selectors.js'
 import {
   createConsoleAccessGate,
   DEFAULT_CONSOLE_ACCESS_LIMITS,
@@ -522,6 +523,7 @@ export function createRealAppDependencies(
       let status: InstanceStatusProbe
       try {
         // 先读状态：实例不在运行中时 SSH 登录列读不到，先读凭据只会得到误导性的解析错误。
+        await session.context.channel.goto(resolveConsoleListUrlForInstance(session.context.consoleUrl, instanceId))
         status = await readInstanceStatus(session.context, instanceId)
         if (status.status === 'running') {
           credentials = await readSshCredentials(session.context, instanceId)

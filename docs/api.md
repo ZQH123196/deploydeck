@@ -22,11 +22,12 @@
 |---|---|---|
 | 400 | `CONFIG_INVALID` | JSON/字段/查询参数/尺寸等校验失败 |
 | 403 | `FORBIDDEN_ORIGIN` | 写请求的 `Origin` 不在白名单 |
-| 404 | `INSTANCE_NOT_FOUND`、`STATE_FILE_MISSING`、`PLAN_INVALID`（计划不存在）、`RUN_NOT_FOUND`、`LOGIN_NOT_FOUND`、`TUNNEL_NOT_FOUND` | 资源不存在 |
+| 404 | `INSTANCE_NOT_FOUND`、`IMAGE_NOT_FOUND`、`STATE_FILE_MISSING`、`PLAN_INVALID`（计划不存在）、`RUN_NOT_FOUND`、`LOGIN_NOT_FOUND`、`TUNNEL_NOT_FOUND` | 资源不存在 |
 | 409 | `PLAN_INVALID`（过期/关闭/状态不符）、`CONSOLE_PAGE_BUSY`、`INSTANCE_NOT_RUNNING`、`INSTANCE_FORM_MISMATCH`、`COMMAND_ABORTED`、`HOST_KEY_CHANGED`、`STATE_LOCK_TIMEOUT`、`POWER_ON_FAILED`、`POWER_OFF_FAILED`、`POWER_OFF_TIMEOUT`、`SHELL_FAILED`、`HUMAN_REQUIRED` 等业务冲突 | 当前状态不允许/业务失败；默认业务错误归 409，错误码保持原样 |
 | 409 | `RUN_NOT_CANCELLABLE` | 执行已结束，取消请求被拒绝 |
 | 415 | `UNSUPPORTED_MEDIA_TYPE` | 需要 JSON 请求体的端点收到非 `application/json` |
 | 429 | `CONSOLE_ACCESS_BLOCKED` | 控制台访问额度硬停 |
+| 504 | `IMAGE_SAVE_TIMEOUT` | 等待镜像保存完成超时；镜像可能仍在保存，可稍后查询 |
 | 501 | `NOT_IMPLEMENTED` | 未实现能力 |
 | 502 | `SSH_AUTH_FAILED`、`SSH_CONNECT_FAILED`、`SSH_COMMAND_TIMEOUT`、`BROWSER_CHANNEL_FAILED`、`PROBE_FAILED`、`ADDRESSES_UNAVAILABLE`、`CONSOLE_PARSE_FAILED` | 远端/浏览器通道失败 |
 | 503 | `LOGIN_REQUIRED`、`PLATFORM_MAINTENANCE`、`CHROME_LAUNCH_FAILED`、`CHROME_BACKGROUND_LAUNCH_UNAVAILABLE`、`SERVICE_UNAVAILABLE`、`MCP_DISABLED` | 需要人工介入或服务不可用 |
@@ -248,6 +249,60 @@
 ```
 
 完整输出落 `logPath`；`exitCode: null` 表示未拿到退出码（超时或会话断开，`transportFailure` 给出说明）。实例不在运行中 409 `INSTANCE_NOT_RUNNING`，SSH 失败按 `SSH_*` 502 映射。
+
+### 6.1 私有镜像与容器实例Pro
+
+镜像端点：
+
+| 方法 | 路径 | 作用 |
+|---|---|---|
+| `GET` | `/v1/images` | 列出私有镜像 |
+| `GET` | `/v1/images/:imageUuid` | 查询单个镜像（404 `IMAGE_NOT_FOUND`） |
+| `POST` | `/v1/images` | 对已关机实例保存新镜像 |
+| `POST` | `/v1/images/:imageUuid/wait` | 等待已发起保存的镜像完成 |
+
+`POST /v1/images` 请求体：
+
+```json
+{ "instanceId": "cbe249b746-d59509c3", "name": "deps-20261218", "wait": false, "timeoutSeconds": 600 }
+```
+
+响应 `201`：
+
+```json
+{
+  "image": {
+    "imageUuid": "image-...",
+    "name": "deps-20261218",
+    "status": "saving",
+    "statusRaw": "saving",
+    "sizeBytes": null,
+    "createdAt": null,
+    "sourceInstanceId": null,
+    "sourceDataCenters": ["westDC3"],
+    "baseImage": null,
+    "progress": null,
+    "error": null
+  },
+  "recordPath": "/state/image/<instanceId>/save-image-....json"
+}
+```
+
+约束：实例必须已关机；名称唯一且 1–32 字符（`IMAGE_NAME_EXISTS` / `CONFIG_INVALID` / `HUMAN_REQUIRED`）。`wait: true` 时等待到 `finished`；失败抛 `IMAGE_SAVE_FAILED`，超时抛 `IMAGE_SAVE_TIMEOUT`（504）。`status` 取 `saving | finished | failed | unknown`。**实现方式（纯控制台网页，不使用任何 AutoDL API/内部请求）**：列表/详情/等待通过打开 `/console/image` 读取可见表格 DOM（状态中文「就绪/保存中/失败」归一）；保存通过目标实例列表行「更多」→「保存镜像」对话框填写名称并点「确定」；`sourceInstanceId` 页面不显示时为 `null`。provider 返回保存结果后会先落盘 `save-<imageUuid>.json`，之后等待失败/超时也保留镜像 UUID 记录；`POST /v1/images/:imageUuid/wait` 会先确认 UUID 存在（不存在 404 `IMAGE_NOT_FOUND`），再轮询，参数 `{ "timeoutSeconds": 600 }`。
+
+容器实例Pro 创建：
+
+`POST /v1/pro/instances` 请求体：
+
+```json
+{ "imageUuid": "image-...", "instanceName": "deps-probe", "region": "westDC3", "waitForNoGpu": false, "waitForRunning": false, "machineCudaV": 120 }
+```
+
+- `region` 可省略或填 `westDC3` / `西北B区`；其他地区返回 400 `CONFIG_INVALID`，不静默改区域。`machineCudaV` 对应创建页「GPU驱动：支持CUDA 大于等于」下拉（默认保留页面当前值或传 130 选择 `13.0`）。
+- **纯控制台网页实现，不调用 AutoDL 公开 API/控制台内部 JSON API/页面内 token fetch**：先用 `/console/image` 页面 DOM 把 `imageUuid` 解析为镜像名称；在 Pro 列表页点击「租用新实例」进入 `/create/pro`；按页面 DOM 选择「西北B区」、逐个点击空闲>0 的 GPU 型号读取当前配置费用、选最低价型号与规格、确认 GPU 数量 1 与 30GB 基础系统盘、按需选择 CUDA 版本、点击「我的镜像」并从下拉选中镜像名称；点击「创建并开机」后在 Pro 列表页按新实例 ID 确认出现并核对地区文字为「西北B区」。无可用型号返回 409 `PRO_CAPACITY_UNAVAILABLE`。
+- 返回 `201`：`instanceId`、`instanceName`、`regionSign`、`regionName`、`gpuType`、`gpuModelLabel`、`specName`、`vcpuRange`、`memoryRange`、`priceYuanPerHour`、`normalPriceYuanPerHour`、`imageName`、`imageUuid`、`cudaVersion`、`status`、`statusRaw`、`noGpuMode`、`startMode`、`createdAt`、`consideredCandidates`、`recordPath`。provider 返回实例后即写创建记录 `<状态目录>/pro/records/<instanceId>/create.json`，后续等待/开关机失败仍保留；若创建请求在 provider 返回前（列表轮询/区域校验）失败，请到控制台核对是否已创建。
+- **平台机制**：Pro 创建按钮为「创建并开机」，创建后默认有卡运行。`waitForNoGpu: true` 会等创建后的有卡启动进入 `running`（最多约 5 分钟）再关机确认，随后通过网页「更多」→「无卡模式开机」→确认；`waitForRunning: true` 只等到 `running` 不切无卡；也可分开调用 `POST /v1/instances/:id/power`。`pro-` 前缀实例的开关机、probe、exec、addresses、credentials 走 Pro 控制台通道（开关机与状态读取均为网页点击/列表 DOM）。
+- 创建后地区不是 `westDC3` 会报 `PRO_REGION_MISMATCH`（实例保留，不自动销毁）。
 
 ## 7. creds / login / tunnel / MCP / guards
 

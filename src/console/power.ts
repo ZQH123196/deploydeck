@@ -279,10 +279,19 @@ export function buildReadPageStateScript(instanceId: string): string {
 })()`
 }
 
+/**
+ * 点开机后页面出现「已关机 开机异常」的判停宽限期。
+ *
+ * 刚点开机的一瞬间列表可能还停留在旧文案上；超过宽限期仍显示开机异常则立即判失败，
+ * 不把 5 分钟轮询耗满。初始状态本来就是「已关机 开机异常」的实例重试开机时也适用。
+ */
+const POWER_ON_ANOMALY_GRACE_MS = 5_000
+
 /** 轮询探测结果。命中即结束轮询，未命中返回 `undefined`。 */
 type PowerOnWait =
   | { readonly kind: 'running' }
   | { readonly kind: 'no-gpu'; readonly detail: string }
+  | { readonly kind: 'error'; readonly detail: string }
 
 /**
  * 实现开机与关机。
@@ -300,7 +309,7 @@ export function createPowerActions(context: ConsoleRuntimeContext): PowerPort {
   const findSnapshot = async (instanceId: string): Promise<ConsoleInstanceSnapshot> => {
     // 控制台列表页不自动刷新，读之前先让控制台取一次新数据，
     // 否则轮询会一直读到旧状态并把「状态没变」误判成超时。
-    const snapshots = await context.instances.listInstances({ refresh: true })
+    const snapshots = await context.instances.listInstances({ refresh: true, instanceId })
     const snapshot = snapshots.find((candidate) => candidate.instanceId === instanceId)
     if (snapshot === undefined) {
       throw new InstanceNotFoundError(instanceId)
@@ -367,13 +376,16 @@ export function createPowerActions(context: ConsoleRuntimeContext): PowerPort {
     // 已经在开机且形态正确：不重复点，直接等它起来。
 
     await screenshot(SCREENSHOT.powerOnBefore)
+    let powerClickedAt: number | null = null
     if (initial.status === 'stopped') {
       const rowSelector = await locateRow(instanceId)
       if (mode === 'no-gpu') {
         await startNoGpuPowerOn(rowSelector)
+        powerClickedAt = clock.now()
       } else {
         const buttonSelector = await locateButton(rowSelector, INSTANCE_BUTTON_TEXT.powerOn)
         await channel.click(buttonSelector)
+        powerClickedAt = clock.now()
         await confirmIfAsked(POWER_ON_CONFIRM.questionPrefix, INSTANCE_BUTTON_TEXT.powerOn)
       }
     }
@@ -401,11 +413,22 @@ export function createPowerActions(context: ConsoleRuntimeContext): PowerPort {
           }
           return { kind: 'running' }
         }
+        const pageState = await readPageState(instanceId)
+        // 「开机异常」在状态格里可能位于补充文字（不在 snapshot.statusRaw 里），
+        // 所以同时看行状态文字与整格文字。
+        const combinedStatus = `${snapshot.statusRaw} ${pageState.statusText ?? ''}`.replace(/\s+/g, ' ').trim()
+        if (
+          snapshot.status === 'stopped' &&
+          /开机异常|开机失败/.test(combinedStatus) &&
+          (powerClickedAt === null || clock.now() - powerClickedAt >= POWER_ON_ANOMALY_GRACE_MS)
+        ) {
+          return { kind: 'error', detail: combinedStatus }
+        }
         if (mode === 'no-gpu') {
           // 无卡模式不依赖空闲 GPU，不存在「无可用 GPU」这一类失败。
           return undefined
         }
-        const hint = findNoGpuHint(await readPageState(instanceId))
+        const hint = findNoGpuHint(pageState)
         if (hint !== undefined) {
           return { kind: 'no-gpu', detail: hint }
         }
@@ -416,6 +439,13 @@ export function createPowerActions(context: ConsoleRuntimeContext): PowerPort {
     if (waitOutcome.status === 'matched') {
       if (waitOutcome.value.kind === 'running') {
         return { ok: true, instanceId }
+      }
+      if (waitOutcome.value.kind === 'error') {
+        return {
+          ok: false,
+          reason: 'timeout',
+          detail: `实例 ${instanceId} 开机失败：页面显示「${waitOutcome.value.detail}」。`,
+        }
       }
       return {
         ok: false,

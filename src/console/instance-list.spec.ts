@@ -491,7 +491,7 @@ describe('createInstanceListActions', () => {
     await actions.listInstances({ refresh: true })
 
     expect(clicked).toEqual(['.refresh-btn'])
-    // 就绪判据要求连续两次观测一致，所以刷新前后各多一次轮询间隔。
+    // 就绪判据要求连续两次观测一致；刷新后统一等一个固定渲染窗口。
     expect(slept).toEqual([200, 1000, 200])
   })
 
@@ -610,10 +610,9 @@ describe('createInstanceListActions', () => {
     const evaluated: string[] = []
     const channel: ConsoleChannel = {
       ...makeChannel(REAL_ROWS),
-      clickAndWaitForResponse: async (selector: string): Promise<boolean> => {
+      click: async (selector: string): Promise<void> => {
         evaluated.push(`click:${selector}`)
         refreshed = true
-        return false
       },
       evaluate: async <Result,>(script: string): Promise<Result> => {
         if (script === buildReadInstanceListReadyScript()) {

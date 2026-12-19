@@ -108,8 +108,9 @@ describe('createAutodlProvider', () => {
       noGpuMode: true,
       timedShutdown: true,
       accessInfo: true,
-      imageSnapshot: false,
+      imageSnapshot: true,
       clone: true,
+      proCreate: true,
     })
     for (const method of [
       'listInstances',

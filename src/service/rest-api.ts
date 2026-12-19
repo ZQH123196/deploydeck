@@ -35,6 +35,20 @@ import {
 } from '../app/instances.js'
 import { teardownPlan as teardownPlanApp, type TeardownCommandResult } from '../app/teardown.js'
 import { readInstanceCredentials } from '../app/credentials.js'
+import {
+  getImage as getImageApp,
+  listImages as listImagesApp,
+  saveImage as saveImageApp,
+  waitForImage as waitForImageApp,
+  type SaveImageCommandOptions,
+  type SaveImageCommandResult,
+} from '../app/images.js'
+import {
+  createProInstance as createProInstanceApp,
+  type CreateProInstanceCommandOptions,
+  type CreateProInstanceCommandResult,
+} from '../app/pro.js'
+import type { PrivateImageSnapshot } from '../domain/image.js'
 import { loginToConsole } from '../app/login.js'
 import { assertTunnelPort, openTunnelForward } from '../app/tunnels.js'
 import { getGuardsStatus, type GuardsStatus } from '../app/guards.js'
@@ -179,6 +193,14 @@ export interface RestApi {
   ): Promise<ExecInstanceResult>
   teardownPlan(planId: string): Promise<TeardownCommandResult>
   readCredentials(instanceId: string): Promise<CredentialsResponse>
+  listImages(): Promise<{ readonly images: readonly PrivateImageSnapshot[] }>
+  getImage(imageUuid: string): Promise<{ readonly image: PrivateImageSnapshot }>
+  saveImage(input: SaveImageCommandOptions): Promise<SaveImageCommandResult>
+  waitForImage(
+    imageUuid: string,
+    input: { readonly timeoutSeconds?: number },
+  ): Promise<{ readonly image: PrivateImageSnapshot }>
+  createProInstance(input: CreateProInstanceCommandOptions): Promise<CreateProInstanceCommandResult>
   startLogin(input: { readonly timeoutSeconds?: number }): Promise<LoginJobView>
   getLogin(loginId: string): Promise<LoginJobView>
   listLogins(): Promise<{ readonly logins: readonly LoginJobView[] }>
@@ -752,6 +774,38 @@ export function createRestApi(options: RestApiOptions): RestApi {
           password: credentials.password,
         }
       }),
+
+    listImages: async () =>
+      await withLease('image-list', commandTimeoutMs, async (deps) => ({
+        images: await listImagesApp(deps),
+      })),
+
+    getImage: async (imageUuid) =>
+      await withLease('image-get', commandTimeoutMs, async (deps) => ({
+        image: await getImageApp(deps, imageUuid),
+      })),
+
+    saveImage: async (input) => {
+      const waitSeconds = input.wait === true ? (input.timeoutSeconds ?? 600) : 0
+      const timeoutMs = Math.max(commandTimeoutMs, waitSeconds * 1000 + 180_000)
+      return await withLease('image-save', timeoutMs, async (deps) =>
+        await saveImageApp(deps, input),
+      )
+    },
+
+    waitForImage: async (imageUuid, input) => {
+      const timeoutMs = Math.max(commandTimeoutMs, (input.timeoutSeconds ?? 600) * 1000 + 120_000)
+      return await withLease('image-wait', timeoutMs, async (deps) => ({
+        image: await waitForImageApp(deps, imageUuid, {
+          ...(input.timeoutSeconds === undefined ? {} : { timeoutSeconds: input.timeoutSeconds }),
+        }),
+      }))
+    },
+
+    createProInstance: async (input) =>
+      await withLease('pro-create', Math.max(commandTimeoutMs, 15 * 60_000), async (deps) =>
+        await createProInstanceApp(deps, input),
+      ),
 
     startLogin: async (input) => {
       const timeoutSeconds = input.timeoutSeconds ?? DEFAULT_LOGIN_TIMEOUT_SECONDS

@@ -74,6 +74,7 @@ function makeCapabilities(overrides: Partial<ProviderCapabilities> = {}): Provid
     accessInfo: true,
     imageSnapshot: false,
     clone: true,
+    proCreate: false,
     ...overrides,
   }
 }

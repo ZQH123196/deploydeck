@@ -9,6 +9,47 @@
 /** 实例列表页。 */
 export const CONSOLE_INSTANCE_LIST_URL = 'https://www.autodl.com/console/instance/list'
 
+/** 容器实例Pro 列表页。 */
+export const CONSOLE_PRO_INSTANCE_LIST_URL = 'https://www.autodl.com/console/instance/pro/list'
+
+/** 容器实例Pro 创建页。从 Pro 列表页点「租用新实例」进入。 */
+export const CONSOLE_PRO_CREATE_URL = 'https://www.autodl.com/create/pro'
+
+/**
+ * 容器实例Pro 创建页的 DOM 事实（2026-12-18 真机页面核对）。
+ *
+ * 创建页的字段顺序：计费方式、选择地区、GPU型号、规格、GPU驱动、GPU数量、
+ * 系统盘、镜像（基础/社区/我的镜像）。本文件登记选择器；页面交互见 `pro.ts`。
+ */
+export const PRO_CREATE_PAGE = {
+  /** 从 Pro 列表页进入创建页的按钮文字。 */
+  rentButtonText: '租用新实例',
+  /** 提交创建。平台没有「仅创建」或「无卡模式」选项。 */
+  createButtonText: '创建并开机',
+  billingPaygText: '按量计费',
+  /** GPU 型号单选项（不是外层 `.el-radio-group.deploy-gpu-select`）。 */
+  gpuModelRadio: 'label.el-radio.deploy-gpu-select',
+  /** 当前选中型号的规格行；每行含规格单选、名称、vCPU、内存、当前价/原价。 */
+  specRow: '.deploy-machine-type-item',
+  specCurrentPrice: '.current-price',
+  specOriginPrice: '.origin-price',
+  imageCustomTabValue: 'customImage',
+  imageSelect: '.el-select.custom-image',
+  imageSelectInput: 'input[placeholder="请选择镜像名称"]',
+  dropdownItem: '.el-select-dropdown__item',
+  imageItemName: '.my-image-item > span:first-child',
+  imageItemHint: '.my-image-item > span.region',
+  configFeeLabel: '配置费用',
+  dailyFeeLabel: '日常费用',
+  balanceLabel: '账户余额',
+  baseDiskText: '基础容量 30 GB',
+  notices: '.el-message, .el-alert, .el-notification',
+  errorNoticeMarkers: ['错误', '失败', '库存', '余额不足', '维护', '异常'],
+} as const
+
+/** 私有镜像页面。 */
+export const CONSOLE_PRIVATE_IMAGE_URL = 'https://www.autodl.com/console/image'
+
 /** 选主机页地址前缀。点「继续」后跳到这里。 */
 export const CONSOLE_CLONE_HOST_URL_PREFIX = 'https://www.autodl.com/cloneInstance'
 
@@ -189,6 +230,7 @@ export const DROPDOWN_ITEM_TEXT = {
   clone: '克隆实例',
   release: '释放实例',
   noGpuPowerOn: '无卡模式开机',
+  saveImage: '保存镜像',
   modifySshPassword: '修改SSH密码',
 } as const
 
@@ -441,3 +483,47 @@ export const TIMED_SHUTDOWN_DIALOG_ELEMENT = {
   /** 页脚第二个按钮是「确定」。第一个是「取消」。 */
   confirmButtonOrdinal: 2,
 } as const
+
+/**
+ * 实例是否属于容器实例Pro。
+ *
+ * Pro 实例 ID 形如 `pro-76576c61fdf1`；标准容器实例 ID 是 `xxxx-xxxx` 十六进制。
+ */
+export function isProInstanceId(instanceId: string): boolean {
+  return /^pro-[0-9a-z]+$/i.test(instanceId)
+}
+
+/**
+ * 按目标实例选择控制台列表页。
+ *
+ * 服务默认固定容器实例列表页。目标实例是 Pro 时改走 Pro 列表页：
+ * 两个产品线的示例/SSH 登录列结构一致，但页面 URL 不同。
+ * 显式覆盖已经指向 Pro 列表页时保留原值。
+ */
+export function resolveConsoleListUrlForInstance(
+  consoleUrl: string | undefined,
+  instanceId: string | undefined,
+): string {
+  try {
+    if (instanceId !== undefined && isProInstanceId(instanceId)) {
+      if (consoleUrl !== undefined) {
+        const parsed = new URL(consoleUrl)
+        if (parsed.pathname.replace(/\/+$/, '') === '/console/instance/pro/list') {
+          return consoleUrl
+        }
+        return new URL('/console/instance/pro/list', parsed.origin).toString()
+      }
+      return CONSOLE_PRO_INSTANCE_LIST_URL
+    }
+    if (consoleUrl !== undefined) {
+      const parsed = new URL(consoleUrl)
+      if (parsed.pathname.replace(/\/+$/, '') === '/console/instance/pro/list') {
+        return new URL('/console/instance/list', parsed.origin).toString()
+      }
+      return consoleUrl
+    }
+  } catch {
+    // 非法 URL 交给上层既有校验；这里只做实例路由。
+  }
+  return consoleUrl ?? CONSOLE_INSTANCE_LIST_URL
+}

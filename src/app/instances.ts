@@ -108,7 +108,7 @@ async function readInstance(
   listInstances: Provider['listInstances'],
   instanceId: string,
 ): Promise<ConsoleInstanceSnapshot> {
-  const snapshots = await listInstances({ refresh: true })
+  const snapshots = await listInstances({ refresh: true, instanceId })
   const snapshot = snapshots.find((candidate) => candidate.instanceId === instanceId)
   if (snapshot === undefined) {
     throw new ConfigError(`控制台实例列表里找不到实例 ${instanceId}，无法执行开关机。`)
@@ -190,7 +190,7 @@ async function requireInstance(
   ports: Pick<SwitchPowerPorts, 'listInstances'>,
   instanceId: string,
 ): Promise<ConsoleInstanceSnapshot> {
-  const snapshots = await ports.listInstances({ refresh: true })
+  const snapshots = await ports.listInstances({ refresh: true, instanceId })
   const snapshot = snapshots.find((candidate) => candidate.instanceId === instanceId)
   if (snapshot === undefined) {
     throw new ConfigError(

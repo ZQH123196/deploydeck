@@ -29,7 +29,7 @@ deploydeck 是一个部署工具箱，不是全自动部署器。它只负责两
 判据：run 成功只保证「实例已获取、SSH 已就绪（`ssh-ready` 步骤通过）」。它不保证业务服务可用。
 引擎不在实例里执行任何使用者的命令。连通性探测归独立动作 `probe`，见 §5.9。
 
-deploydeck 不构建镜像、不管本地部署、不替代 AutoDL 控制台。
+deploydeck 不构建业务依赖镜像内容，但支持对已有实例保存/查询私有镜像，并支持用私有镜像创建容器实例Pro。它不管本地部署、不替代 AutoDL 控制台。
 
 ### 1.1 六个名词
 
@@ -214,6 +214,18 @@ curl -sS -X POST http://127.0.0.1:8787/v1/instances/<instanceId>/exec \
 2. 一条命令超时默认 600 秒（可传 1–600 秒）；超时/会话断开时 `exitCode: null`、`timedOut` 或 `transportFailure` 给出说明；远端非 0 退出码原样返回结构化结果，不包成 HTTP 错误。
 3. 完整输出落 `logPath`（`<状态目录>/shell/<instanceId>/command.log`）。装环境、下载模型这类可能超过 600 秒的任务用 Web PTY。
 4. 使用者自己保证脚本幂等；业务服务是否就绪用使用者自己的判据确认。
+
+### 2.5.1 私有镜像与容器实例Pro（2026-12-18 增加，纯控制台网页自动化）
+
+所有镜像与 Pro 操作只走 AutoDL 控制台网页真实点击/表单/DOM 读取，**不调用任何 AutoDL 公开 API、控制台内部 JSON API 或页面内 localStorage token fetch**。deploydeck 自身 REST 入口保持不变并已纯网页化。
+
+- `GET /v1/images`：打开 `/console/image` 读取「我的镜像」表格 DOM（UUID、名称、大小、状态、基础镜像、创建时间、缓存地区）；状态中文归一为 `finished/saving/failed/unknown`。
+- `GET /v1/images/:imageUuid`：同上列表查找；不存在 404 `IMAGE_NOT_FOUND`。
+- `POST /v1/images`：对已关机实例保存新镜像。请求体 `{ "instanceId": "...", "name": "...", "wait": false, "timeoutSeconds": 600 }`。网页路径：目标实例列表页（标准或 Pro 按实例 ID 前缀自动选择）→ 目标行「更多」→「保存镜像」→ 对话框填写镜像名称并点击「确定」→ 在 `/console/image` 表格轮询新镜像出现。`wait: true` 等待到 finished，失败/超时返回 `IMAGE_SAVE_FAILED`/`IMAGE_SAVE_TIMEOUT`；不覆盖已有镜像名（`IMAGE_NAME_EXISTS`）。
+- `POST /v1/images/:imageUuid/wait`：等待已发起保存的镜像完成（`timeoutSeconds` 可选，默认 600），轮询网页镜像列表。
+- `POST /v1/pro/instances`：用私有镜像创建容器实例Pro。请求体 `{ "imageUuid": "...", "instanceName": "...", "region": "westDC3", "waitForRunning": false, "waitForNoGpu": false, "machineCudaV": 120 }`（region 省略默认 `westDC3` 即西北B区，其他值拒绝；machineCudaV 传 130 表示 CUDA 大于等于 13.0）。纯网页流程：先读 `/console/image` DOM 将 `imageUuid` 映射为镜像名称；Pro 列表页点击「租用新实例」进入 `/create/pro`；点击选择「西北B区」；逐个点击空闲>0 的 GPU 型号读取配置费用，选择最便宜型号/规格；确认 GPU 数量 1、30GB 基础系统盘、按需选择 CUDA；点击「我的镜像」并在下拉中选中镜像名称；点击「创建并开机」；在 Pro 列表页按新实例 ID 确认出现并校验地区文字「西北B区」，可选用「设置名称」改名。无可用型号返回 `PRO_CAPACITY_UNAVAILABLE`。响应含实例 ID/名称/区域/型号/规格/单价/候选列表/镜像名与记录文件 `recordPath`（状态目录 `pro/records/<instanceId>/create.json`；provider 返回实例后即写初始记录，后续等待/开关机失败仍保留记录；provider 返回前失败需到控制台核对）。
+- **平台机制**：Pro 创建按钮只有「创建并开机」，创建后会先有卡运行。不要创建后立即关机：必须等创建后的有卡启动完全进入 `running` 并完成系统盘/SSH/依赖验证后，再用 `POST /v1/instances/:pro-id/power {"action":"off", "mode":"no-gpu"}`（网页点击目标行「关机」→确认）正常关机，再 `POST .../power {"action":"on","mode":"no-gpu"}`（网页点击目标行「更多」→「无卡模式开机」→确认）。2026-12-18 07:15 前「Pro 无卡是平台问题」的结论已撤回：当时混用了 deploydeck REST、手工 curl 与页面内 token fetch 调用控制台内部接口；主人随后手动在控制台网页用同一私有镜像验证 Pro 有卡/无卡均正常。纯网页重试记录见 `docs/refs/autodl/pro-web.md` 与证据目录。若关机后再开机出现「已关机 开机异常」，见 §10.7 处理建议（平台暂时性现象，可等约 5 秒后重试，无卡模式可成功）。
+- **镜像边界**：AutoDL 保存镜像只包含系统盘；标准容器实例的数据盘 `/root/autodl-tmp` 不进入镜像。容器实例Pro 没有数据盘，`/root/autodl-tmp` 只是系统盘上的普通目录（更换镜像/重置系统默认保留其内容）。项目源码运行时从 GitHub 克隆，模型放文件存储（`/root/autodl-fs/models`，Pro 也可见共享网盘），依赖环境放系统盘（例如 `/opt/deploydeps/<project>`），新实例通过项目目录 `.venv` 软链复用依赖。
 
 ### 2.5 接入检查清单
 
@@ -723,6 +735,8 @@ curl -fsS -X POST "$BASE/v1/plans/$plan_id/teardown"
 ├── addresses/<instanceId>/addresses.log  读入口地址命令的完整输出
 ├── creds/<instanceId>/              取凭据时的控制台截图与动作日志
 ├── power/<instanceId>/              开关机截图与动作日志
+├── image/<instanceId>/              镜像保存记录（save-<imageUuid>.json）
+├── pro/records/<instanceId>/create.json  Pro 创建记录（规格/价格/候选/时间）
 ├── switch/<instanceId>/             切换形态截图与动作日志
 ├── tunnel/<instanceId>/             建端口转发时的控制台证据
 ├── status/console/                  状态查询的控制台证据
@@ -812,11 +826,23 @@ deploydeck 靠页面结构定位。页面改版会让全部控制面动作失效
 4. 看 `<状态目录>/runs/<runId>/logs/` 里失败那一步的完整输出。
 5. `GET /v1/health` 看服务是否存活；`GET /v1/pages`/`POST /v1/kill` 处理页面占用。
 
+### 10.7 容器实例Pro 再开机显示「已关机 开机异常」
+
+**现象**：AutoDL 容器实例Pro 运行正常后通过控制台网页正常关机，再次点击有卡或网页开机可能出现「已关机 开机异常」（状态格补充文字）。这是 AutoDL 平台的暂时性现象，不是实例损坏；主人手动把正常机子开机也复现过「开机异常」，随后再次无卡开机即成功。
+
+**处理建议**（详见 `docs/refs/autodl/facts.md` 第 13 节）：
+1. 不要销毁、不要释放，不要立刻判定实例坏了。
+2. 等待约 5 秒后在控制台网页重试开机；无卡模式开机（目标行「更多」→「无卡模式开机」→确认框「确定」）可成功。可多试几次（例如最多 10 次），每次记录时间、状态格原文与页面截图；每次失败后等待约 5 秒再下一次，不连续叠加点击。成功后保持运行中，不再额外关机。
+3. 继续只走 AutoDL 控制台网页真实点击/表单/DOM：禁用 AutoDL 公开 API、控制台内部 JSON API 与页面内 localStorage token fetch；保留 deploydeck 自身 REST 入口；无系统级鼠标/键盘控制；不要加慢速拟人停顿（已回退高速版 `f2e492d`）。
+4. 不操作其他实例、不新建对照；若网页入口找不到或能力不足，停下如实报告。
+
+**教训**：不要把平台暂时性「开机异常」归因成自己的操作或表单速度，不要因此反复改操作方式/加拟人停顿；先确认平台侧的可重试性。相关实测证据见 `/home/zqh/.local/state/deploydeck/evidence/autodl-image-pro-20261218/web-fast-cycle-0925/` 与 `web-human-0853/`。
+
 ## 11. 限制与边界
 
 | 限制 | 说明 |
 |---|---|
-| 平台 | 当前只接入 AutoDL 标准容器实例 |
+| 平台 | 接入 AutoDL 标准容器实例与容器实例Pro（创建/开关机/镜像；Pro 创建天然先有卡） |
 | 控制面 | 走浏览器自动化。页面改版会导致全部控制面动作失效 |
 | 一台实例一个部署单元 | 实例对外只有两个端口 |
 | 克隆配额 | 每天 10 次（界面显示） |

@@ -200,8 +200,7 @@ class PlaywrightConsoleChannel implements PlaywrightChannel {
   /**
    * 点击并等待一次匹配的响应。
    *
-   * 判据：刷新按钮没有可观察的完成信号，但会发一次 `GET /api/v1/instance`。
-   * 等这次响应比固定 sleep 准：响应到了才读表，读到的就是新数据。
+   * 通用能力：点击并等待一次匹配的页面响应，供需要的动作精确等待页面重渲染。
    */
   async clickAndWaitForResponse(
     selector: string,

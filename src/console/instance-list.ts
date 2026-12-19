@@ -578,7 +578,7 @@ export interface InstanceListReadyState {
  * 判据来自控制台实现（2026-12-17 真机核对）：
  * - `.loading-box` 上的 v-loading 会在加载时插入 `.el-loading-mask` 并加 `.is-loading`；
  * - 数据加载完毕后遮罩消失，有数据时出现 `.el-table__row`，空列表出现 `.el-table__empty-block`；
- * - 刚导航完成的页面表格壳先出现，数据行要等 `/api/v1/instance` 返回后才渲染。
+ * - 刚导航完成的页面表格壳先出现，数据行要等页面自己的列表数据加载完成后才渲染。
  * 读之前必须等到「非加载中且已有行或空态块」，否则会把加载中读成空列表。
  */
 export function buildReadInstanceListReadyScript(): string {
@@ -724,12 +724,6 @@ async function waitForInstanceListReady(
  */
 const REFRESH_SETTLE_MS = 1_000
 
-/** 等刷新请求的上限。超过就退回固定等待窗口，不把整轮拖死。 */
-const REFRESH_RESPONSE_TIMEOUT_MS = 10_000
-
-/** 响应到了之后留给前端重渲染的时间，毫秒。 */
-const REFRESH_RENDER_SETTLE_MS = 200
-
 /**
  * 页内直查读不到实例时，最多点几次刷新重读（缺口 3.2）。
  *
@@ -760,7 +754,6 @@ async function refreshInstanceList(
   channel: ConsoleChannel,
   clock: Clock,
   settleMs: number,
-  responseTimeoutMs = REFRESH_RESPONSE_TIMEOUT_MS,
 ): Promise<void> {
   const count = await channel.countVisible(INSTANCE_LIST.refreshButton)
   if (count !== 1) {
@@ -769,16 +762,9 @@ async function refreshInstanceList(
         '页面可能改版，或页面还没有加载到实例列表。',
     )
   }
-  const waited = await channel.clickAndWaitForResponse(
-    INSTANCE_LIST.refreshButton,
-    '/api/v1/instance',
-    responseTimeoutMs,
-  )
-  if (waited) {
-    await clock.sleep(REFRESH_RENDER_SETTLE_MS)
-  } else {
-    await clock.sleep(settleMs)
-  }
+  // 只点击页面刷新按钮；不直接调用任何 AutoDL 接口，也不依赖接口 URL 作为完成信号。
+  await channel.click(INSTANCE_LIST.refreshButton)
+  await clock.sleep(settleMs)
 }
 
 export function createInstanceListActions(context: ConsoleActionContext): InstanceListPort {
@@ -817,10 +803,6 @@ export function createInstanceListActions(context: ConsoleActionContext): Instan
           context.channel,
           clock,
           REFRESH_SETTLE_MS,
-          Math.min(
-            REFRESH_RESPONSE_TIMEOUT_MS,
-            remainingBudgetMs(deadlineMs, clock, context.timeoutMs, '等待刷新响应'),
-          ),
         )
         await waitForInstanceListReady(
           context.channel,
@@ -1003,9 +985,6 @@ export async function readInstanceStatus(
       context.channel,
       clock,
       INSTANCE_STATUS_REFRESH_SETTLE_MS,
-      deadlineMs === null
-        ? REFRESH_RESPONSE_TIMEOUT_MS
-        : Math.min(REFRESH_RESPONSE_TIMEOUT_MS, remaining('等待刷新响应')),
     )
     if (deadlineMs !== null) {
       await waitForInstanceListReady(

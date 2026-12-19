@@ -72,8 +72,9 @@ const DEFAULT_CAPABILITIES: ProviderCapabilities = {
   noGpuMode: false,
   timedShutdown: true,
   accessInfo: true,
-  imageSnapshot: false,
+  imageSnapshot: true,
   clone: true,
+  proCreate: true,
 }
 
 export function makeInstance(
@@ -208,6 +209,77 @@ export class FakeProvider implements Provider {
     }
     this.snapshots = this.snapshots.filter((snapshot) => snapshot.instanceId !== instanceId)
     return { state: 'gone' }
+  }
+
+  async listImages(): Promise<readonly import('../domain/image.js').PrivateImageSnapshot[]> {
+    this.calls.push('listImages')
+    return []
+  }
+
+  async getImage(imageUuid: string): Promise<import('../domain/image.js').PrivateImageSnapshot> {
+    this.calls.push('getImage')
+    const { ImageNotFoundError } = await import('../errors.js')
+    throw new ImageNotFoundError(imageUuid)
+  }
+
+  async saveImage(request: import('../console/ports.js').SaveImageRequest): Promise<import('../domain/image.js').PrivateImageSnapshot> {
+    this.calls.push('saveImage')
+    return {
+      imageUuid: 'image-fake',
+      name: request.imageName,
+      status: 'saving',
+      statusRaw: 'saving',
+      sizeBytes: null,
+      createdAt: null,
+      sourceInstanceId: request.instanceId,
+      sourceDataCenters: [],
+      baseImage: null,
+      progress: null,
+      error: null,
+    }
+  }
+
+  async waitForImage(imageUuid: string): Promise<import('../domain/image.js').PrivateImageSnapshot> {
+    this.calls.push('waitForImage')
+    return {
+      imageUuid,
+      name: 'fake',
+      status: 'finished',
+      statusRaw: 'finished',
+      sizeBytes: 1,
+      createdAt: null,
+      sourceInstanceId: null,
+      sourceDataCenters: [],
+      baseImage: null,
+      progress: 100,
+      error: null,
+    }
+  }
+
+  async createProInstance(request: import('../console/ports.js').ProInstanceCreateRequest): Promise<import('../console/ports.js').ProInstanceCreateResult> {
+    this.calls.push('createProInstance')
+    return {
+      instanceId: 'pro-fake',
+      instanceName: request.instanceName ?? '',
+      regionSign: 'westDC3',
+      regionName: '西北B区',
+      gpuType: 'vGPU-32GB',
+      gpuModelLabel: '4080(S)-32G',
+      specName: '通用型',
+      vcpuRange: '12~18',
+      memoryRange: '60~90',
+      priceYuanPerHour: 1.68,
+      normalPriceYuanPerHour: 1.77,
+      imageName: request.imageName ?? 'deps-v1',
+      imageUuid: request.imageUuid ?? null,
+      cudaVersion: request.machineCudaV === 130 ? '13.0' : '12.0',
+      status: 'running',
+      statusRaw: '运行中',
+      noGpuMode: false,
+      startMode: 'gpu',
+      createdAt: null,
+      consideredCandidates: [],
+    }
   }
 
   async waitUntilReady(instanceId: string, timeoutMs: number): Promise<void> {

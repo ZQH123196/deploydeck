@@ -45,7 +45,7 @@
 - 产出 `logs/traces/trace-20261216074208-e47e-provider-listinstances.zip`（约 1.8 秒，ok）。
 - trace 含 10 张以上 screencast 帧、6 个网络请求（含 `POST .../instance` 200）、30 条控制台消息、DOM 快照；
   `playwright trace actions` 显示 18 个动作，包含 `deploydeck goto`、`deploydeck waitFor .el-table`、
-  `deploydeck clickAndWaitForResponse .refresh-btn`（内部 `Wait for event "response"` 504ms）与 Evaluate。
+  `deploydeck click .refresh-btn`（内部 `Wait for event "response"` 504ms）与 Evaluate。
 - 收尾清理：Chrome 已关闭；profile 副本首次删除遇 `lockfile` EACCES，等待后已手工确认删除干净（e2e 既有收尾竞态，不影响录制功能）。
 
 ## 4. 查看与回放验证（安全入口，headless only）
@@ -59,7 +59,7 @@
   服务进程无子进程、不调用 opener、不创建可见窗口。
 - 用本地 **headless** Chromium（`chromium.launch({ headless: true, executablePath: ... })`，独立临时 profile）
   打开打印出的 URL：页面标题 `Playwright Trace Viewer`、时间线刻度、`deploydeck goto` / `waitFor .el-table` /
-  `clickAndWaitForResponse .refresh-btn` 动作与 Before/After 面板正常渲染，页面 0 个 JS 报错；
+  `click .refresh-btn` 动作与 Before/After 面板正常渲染，页面 0 个 JS 报错；
   本地 `/trace/...` 静态资源与 trace zip 请求均 200（快照 iframe 对 trace 未收录的 autodl 样式表有 404，不影响查看）。
 - 无可见窗口证据：验证前后各取一次 Windows 侧 `Get-Process chrome` 的 PID 与 `MainWindowTitle` 快照，
   两次完全一致（主窗口仍为用户原窗口，无新增 Chrome 进程/窗口）；安全服务进程树只有 tsx 的 node 启动壳，
