@@ -12,10 +12,13 @@ import {
   PRO_RENT_BUTTON_MARKER,
   buildReadProCreateStateScript,
   buildReadProDropdownOptionsScript,
+  PRO_SYSTEM_DISK_BASE_GB,
+  PRO_SYSTEM_DISK_MAX_SIZE_GB,
   chooseCheapestProCandidate,
   createProActions,
   formatProCudaVersion,
   normalizeProRegion,
+  normalizeProSystemDiskSize,
   parseProCreateState,
   parseProDropdownOptions,
 } from './pro.js'
@@ -114,6 +117,11 @@ function createState(overrides: Record<string, unknown> = {}) {
     dailyFeeYuan: 0.1,
     balanceYuan: 15.58,
     hasBaseDisk30Gb: true,
+    diskExpandChecked: false,
+    diskExpandAmountGb: null as number | null,
+    diskExpandCheckboxSelector: 'sel:disk-expand' as string | null,
+    diskExpandInputSelector: null as string | null,
+    systemDiskSizeGb: 30,
     createButton: { text: '创建并开机', disabled: false, selector: 'sel:create' },
     notices: [],
     ...overrides,
@@ -162,6 +170,19 @@ describe('pure Pro web helpers', () => {
     expect(formatProCudaVersion(130)).toBe('13.0')
     expect(formatProCudaVersion(undefined)).toBeUndefined()
     expect(() => formatProCudaVersion(99)).toThrow(ConfigError)
+  })
+
+  it('normalizes Pro system disk total size (30-530GB)', () => {
+    expect(normalizeProSystemDiskSize(undefined)).toBe(PRO_SYSTEM_DISK_BASE_GB)
+    expect(normalizeProSystemDiskSize(30)).toBe(30)
+    expect(normalizeProSystemDiskSize(50)).toBe(50)
+    expect(normalizeProSystemDiskSize(100)).toBe(100)
+    expect(normalizeProSystemDiskSize(PRO_SYSTEM_DISK_MAX_SIZE_GB)).toBe(
+      PRO_SYSTEM_DISK_MAX_SIZE_GB,
+    )
+    expect(() => normalizeProSystemDiskSize(29)).toThrow(ConfigError)
+    expect(() => normalizeProSystemDiskSize(531)).toThrow(ConfigError)
+    expect(() => normalizeProSystemDiskSize(50.5)).toThrow(ConfigError)
   })
 
   it('chooses the cheapest available candidate and rejects empty capacity', () => {
@@ -262,6 +283,7 @@ describe('createProActions via web clicks only', () => {
             },
           ] as Result
         }
+        if (script.includes('document.activeElement') && script.includes('blur')) return true as Result
         if (script.includes(PRO_REGION_READ_MARKER)) return '西北B区' as Result
         if (script.includes(PRO_CREATE_NOTICES_MARKER)) return [] as Result
         if (script.includes('identityTextsOf') && script.includes('statusProgressText')) {
@@ -309,6 +331,10 @@ describe('createProActions via web clicks only', () => {
           return
         }
         if (selector === 'sel:image-select') return
+        if (selector === 'sel:disk-expand') {
+          state = { ...state, diskExpandChecked: true, diskExpandInputSelector: 'sel:disk-input' }
+          return
+        }
         if (selector === 'sel:image-opt') {
           state = { ...state, imageName: 'tts-deps-3proj-20261218' }
           return
@@ -323,7 +349,19 @@ describe('createProActions via web clicks only', () => {
       },
       clickAndWaitForResponse: async () => false,
       countVisible: async () => 1,
-      type: async () => undefined,
+      type: async (selector, text) => {
+        if (selector === 'sel:disk-input') {
+          const amount = Number(text)
+          state = {
+            ...state,
+            diskExpandAmountGb: amount,
+            systemDiskSizeGb: 30 + amount,
+            dailyFeeYuan: 0.89,
+          }
+          return
+        }
+        throw new Error(`unexpected type: ${selector}`)
+      },
       waitFor: async () => undefined,
       waitForGone: async () => undefined,
       screenshot: async () => undefined,
@@ -333,6 +371,7 @@ describe('createProActions via web clicks only', () => {
     const result = await pro.port.createProInstance({
       imageName: 'tts-deps-3proj-20261218',
       region: 'westDC3',
+      systemDiskSizeGb: 100,
       machineCudaV: 130,
     })
     expect(result).toMatchObject({
@@ -341,6 +380,8 @@ describe('createProActions via web clicks only', () => {
       regionName: '西北B区',
       gpuModelLabel: '4080(S)-32G',
       priceYuanPerHour: 1.68,
+      systemDiskSizeGb: 100,
+      dailyFeeYuan: 0.89,
       imageName: 'tts-deps-3proj-20261218',
       imageUuid: null,
       cudaVersion: '13.0',

@@ -16,6 +16,7 @@ export interface CreateProInstanceCommandOptions {
   readonly region?: string
   readonly waitForNoGpu?: boolean
   readonly waitForRunning?: boolean
+  readonly systemDiskSizeGb?: number
   readonly machineCudaV?: number
 }
 
@@ -58,6 +59,9 @@ export async function createProInstance(
         imageUuid: options.imageUuid,
         ...(options.instanceName === undefined ? {} : { instanceName: options.instanceName }),
         ...(options.region === undefined ? {} : { region: options.region }),
+        ...(options.systemDiskSizeGb === undefined
+          ? {}
+          : { systemDiskSizeGb: options.systemDiskSizeGb }),
         ...(options.machineCudaV === undefined ? {} : { machineCudaV: options.machineCudaV }),
       })
       // 先落盘创建结果：后续等待/开关机即使失败，实例 ID 仍有记录。

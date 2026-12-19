@@ -270,6 +270,8 @@ export class FakeProvider implements Provider {
       memoryRange: '60~90',
       priceYuanPerHour: 1.68,
       normalPriceYuanPerHour: 1.77,
+      systemDiskSizeGb: request.systemDiskSizeGb ?? 30,
+      dailyFeeYuan: 0.1,
       imageName: request.imageName ?? 'deps-v1',
       imageUuid: request.imageUuid ?? null,
       cudaVersion: request.machineCudaV === 130 ? '13.0' : '12.0',

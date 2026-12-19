@@ -56,7 +56,7 @@ deploydeck 把这些收敛成一条链路：
 | 单条命令执行（走 SSH exec，不开 PTY） | `POST /v1/instances/:id/exec` | 可用 |
 | 开关机 / 切换形态 | `POST /v1/instances/:id/{power,switch}` | 可用 |
 | 私有镜像保存 / 查询 / 等待完成（纯控制台网页） | `GET/POST /v1/images`、`GET /v1/images/:id`、`POST /v1/images/:id/wait` | 可用（系统盘保存为镜像；数据盘不进镜像） |
-| 容器实例Pro 创建（指定私有镜像、西北B区、最低价；纯控制台网页点击） | `POST /v1/pro/instances` | 可用（创建后默认有卡；无卡需先关机再 `power` `no-gpu`） |
+| 容器实例Pro 创建（指定私有镜像、西北B区、最低价、可选系统盘总容量 30–530GB；纯控制台网页点击） | `POST /v1/pro/instances` | 可用（创建后默认有卡；无卡需先关机再 `power` `no-gpu`） |
 | 连通性探测 / 入口地址 | `POST /v1/instances/:id/probe`、`GET /v1/instances/:id/addresses` | 可用 |
 | SSH 凭据显式读取（confirm + no-store） | `POST /v1/instances/:id/credentials` | 可用 |
 | 本地端口转发 | `POST/GET /v1/tunnels`、`GET /v1/tunnels/:id`、`POST /v1/tunnels/:id/stop` | 可用 |

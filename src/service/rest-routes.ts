@@ -215,6 +215,7 @@ const CreateProInstanceBodySchema = z.strictObject({
   region: z.string().min(1).optional(),
   waitForNoGpu: z.boolean().optional(),
   waitForRunning: z.boolean().optional(),
+  systemDiskSizeGb: z.number().int().min(30).max(530).optional(),
   machineCudaV: z.number().int().min(100).max(999).optional(),
 })
 
@@ -381,6 +382,9 @@ export function registerRestRoutes(app: FastifyInstance, api: RestApi): void {
       ...(body.region === undefined ? {} : { region: body.region }),
       ...(body.waitForNoGpu === undefined ? {} : { waitForNoGpu: body.waitForNoGpu }),
       ...(body.waitForRunning === undefined ? {} : { waitForRunning: body.waitForRunning }),
+      ...(body.systemDiskSizeGb === undefined
+        ? {}
+        : { systemDiskSizeGb: body.systemDiskSizeGb }),
       ...(body.machineCudaV === undefined ? {} : { machineCudaV: body.machineCudaV }),
     })
     return reply.code(201).send(result)

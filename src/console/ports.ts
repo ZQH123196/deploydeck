@@ -259,6 +259,10 @@ export interface ProInstanceCreateResult {
   readonly memoryRange: string
   readonly priceYuanPerHour: number
   readonly normalPriceYuanPerHour: number | null
+  /** 创建时申请的系统盘总容量（GB，含 30GB 基础容量）。 */
+  readonly systemDiskSizeGb: number
+  /** 控制台「日常费用」显示的付费系统盘日费用（元/日）。 */
+  readonly dailyFeeYuan: number | null
   /** 在「我的镜像」下拉中选中的镜像名称。 */
   readonly imageName: string
   /** 请求里的镜像 UUID（仅用于回显；未提供时为 null）。 */
@@ -293,6 +297,17 @@ export interface ProInstanceCreateRequest {
   readonly imageName?: string
   readonly instanceName?: string
   readonly region?: string
+  /**
+   * 系统盘总容量（GB，含 30GB 基础容量）。省略或填 30 不扩容；
+   * 50 / 100 分别表示在页面勾选「扩容」并填写 20 / 70 GB（扩容上限 500 GB）。
+   */
+  readonly systemDiskSizeGb?: number
+  /**
+   * 可选的 GPU 型号优先顺序（页面展示名，如 `['3090-48G', '4090-48G', 'PRO6000-96G']`）。
+   * 提供时按此顺序选择第一个有库存的型号；全部无库存则失败，不降级到未列出的型号。
+   * 省略时沿用原有行为：在所有有库存型号中选最便宜规格。
+   */
+  readonly preferredGpuModels?: readonly string[]
   /** 页面「GPU驱动: 支持CUDA 大于等于」选项，如 120 表示 12.0、130 表示 13.0；省略则保留页面默认值。 */
   readonly machineCudaV?: number
 }

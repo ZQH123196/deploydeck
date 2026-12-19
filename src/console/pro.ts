@@ -50,6 +50,28 @@ import {
 export const PRO_REGION_WEST_DC3 = 'westDC3'
 export const PRO_REGION_WEST_DC3_LABEL = '西北B区'
 
+/** Pro 系统盘基础容量（GB）；扩容输入框填写的是超出此基础容量的 GB 数。 */
+export const PRO_SYSTEM_DISK_BASE_GB = 30
+/** 创建页「扩容」输入框允许的最大扩容容量（GB）。 */
+export const PRO_SYSTEM_DISK_MAX_EXPAND_GB = 500
+/** Pro 系统盘最大总容量（GB）= 基础 30GB + 最大扩容 500GB。 */
+export const PRO_SYSTEM_DISK_MAX_SIZE_GB = PRO_SYSTEM_DISK_BASE_GB + PRO_SYSTEM_DISK_MAX_EXPAND_GB
+
+/** 归一并校验系统盘总容量：省略表示 30GB 基础容量；只接受 30–530 的整数。 */
+export function normalizeProSystemDiskSize(input: number | undefined): number {
+  if (input === undefined) return PRO_SYSTEM_DISK_BASE_GB
+  if (
+    !Number.isInteger(input) ||
+    input < PRO_SYSTEM_DISK_BASE_GB ||
+    input > PRO_SYSTEM_DISK_MAX_SIZE_GB
+  ) {
+    throw new ConfigError(
+      `systemDiskSizeGb 必须是 ${String(PRO_SYSTEM_DISK_BASE_GB)}-${String(PRO_SYSTEM_DISK_MAX_SIZE_GB)} 的整数（总容量 GB，含 30GB 基础容量），当前值：${String(input)}。`,
+    )
+  }
+  return input
+}
+
 /** 页内读取脚本标记（单测按标记分派假通道）。 */
 export const PRO_CREATE_STATE_MARKER = '/* deploydeck-pro-read-create */'
 export const PRO_DROPDOWN_OPTIONS_MARKER = '/* deploydeck-pro-dropdown-options */'
@@ -143,6 +165,11 @@ const ProCreateStateSchema = z.object({
   dailyFeeYuan: z.number().nonnegative().nullable(),
   balanceYuan: z.number().nonnegative().nullable(),
   hasBaseDisk30Gb: z.boolean(),
+  diskExpandChecked: z.boolean(),
+  diskExpandAmountGb: z.number().int().nonnegative().nullable(),
+  diskExpandCheckboxSelector: z.string().nullable(),
+  diskExpandInputSelector: z.string().nullable(),
+  systemDiskSizeGb: z.number().int().positive(),
   createButton: ProCreateButtonSchema.nullable(),
   notices: z.array(z.string()),
 })
@@ -273,6 +300,22 @@ ${buildVerifiedSelectorExpression()}
   const balanceContainer = [...document.querySelectorAll('.coupon')].find(
     (element) => isVisible(element) && clean(element.innerText).includes(cfg.balanceLabel),
   )
+  const diskInfo = [...document.querySelectorAll('.disk-info')].find(isVisible) ?? null
+  const diskCheckbox = diskInfo === null ? null : diskInfo.querySelector('label.el-checkbox')
+  const diskCheckboxInput = diskCheckbox === null ? null : diskCheckbox.querySelector('input')
+  const diskExpandChecked =
+    diskCheckbox !== null &&
+    (diskCheckbox.classList.contains('is-checked') ||
+      (diskCheckboxInput !== null && diskCheckboxInput.checked === true))
+  const diskExpandInput =
+    diskExpandChecked && diskInfo !== null ? diskInfo.querySelector('input.el-input__inner') : null
+  const diskExpandText = diskExpandInput === null ? '' : clean(diskExpandInput.value || '')
+  const diskExpandMatch = /^\\d+$/.test(diskExpandText) ? Number(diskExpandText) : null
+  const diskExpandAmountGb = diskExpandChecked ? diskExpandMatch : null
+  const systemDiskSizeGb =
+    diskExpandChecked && diskExpandMatch !== null
+      ? ${PRO_SYSTEM_DISK_BASE_GB} + diskExpandMatch
+      : ${PRO_SYSTEM_DISK_BASE_GB}
   const buttons = [...document.querySelectorAll('button')].filter(isVisible)
   const createButtonElement =
     buttons.find((button) => clean(button.innerText) === cfg.createButtonText) ?? null
@@ -302,6 +345,11 @@ ${buildVerifiedSelectorExpression()}
               balanceContainer,
           ),
     hasBaseDisk30Gb: (document.body.innerText || '').includes(cfg.baseDiskText),
+    diskExpandChecked,
+    diskExpandAmountGb,
+    diskExpandCheckboxSelector: diskCheckbox === null ? null : toVerifiedSelector(diskCheckbox),
+    diskExpandInputSelector: diskExpandInput === null ? null : toVerifiedSelector(diskExpandInput),
+    systemDiskSizeGb,
     createButton:
       createButtonElement === null
         ? null
@@ -462,6 +510,32 @@ export function chooseCheapestProCandidate(
       a.specName.localeCompare(b.specName),
   )
   return { chosen: sorted[0]!, considered: sorted }
+}
+
+/** 按调用方给出的型号顺序选择第一个有库存的候选；未给顺序时退回选最便宜。 */
+export function chooseProGpuCandidate(
+  candidates: readonly ProGpuCandidate[],
+  preferredGpuModels?: readonly string[],
+): {
+  readonly chosen: ProGpuCandidate
+  readonly considered: readonly ProGpuCandidate[]
+} {
+  const preference = (preferredGpuModels ?? []).map((name) => name.trim()).filter((name) => name.length > 0)
+  if (preference.length === 0) return chooseCheapestProCandidate(candidates)
+  if (candidates.length === 0) {
+    throw new ProCapacityUnavailableError(
+      `容器实例Pro 在${PRO_REGION_WEST_DC3_LABEL}（${PRO_REGION_WEST_DC3}）当前没有可用的指定 GPU 型号：` +
+        `${preference.join('、')}。未创建实例，不降级到其他地区或规格。`,
+    )
+  }
+  for (const name of preference) {
+    const found = candidates.find((candidate) => candidate.gpuModelLabel === name)
+    if (found !== undefined) return { chosen: found, considered: candidates }
+  }
+  throw new ProCapacityUnavailableError(
+    `容器实例Pro 在${PRO_REGION_WEST_DC3_LABEL}（${PRO_REGION_WEST_DC3}）指定 GPU 型号均无可用库存：` +
+      `${preference.join('、')}。未创建实例，不降级到其他地区或规格。`,
+  )
 }
 
 function pickCheapestSpec(specs: readonly ProSpecState[]): ProSpecState | undefined {
@@ -682,6 +756,8 @@ export function createProActions(context: ConsoleActionContext): ProActions {
     request: ProInstanceCreateRequest,
   ): Promise<ProInstanceCreateResult> => {
     const regionCode = normalizeProRegion(request.region)
+    const requestedDiskSizeGb = normalizeProSystemDiskSize(request.systemDiskSizeGb)
+    const requestedExpandGb = requestedDiskSizeGb - PRO_SYSTEM_DISK_BASE_GB
     const cudaTarget = formatProCudaVersion(request.machineCudaV)
     const imageUuid = request.imageUuid?.trim() ?? ''
     const imageNameInput = request.imageName?.trim() ?? ''
@@ -761,9 +837,29 @@ export function createProActions(context: ConsoleActionContext): ProActions {
           '未创建实例，不降级到其他地区或规格。',
       )
     }
+    const preference = (request.preferredGpuModels ?? [])
+      .map((name) => name.trim())
+      .filter((name) => name.length > 0)
+    let modelsToEvaluate: readonly ProGpuModelState[] = availableModels
+    if (preference.length > 0) {
+      const matched: ProGpuModelState[] = []
+      for (const name of preference) {
+        const model = state.gpuModels.find((candidate) => candidate.name === name)
+        if (model !== undefined && model.idle > 0) matched.push(model)
+      }
+      if (matched.length === 0) {
+        throw new ProCapacityUnavailableError(
+          `容器实例Pro 在${PRO_REGION_WEST_DC3_LABEL}（${PRO_REGION_WEST_DC3}）指定 GPU 型号均无可用库存：` +
+            `${preference.join('、')}；页面库存：` +
+            `${state.gpuModels.map((model) => `${model.name}(${String(model.idle)}/${String(model.total)})`).join('、')}。` +
+            '未创建实例，不降级到其他地区或规格。',
+        )
+      }
+      modelsToEvaluate = matched
+    }
 
     const candidates: ProGpuCandidate[] = []
-    for (const model of availableModels) {
+    for (const model of modelsToEvaluate) {
       const selectedModel = state.gpuModels.find((candidate) => candidate.name === model.name)
       if (selectedModel?.checked !== true) {
         await channel.click(requireSelector(model.selector, `GPU型号「${model.name}」`))
@@ -795,7 +891,7 @@ export function createProActions(context: ConsoleActionContext): ProActions {
       }
       candidates.push(candidate)
     }
-    const selection = chooseCheapestProCandidate(candidates)
+    const selection = chooseProGpuCandidate(candidates, preference)
     const chosen = selection.chosen
     const chosenModel = state.gpuModels.find((model) => model.name === chosen.gpuModelLabel)
     if (chosenModel === undefined) {
@@ -845,6 +941,35 @@ export function createProActions(context: ConsoleActionContext): ProActions {
     )
     if (!state.hasBaseDisk30Gb) {
       throw new HumanRequiredError('创建页系统盘未显示「基础容量 30 GB」，已停止创建，请人工核对页面。')
+    }
+    if (requestedExpandGb > 0) {
+      if (!state.diskExpandChecked || state.diskExpandAmountGb !== requestedExpandGb) {
+        if (!state.diskExpandChecked) {
+          const checkboxSelector = requireSelector(state.diskExpandCheckboxSelector, '系统盘扩容复选框')
+          await channel.click(checkboxSelector)
+          state = await waitForCreateState(
+            '等待系统盘扩容容量输入框出现',
+            (current) => current.diskExpandChecked && current.diskExpandInputSelector !== null,
+          )
+        }
+        const expandInputSelector = requireSelector(
+          state.diskExpandInputSelector,
+          '系统盘扩容容量输入框',
+        )
+        await channel.type(expandInputSelector, String(requestedExpandGb))
+        await channel.evaluate<boolean>(
+          "(() => { const element = document.activeElement; if (element !== null && typeof element.blur === 'function') { element.blur(); } return true })()",
+        )
+        state = await waitForCreateState(
+          `等待系统盘扩容容量回读为 ${String(requestedExpandGb)} GB`,
+          (current) =>
+            current.diskExpandChecked && current.diskExpandAmountGb === requestedExpandGb,
+        )
+      }
+    } else if (state.diskExpandChecked) {
+      throw new ConsoleParseError(
+        '创建页系统盘意外处于扩容状态，请求为 30 GB 基础容量，已停止提交。',
+      )
     }
     await screenshot('pro-web-03-cheapest-gpu.png')
 
@@ -919,6 +1044,16 @@ export function createProActions(context: ConsoleActionContext): ProActions {
     }
     if (state.imageName !== imageName) {
       throw new ConsoleParseError(`提交前复核失败：镜像名称为「${state.imageName}」，不是「${imageName}」。`)
+    }
+    if (
+      state.diskExpandChecked !== (requestedExpandGb > 0) ||
+      (requestedExpandGb > 0 && state.diskExpandAmountGb !== requestedExpandGb) ||
+      state.systemDiskSizeGb !== requestedDiskSizeGb
+    ) {
+      throw new ConsoleParseError(
+        `提交前复核失败：系统盘为 ${String(state.systemDiskSizeGb)} GB（扩容勾选=${String(state.diskExpandChecked)}，扩容容量=${String(state.diskExpandAmountGb)} GB），` +
+          `期望 ${String(requestedDiskSizeGb)} GB。`,
+      )
     }
     const createButton = state.createButton
     if (createButton === null) {
@@ -1032,6 +1167,8 @@ export function createProActions(context: ConsoleActionContext): ProActions {
       memoryRange: chosen.memoryRange,
       priceYuanPerHour: chosen.priceYuanPerHour,
       normalPriceYuanPerHour: chosen.normalPriceYuanPerHour,
+      systemDiskSizeGb: requestedDiskSizeGb,
+      dailyFeeYuan: state.dailyFeeYuan,
       imageName,
       imageUuid: imageUuid.length > 0 ? imageUuid : null,
       cudaVersion: state.cudaValue,

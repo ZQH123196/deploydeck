@@ -104,6 +104,8 @@ const sampleProCreate = {
   specName: '通用型',
   priceYuanPerHour: 1.68,
   normalPriceYuanPerHour: 1.77,
+  systemDiskSizeGb: 30,
+  dailyFeeYuan: 0.1,
   imageUuid: 'image-new',
   status: 'running',
   statusRaw: 'running',
@@ -481,13 +483,19 @@ describe('REST：资源端点成功路径', () => {
 
     const created = await jsonRequest(`${handle.url}/v1/pro/instances`, {
       method: 'POST',
-      body: { imageUuid: 'image-new', instanceName: 'deps-probe', region: 'westDC3' },
+      body: {
+        imageUuid: 'image-new',
+        instanceName: 'deps-probe',
+        region: 'westDC3',
+        systemDiskSizeGb: 100,
+      },
     })
     expect(created.status).toBe(201)
     expect(api.createProInstance).toHaveBeenCalledWith({
       imageUuid: 'image-new',
       instanceName: 'deps-probe',
       region: 'westDC3',
+      systemDiskSizeGb: 100,
     })
   })
 })
