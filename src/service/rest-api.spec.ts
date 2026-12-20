@@ -380,9 +380,11 @@ describe('REST API：共享依赖工厂', () => {
     const captured: unknown[] = []
     const fakeGate = {} as never
     const consolePage = { targetId: 'PAGE-1' }
+    const onServicePageTarget = (): void => undefined
     const factory = createServiceDepsFactory({
       accessGate: fakeGate,
       consolePage,
+      onServicePageTarget,
       createDependencies: (options) => {
         captured.push(options)
         return {} as AppDependencies
@@ -395,6 +397,7 @@ describe('REST API：共享依赖工厂', () => {
     expect(captured[0]).toMatchObject({
       accessGate: fakeGate,
       consolePage,
+      onServicePageTarget,
       keepPage: true,
       pageBinding: 'dedicated',
       backgroundLaunch: true,

@@ -70,15 +70,31 @@ agent 侧的接法：设置 `DEPLOYDECK_MCP=1` 后调用服务 `POST /mcp`（Str
 `GET /v1/mcp/status` 查看开关与会话数）；`tools/call` 会占用页面协调器租约，
 调用记录落对应动作目录的 `mcp/calls.jsonl`。旧 stdio `deploydeck mcp` 已删除（ADR-0009）。
 
-## trace 录制与回看（`DEPLOYDECK_TRACE=1`）
+## trace 录制与回看（`DEPLOYDECK_TRACE`，默认开启）
 
-默认关闭。开关是环境变量 `DEPLOYDECK_TRACE`：未设置或 `0` 关闭，`1` 打开；其它值装配期抛
-`ConfigError`（退出码 2）。打开后，控制台动作会额外产出 Playwright trace，落证据目录的 `traces/`：
+默认开启，方便关键时刻查验与复现；单测或特殊排查时设 `DEPLOYDECK_TRACE=0` 关闭。
+开关是环境变量 `DEPLOYDECK_TRACE`：未设置或 `1` 开启，`0` 关闭；其它值装配期抛
+`ConfigError`（退出码 2）。每次控制台动作会额外产出 Playwright trace：
+
+**部署目录归档（推荐，正式部署默认）**：设置 `DEPLOYDECK_DEPLOY_DIR=<部署目录>` 时，所有动作的 trace
+统一归档到 `<部署目录>/traces/`：
+
+```text
+<部署目录>/traces/
+├── index.jsonl                 增量步骤索引，可提交进 git（id/label/起止/状态/相对路径/sizeBytes，脱敏）
+└── raw/
+    └── <traceId>-<label>.zip   Playwright trace（时间线、截图、DOM 快照、网络、控制台、动作分组；敏感，gitignore）
+```
+
+- `traces/index.jsonl`：只含动作名、起止时刻、状态、相对路径与 `sizeBytes`，不含敏感正文或 Cookie，可提交。
+- `traces/raw/*.zip`：原始 trace 含截图/DOM/网络/登录态，必须写入 `.gitignore`，严禁提交。
+
+**状态目录兜底布局（未设置部署目录时）**：
 
 ```text
 <证据目录>/traces/
-├── index.jsonl                 一行一次录制（id/label/起止/actionStatus/traceStatus/traceFile/traceError）
-└── <traceId>-<label>.zip       Playwright trace（时间线、截图、DOM 快照、网络、控制台、动作分组）
+├── index.jsonl                 一行一次录制（id/label/起止/actionStatus/traceStatus/traceFile/traceError/sizeBytes）
+└── <traceId>-<label>.zip       Playwright trace（敏感，不提交）
 ```
 
 证据目录与动作对应关系见 [状态目录布局](../../state-layout.md) 第 2.3 节；要点：
@@ -86,6 +102,12 @@ agent 侧的接法：设置 `DEPLOYDECK_MCP=1` 后调用服务 `POST /mcp`（Str
 - `run` → `runs/<runId>/traces/`（整次 run 一份，provider 调用为内部分组）
 - `power`/`switch`/`creds`/`tunnel`/`shell` → `<动作名>/<instanceId>/traces/`
 - `status`/`balance`/`idle-guard`/`plan-guard`/`login`/MCP → 各自固定证据目录的 `traces/`（不写 `runs/` 根）
+
+**超过 1 GiB 自动提示清理（只提示不删除）**：每次录制落盘后与服务启动时统计 trace 目录总字节数与文件数；
+超过 `1 GiB`（`DEPLOYDECK_TRACE_STORAGE_WARN_BYTES` 可覆盖）时打 `console.trace.storage_warning` warning 日志。
+`GET /v1/health` 按需统计并在超阈值时返回 `traceStorageWarning`（含当前占用、阈值、路径、文件数、最旧 zip 清单
+与手动清理建议；健康轮询不重复打 warning 日志）。只提示不自动删除；按提示只手动删旧 zip
+（部署目录下为 `traces/raw/*.zip`），保留 `traces/index.jsonl`，不要删除整个 `traces/` 目录。
 
 怎么工作：
 
@@ -111,7 +133,8 @@ Chromium/Windows 窗口、不得触碰用户 profile 或抢前台。原因：Pla
 
 ```bash
 # 图形回看：只监听 127.0.0.1 并打印 URL；服务不调用任何 opener、不启动子进程/浏览器窗口
-./node_modules/.bin/tsx scripts/serve-trace.ts <证据目录>/traces/<file>.zip
+./node_modules/.bin/tsx scripts/serve-trace.ts <部署目录>/traces/raw/<file>.zip
+# 状态目录兜底布局：./node_modules/.bin/tsx scripts/serve-trace.ts <证据目录>/traces/<file>.zip
 # 把打印出的地址复制到你自己的浏览器打开；Ctrl-C 结束
 
 # 命令行检查（离线，不启动浏览器）
@@ -143,7 +166,8 @@ Trace Viewer 里可以按时间线回放整段动作、看每个动作前后的�
   3. trace 的 DOM 快照只在 Playwright 记录到的 Evaluate 等动作上，原始 CDP 点击没有独立快照，但前后紧邻的
      Evaluate 快照、screencast 帧与 `deploydeck click ...` 分组足以回看。
 - 注意事项：trace 录的是浏览器上下文，可能包含同上下文其它标签页的活动；DOM/截图/网络/控制台可能含登录态或实例信息，
-  状态目录与 trace 按敏感证据保存，不提交、不外发。当前不做自动清理，由人按需删除。
+  状态目录与 trace 按敏感证据保存，不提交、不外发。原始 zip 进 `.gitignore`；索引 `traces/index.jsonl` 可提交。
+  >1 GiB 只在日志与 `/v1/health` 的 `traceStorageWarning` 中提示，不自动删除，由人按提示清理。
 
 ## 实测结论
 

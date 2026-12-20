@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { ConfigError } from '../errors.js'
 import { CONSOLE_INSTANCE_LIST_URL } from '../console/selectors.js'
+import { DEFAULT_TRACE_STORAGE_WARN_BYTES } from '../console/trace-storage.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -365,20 +366,55 @@ export function resolveMcpEnabled(env: NodeJS.ProcessEnv = process.env): boolean
 }
 
 /**
- * 控制台动作 Playwright trace 录制的开关。默认 false。
+ * 控制台动作 Playwright trace 录制的开关。默认开启。
  *
- * 只在排查与优化控制台动作时打开：每个控制台动作/范围会多一份 trace.zip（截图与 DOM 快照）。
+ * 默认录制方便关键时刻查验与复现；显式 `DEPLOYDECK_TRACE=0` 可关闭（单测或特殊排查时用）。
  * 与 `DEPLOYDECK_MCP` 一样只接受 1 或 0，非法值启动/装配即失败，不猜。
  */
 export function resolveConsoleTraceEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = (env['DEPLOYDECK_TRACE'] ?? '').trim()
   if (raw.length === 0) {
-    return false
+    return true
   }
   if (raw !== '1' && raw !== '0') {
     throw new ConfigError(`DEPLOYDECK_TRACE 只接受 1 或 0，当前值：${raw}`)
   }
   return raw === '1'
+}
+
+/**
+ * 部署目录路径。给出时，Playwright trace 归档到 `<部署目录>/traces/`（`index.jsonl` + `raw/*.zip`）。
+ *
+ * 缺省不设置：trace 保持状态目录证据目录下的兜底布局。
+ * 只读取路径，不检查目录存在与否（由录制器按需创建 traces/）。
+ */
+export function resolveTraceDeployDir(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const raw = (env['DEPLOYDECK_DEPLOY_DIR'] ?? '').trim()
+  return raw.length > 0 ? raw : undefined
+}
+
+/**
+ * Playwright trace 磁盘占用告警阈值，字节。默认 1 GiB。
+ *
+ * 超过阈值只提示（日志 + `/v1/health` 的 `traceStorageWarning`），不自动删除。
+ */
+export function resolveTraceStorageWarnBytes(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = (env['DEPLOYDECK_TRACE_STORAGE_WARN_BYTES'] ?? '').trim()
+  if (raw.length === 0) {
+    return DEFAULT_TRACE_STORAGE_WARN_BYTES
+  }
+  if (!/^\d+$/.test(raw)) {
+    throw new ConfigError(
+      `DEPLOYDECK_TRACE_STORAGE_WARN_BYTES 必须是正整数（字节），当前值：${raw}`,
+    )
+  }
+  const value = Number(raw)
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new ConfigError(
+      `DEPLOYDECK_TRACE_STORAGE_WARN_BYTES 必须是正整数（字节），当前值：${raw}`,
+    )
+  }
+  return value
 }
 
 /**

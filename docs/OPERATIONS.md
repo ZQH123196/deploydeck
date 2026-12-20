@@ -252,6 +252,11 @@ pnpm build
 ## 3.1 常驻服务
 
 由 pm2 托管，监听 `127.0.0.1:8787`。所有动作共用一个控制台页面，一次只跑一条；页面归服务所有。
+服务页面 id 持久化在 `<状态目录>/console/service-page.json`：重启或崩溃后再启动会优先认领已有的
+AutoDL 控制台标签页（地址不同才导航），不会每次重建留下重复标签页。服务启动时与
+`POST /v1/pages/cleanup` 会回收专用 Chrome 内多余的 AutoDL 控制台标签页（只限控制台域名、非当前服务页，
+支持 `dryRun`）；其它域名与日常浏览器不碰。**单入口约定：所有控制台动作统一经 deploydeck 常驻服务执行，
+不要绕开服务另起脚本或会话打开控制台标签页。**
 
 ```bash
 pm2 delete deploydeck-guard deploydeck-idle-guard   # 旧的三应用形态，升级后删掉
@@ -331,30 +336,48 @@ curl -sS http://127.0.0.1:8787/v1/login/<loginId>
 | `DEPLOYDECK_PTY_IDLE_TIMEOUT_MS` | `600000` | Web PTY 空闲超时（毫秒） |
 | `DEPLOYDECK_PTY_SESSION_TIMEOUT_MS` | `7200000` | Web PTY 单会话最长存活时间（毫秒） |
 | `DEPLOYDECK_MCP` | 未设置（关闭） | 置 `1` 启用 `/mcp` Streamable HTTP |
-| `DEPLOYDECK_TRACE` | 未设置（关闭） | 置 `1` 录制 Playwright trace（落证据目录 `traces/`，见 4.3） |
+| `DEPLOYDECK_TRACE` | `1`（默认开启） | 录制 Playwright trace；置 `0` 关闭（单测或特殊排查用） |
+| `DEPLOYDECK_DEPLOY_DIR` | 未设置 | 部署目录；设置后 trace 归档到 `<部署目录>/traces/`（`index.jsonl` 与 `raw/*.zip`），未设置时落状态目录证据目录兜底布局 |
+| `DEPLOYDECK_TRACE_STORAGE_WARN_BYTES` | `1073741824`（1 GiB） | trace 目录占用告警阈值，字节。超过只提示清理，不自动删除 |
 | `DEPLOYDECK_CONSOLE_INSTANCE_LIST_URL` | AutoDL 控制台实例列表默认地址 | 可选覆盖控制台实例列表页（Pro/容器实例两产品线不同） |
 
 判据：`DEPLOYDECK_BALANCE_WARN_BELOW_YUAN` 没有默认值。不配置时 plan-guard 启动即报错（`CONFIG_INVALID`，服务启动失败）。
 
-### 4.3 控制台动作 trace 录制（调试）
+### 4.3 控制台动作 trace 录制（默认开启）
 
-排查控制台动作（选择器失效、点击没生效、接口返回异常）时，可临时设置 `DEPLOYDECK_TRACE=1` 后重启服务：
+正式部署默认录制 Playwright trace，方便关键时刻查验与复现。特殊排查或单测要关闭时设置
+`DEPLOYDECK_TRACE=0` 后重启服务（`pm2 restart deploydeck-service --update-env`）。
 
-```bash
-DEPLOYDECK_TRACE=1 pm2 restart deploydeck-service --update-env
+部署目录关联（推荐）：启动服务时设置 `DEPLOYDECK_DEPLOY_DIR=<部署目录>`，所有动作的 trace 归档到
+`<部署目录>/traces/`：
+
+```text
+<部署目录>/traces/
+├── index.jsonl              轻量步骤索引（动作名、起止时刻、状态、相对路径、大小；脱敏）
+└── raw/
+    └── <traceId>-<label>.zip  Playwright trace（截图/DOM/网络/登录态，敏感）
 ```
 
-之后每次控制台动作在对应证据目录下产出 `traces/<traceId>-<label>.zip` 与追加的 `traces/index.jsonl`：
+- `traces/index.jsonl` 可提交进 git（只含动作名、时刻、状态、相对路径与 `sizeBytes`，不含敏感正文/Cookie）。
+- `traces/raw/*.zip` 写入 `.gitignore`，严禁提交；含 DOM、截图、网络与控制台输出，按敏感证据保存。
+- 未设置部署目录时保持状态目录兜底布局：每个动作证据目录下 `traces/index.jsonl` 与 `traces/<traceId>-<label>.zip`：
+  - run：`<状态目录>/runs/<runId>/traces/`
+  - 单动作：`<状态目录>/<动作名>/<instanceId>/traces/`（如 `power/`、`switch/`、`creds/`、`tunnel/`、`shell/`）
+  - 只读/守护/会话：`status/console/traces/`、`balance/console/traces/`、`idle-guard/rounds/traces/`、`plan-guard/console/traces/`、`login/session/traces/`、`mcp/session/traces/`
 
-- run：`<状态目录>/runs/<runId>/traces/`
-- 单动作：`<状态目录>/<动作名>/<instanceId>/traces/`（如 `power/`、`switch/`、`creds/`、`tunnel/`、`shell/`）
-- 只读/守护/会话：`status/console/traces/`、`balance/console/traces/`、`idle-guard/rounds/traces/`、`plan-guard/console/traces/`、`login/session/traces/`、`mcp/session/traces/`
+**磁盘占用提示（> 1 GiB）**：每次录制落盘后与服务启动时会统计 trace 目录总字节数与文件数，超过 `1 GiB`
+（可用 `DEPLOYDECK_TRACE_STORAGE_WARN_BYTES` 覆盖）时打 `console.trace.storage_warning` warning 日志。
+同时 `GET /v1/health` 按需统计并在超阈值时返回 `traceStorageWarning`（含 `currentBytes`、`thresholdBytes`、
+`tracePath`、`fileCount`、`zipCount`、`oldestZips`、`cleanupHint`；健康轮询不重复打 warning 日志）。
+**只提示不自动删除**：请按提示手动只删最旧 zip（部署目录下为 `traces/raw/*.zip`），保留 `traces/index.jsonl`，
+不要删整个 `traces/` 目录。
 
 本机查看（不需要启动服务；**不自动打开浏览器或可见窗口**）：
 
 ```bash
 # 图形回看：只启动本地只读服务并打印 URL，不调用系统 opener、不拉起任何浏览器窗口
-./node_modules/.bin/tsx scripts/serve-trace.ts <状态目录>/runs/<runId>/traces/<file>.zip
+./node_modules/.bin/tsx scripts/serve-trace.ts <部署目录>/traces/raw/<file>.zip
+# 状态目录兜底布局：./node_modules/.bin/tsx scripts/serve-trace.ts <状态目录>/runs/<runId>/traces/<file>.zip
 # 把打印出的 http://127.0.0.1:<port>/trace/index.html?... 地址复制到你自己的浏览器打开
 
 # 命令行检查（离线，不启动浏览器）
@@ -372,7 +395,7 @@ PowerShell `Start` 打开 Windows 默认浏览器；不带参数则会拉起 Pla
 不提供对真实控制台的动作重放；`playwright trace snapshot` 离线 DOM 查询需另装匹配的 Playwright headless 浏览器，
 且只以 headless 运行（`--serve` 也只打印 URL）。自动验证一律 headless，不得打开用户浏览器或可见窗口。
 录制失败只写入 `index.jsonl`（`traceStatus: "failed"`）与 error 日志，不改变原动作结果/错误。
-trace 含 DOM/截图/网络，可能含登录态，按敏感证据保存，用完删除；默认关闭，长期开启会持续占用磁盘。
+trace 含 DOM/截图/网络，可能含登录态，按敏感证据保存；不自动删除，按健康接口/日志提示手动清理。
 
 ### 4.4 确认配置
 
@@ -596,7 +619,7 @@ curl -sS -X POST http://127.0.0.1:8787/v1/instances/<instanceId>/credentials \
 
 | 方法 | 路径 | 作用 | 需要控制台 |
 |---|---|---|---|
-| `GET` | `/v1/health` | 服务状态/pid/版本 | 否 |
+| `GET` | `/v1/health` | 服务状态/pid/版本/启动时刻/trace 占用告警 `traceStorageWarning` | 否 |
 | `GET` | `/v1/profiles` | 列出全部部署配置 | 否 |
 | `POST` | `/v1/plans` | 创建计划（授权窗口） | 否 |
 | `GET` | `/v1/plans` / `/v1/plans/:id` | 查看计划；`balance=true` 显式读余额 | 带 balance 时需要 |
@@ -616,7 +639,7 @@ curl -sS -X POST http://127.0.0.1:8787/v1/instances/<instanceId>/credentials \
 | `GET` | `/v1/guards` | guard 配置/状态（只读） | 否 |
 | `POST` | `/v1/guards/{plan-guard,idle-guard}/run` | 单轮 guard 巡检（会真实执行） | 是 |
 | `GET/POST/DELETE` | `/mcp`、`GET /v1/mcp/status` | MCP Streamable HTTP（默认关闭） | 是 |
-| `GET` | `/v1/pages`、`POST /v1/kill` | 页面清单 / 中止当前占用者 | 是 |
+| `GET/POST` | `/v1/pages`、`POST /v1/pages/cleanup`、`POST /v1/kill` | 页面清单 / 安全回收重复控制台页（`dryRun`）/ 中止当前占用者 | 是 |
 | `GET/POST` | `/v1/access/status`、`/v1/access/permit` | 访问额度查询 / 固定追加 1000 | 否 |
 
 `ledger` 完整读取与 `plan extend` 原本就是未实现占位，不提供独立端点；账本摘要见 `GET /v1/status`。
@@ -742,10 +765,13 @@ curl -fsS -X POST "$BASE/v1/plans/$plan_id/teardown"
 ├── status/console/                  状态查询的控制台证据
 ├── balance/console/                 余额读取的控制台证据
 ├── login/session/                   登录会话的控制台证据
+├── console/service-page.json        服务持有的控制台页面 id（重启后复用）
 ├── console/session/                 其它服务级控制台会话证据
 ├── mcp/session/                     MCP 会话的调用日志与 traces
 ├── plan-guard/console/              plan-guard 无常驻 run 目录时的证据
-├── <证据目录>/traces/               DEPLOYDECK_TRACE=1 时的 trace.zip 与 index.jsonl
+├── <证据目录>/traces/               trace 兜底布局（未配置部署目录时）：zip 与 index.jsonl
+├── <部署目录>/traces/index.jsonl    配置 DEPLOYDECK_DEPLOY_DIR 时：轻量步骤索引（可提交）
+├── <部署目录>/traces/raw/*.zip      配置 DEPLOYDECK_DEPLOY_DIR 时：原始 trace（gitignore，敏感）
 ├── ledger.jsonl                     账本，只追加
 ├── access/events.jsonl              控制台访问与许可事件
 ├── idle-guard/next-access.json      空闲退避的下一次访问时刻

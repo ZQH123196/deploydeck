@@ -94,6 +94,39 @@ describe('deploydeck 服务：端口入口', () => {
     expect(body['status']).toBe('ok')
     expect(body['pid']).toBe(process.pid)
     expect(body['version']).toBe('test')
+    expect(body['traceStorageWarning']).toBeNull()
+  })
+
+  it('健康检查返回 traceStorageWarning（超阈值时含占用、阈值、路径与清理建议）', async () => {
+    const warning = {
+      currentBytes: 2048,
+      thresholdBytes: 1024,
+      tracePath: '/tmp/deploy/r01/traces',
+      fileCount: 2,
+      zipCount: 1,
+      oldestZips: [
+        {
+          path: '/tmp/deploy/r01/traces/raw/old.zip',
+          bytes: 2048,
+          modifiedAt: '2026-12-20T00:00:00.000Z',
+        },
+      ],
+      cleanupHint: '仅删除 traces/raw/*.zip，保留 traces/index.jsonl。',
+    }
+    const handle = await startHttpService({
+      host: '127.0.0.1',
+      port: 0,
+      meta: { version: 'test', startedAt: '2026-12-20T00:00:00+08:00' },
+      traceStorage: async () => warning,
+    })
+    handles.push(handle)
+
+    const response = await fetch(`${handle.url}/v1/health`)
+    expect(response.status).toBe(200)
+    expect((await response.json()) as Record<string, unknown>).toMatchObject({
+      status: 'ok',
+      traceStorageWarning: warning,
+    })
   })
 
   it('旧 /v1/exec 契约已删除：任何方法都返回 404', async () => {
@@ -241,6 +274,79 @@ describe('deploydeck 服务：页面清单与中止', () => {
         },
       ],
     })
+  })
+
+  it('pages cleanup 支持 dryRun 与执行模式，并校验请求体', async () => {
+    const calls: boolean[] = []
+    const result = {
+      dryRun: false,
+      chromeRunning: true,
+      servicePageId: 'SERVICE',
+      totalPages: 3,
+      duplicates: [{ id: 'DUP', url: 'https://www.autodl.com/console/image' }],
+      closed: [],
+      failed: [],
+    }
+    const handle = await startHttpService({
+      host: '127.0.0.1',
+      port: 0,
+      meta: { version: 'test', startedAt: '2026-12-20T00:00:00+08:00' },
+      pages: {
+        list: async () => ({ chromeRunning: true, pages: [] }),
+        cleanup: async ({ dryRun }) => {
+          calls.push(dryRun)
+          return { ...result, dryRun }
+        },
+      },
+    })
+    handles.push(handle)
+
+    const empty = await fetch(`${handle.url}/v1/pages/cleanup`, { method: 'POST' })
+    expect(empty.status).toBe(200)
+    expect(((await empty.json()) as Record<string, unknown>)['dryRun']).toBe(false)
+
+    const dry = await fetch(`${handle.url}/v1/pages/cleanup`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ dryRun: true }),
+    })
+    expect(dry.status).toBe(200)
+    expect(((await dry.json()) as Record<string, unknown>)['dryRun']).toBe(true)
+    expect(calls).toEqual([false, true])
+
+    const badField = await fetch(`${handle.url}/v1/pages/cleanup`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ dryRun: true, extra: 1 }),
+    })
+    expect(badField.status).toBe(400)
+    expect(((await badField.json()) as { error: { code: string } }).error.code).toBe('CONFIG_INVALID')
+
+    const badType = await fetch(`${handle.url}/v1/pages/cleanup`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ dryRun: 'yes' }),
+    })
+    expect(badType.status).toBe(400)
+
+    const badJson = await fetch(`${handle.url}/v1/pages/cleanup`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{not json',
+    })
+    expect(badJson.status).toBe(400)
+
+    const badContentType = await fetch(`${handle.url}/v1/pages/cleanup`, {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain' },
+      body: '{}',
+    })
+    expect(badContentType.status).toBe(415)
+  })
+
+  it('没配置 cleanup 时 /v1/pages/cleanup 返回 404', async () => {
+    const handle = await start()
+    expect((await fetch(`${handle.url}/v1/pages/cleanup`, { method: 'POST' })).status).toBe(404)
   })
 
   it('kill 中止当前占用者并回传它', async () => {

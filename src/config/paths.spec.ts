@@ -12,6 +12,8 @@ import {
   resolveConfigDir,
   resolveConsoleInstanceListUrl,
   resolveConsoleTraceEnabled,
+  resolveTraceDeployDir,
+  resolveTraceStorageWarnBytes,
   resolvePtyServiceLimits,
   resolveServiceAllowedOrigins,
   resolveStateDir,
@@ -73,15 +75,33 @@ describe('专用 Chrome 环境变量', () => {
 })
 
 describe('控制台 trace 录制开关', () => {
-  it('默认关闭', () => {
-    expect(resolveConsoleTraceEnabled({})).toBe(false)
-    expect(resolveConsoleTraceEnabled({ DEPLOYDECK_TRACE: '' })).toBe(false)
+  it('默认开启', () => {
+    expect(resolveConsoleTraceEnabled({})).toBe(true)
+    expect(resolveConsoleTraceEnabled({ DEPLOYDECK_TRACE: '' })).toBe(true)
   })
 
   it('只接受 1 或 0，非法值直接抛 ConfigError', () => {
     expect(resolveConsoleTraceEnabled({ DEPLOYDECK_TRACE: '1' })).toBe(true)
     expect(resolveConsoleTraceEnabled({ DEPLOYDECK_TRACE: '0' })).toBe(false)
     expect(() => resolveConsoleTraceEnabled({ DEPLOYDECK_TRACE: 'true' })).toThrow(ConfigError)
+  })
+
+  it('部署目录与 trace 告警阈值从配置读取，缺省保持兜底与 1 GiB', () => {
+    expect(resolveTraceDeployDir({})).toBeUndefined()
+    expect(resolveTraceDeployDir({ DEPLOYDECK_DEPLOY_DIR: '  ' })).toBeUndefined()
+    expect(resolveTraceDeployDir({ DEPLOYDECK_DEPLOY_DIR: '/repo/docs/deploy/r01-x' })).toBe(
+      '/repo/docs/deploy/r01-x',
+    )
+    expect(resolveTraceStorageWarnBytes({})).toBe(1024 * 1024 * 1024)
+    expect(resolveTraceStorageWarnBytes({ DEPLOYDECK_TRACE_STORAGE_WARN_BYTES: '2048' })).toBe(
+      2048,
+    )
+    expect(() =>
+      resolveTraceStorageWarnBytes({ DEPLOYDECK_TRACE_STORAGE_WARN_BYTES: '0' }),
+    ).toThrow(ConfigError)
+    expect(() =>
+      resolveTraceStorageWarnBytes({ DEPLOYDECK_TRACE_STORAGE_WARN_BYTES: '1.5' }),
+    ).toThrow(ConfigError)
   })
 })
 

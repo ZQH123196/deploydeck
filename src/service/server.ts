@@ -5,9 +5,11 @@ import fastifyStatic from '@fastify/static'
 import fastifyWebsocket from '@fastify/websocket'
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
 import type { ConsoleAccessStatus } from '../console/access-gate.js'
+import type { TraceStorageWarning } from '../console/trace-storage.js'
 import { ConfigError } from '../errors.js'
 import type { Logger } from '../logging/logger.js'
 import type { SshShellPort } from '../ssh/ports.js'
+import type { ConsolePageCleanupResult } from './page-cleanup.js'
 import type { ConsolePageInventory } from './page-inventory.js'
 import type { PageOccupant } from './page-coordinator.js'
 import { HttpError, errorPayload, toHttpError } from './http-errors.js'
@@ -60,6 +62,8 @@ export interface StartServiceOptions {
   readonly access?: AccessControl
   /** 标签页清单。缺省时不暴露清单端点。 */
   readonly pages?: PagesControl
+  /** trace 磁盘占用告警查询（`/v1/health` 的 `traceStorageWarning`）。缺省返回 null。 */
+  readonly traceStorage?: () => Promise<TraceStorageWarning | null>
   /** 中止当前占用者。缺省时不暴露 kill 端点。 */
   readonly kill?: KillControl
   /** Web PTY。缺省时不暴露 `/v1/instances/:instanceId/pty`。 */
@@ -78,6 +82,8 @@ export interface AccessControl {
 
 export interface PagesControl {
   list(): Promise<ConsolePageInventory>
+  /** 安全回收专用 Chrome 内多余的 AutoDL 控制台标签页；dryRun 只列候选不关闭。 */
+  cleanup?(options: { readonly dryRun: boolean }): Promise<ConsolePageCleanupResult>
 }
 
 export interface KillControl {
@@ -201,12 +207,19 @@ export async function startHttpService(options: StartServiceOptions): Promise<Se
     void reply.code(httpError.status).send(errorPayload(httpError))
   })
 
-  app.get('/v1/health', async () => ({
-    status: 'ok',
-    pid: process.pid,
-    version: options.meta.version,
-    startedAt: options.meta.startedAt,
-  }))
+  app.get('/v1/health', async () => {
+    const traceStorageWarning =
+      options.traceStorage === undefined
+        ? null
+        : await options.traceStorage().catch(() => null)
+    return {
+      status: 'ok',
+      pid: process.pid,
+      version: options.meta.version,
+      startedAt: options.meta.startedAt,
+      traceStorageWarning,
+    }
+  })
 
   app.get('/v1/access/status', async () => {
     if (options.access === undefined) {
@@ -228,6 +241,14 @@ export async function startHttpService(options: StartServiceOptions): Promise<Se
       throw new HttpError(404, 'NOT_FOUND', '没有配置标签页清单。')
     }
     return await options.pages.list()
+  })
+
+  app.post('/v1/pages/cleanup', async (request) => {
+    if (options.pages?.cleanup === undefined) {
+      throw new HttpError(404, 'NOT_FOUND', '没有配置标签页回收入口。')
+    }
+    const body = parsePageCleanupBody(request)
+    return await options.pages.cleanup({ dryRun: body.dryRun })
   })
 
   app.post('/v1/kill', async () => {
@@ -318,6 +339,45 @@ export async function startHttpService(options: StartServiceOptions): Promise<Se
       await app.close()
     },
   }
+}
+
+/**
+ * 回收标签页端点请求体：空体按 `dryRun: false`；非空必须是 JSON 对象且只允许 `dryRun` 布尔字段。
+ */
+function parsePageCleanupBody(request: FastifyRequest): { readonly dryRun: boolean } {
+  const text = bodyTextOf(request)
+  if (text.trim().length === 0) {
+    return { dryRun: false }
+  }
+  const contentType = request.headers['content-type']
+  if (
+    typeof contentType !== 'string' ||
+    !contentType.toLowerCase().trim().startsWith('application/json')
+  ) {
+    throw new HttpError(415, 'UNSUPPORTED_MEDIA_TYPE', '请求体必须是 application/json。')
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    throw new HttpError(400, 'CONFIG_INVALID', '请求体不是合法 JSON。')
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new HttpError(400, 'CONFIG_INVALID', '请求体必须是 JSON 对象。')
+  }
+  const record = parsed as Record<string, unknown>
+  const unknownKeys = Object.keys(record).filter((key) => key !== 'dryRun')
+  if (unknownKeys.length > 0) {
+    throw new HttpError(
+      400,
+      'CONFIG_INVALID',
+      `回收标签页端点不接受这些字段：${unknownKeys.join(', ')}。`,
+    )
+  }
+  if (record['dryRun'] !== undefined && typeof record['dryRun'] !== 'boolean') {
+    throw new HttpError(400, 'CONFIG_INVALID', 'dryRun 必须是布尔值。')
+  }
+  return { dryRun: record['dryRun'] === true }
 }
 
 /**

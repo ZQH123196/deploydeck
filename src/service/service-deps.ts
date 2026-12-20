@@ -8,6 +8,8 @@ import type { ConsoleAccessGate } from '../console/access-gate.js'
 export interface ServiceDepsFactoryOptions {
   readonly accessGate: ConsoleAccessGate
   readonly consolePage: { targetId: string | null }
+  /** 服务页面 id 选定或变更时回调（持久化用）。 */
+  readonly onServicePageTarget?: (targetId: string) => void
   /** 单测替换依赖装配，验证共享 accessGate/consolePage/keepPage/abortSignal 注入。 */
   readonly createDependencies?: (options: RealAppDependenciesOptions) => AppDependencies
 }
@@ -35,6 +37,9 @@ export function createServiceDepsFactory(
       pageBinding: 'dedicated',
       keepPage: true,
       consolePage: options.consolePage,
+      ...(options.onServicePageTarget === undefined
+        ? {}
+        : { onServicePageTarget: options.onServicePageTarget }),
       backgroundLaunch: overrides?.backgroundLaunch ?? true,
       ...(abortSignal === undefined ? {} : { abortSignal }),
     }

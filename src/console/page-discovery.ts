@@ -45,7 +45,9 @@ function isPageEntry(raw: unknown): boolean {
 
 /** 读浏览器级 CDP 地址。开页、关页要用它。 */
 async function browserWebSocketUrlOf(debugBaseUrl: string): Promise<string> {
-  const response = await fetch(`${debugBaseUrl}/json/version`)
+  const response = await fetch(`${debugBaseUrl}/json/version`, {
+    signal: AbortSignal.timeout(CDP_HTTP_TIMEOUT_MS),
+  })
   if (!response.ok) {
     throw new BrowserChannelError(`读取 CDP 浏览器地址失败：HTTP ${String(response.status)}`)
   }
@@ -113,17 +115,23 @@ async function waitForTarget(
 ): Promise<CdpPageTarget | undefined> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    const response = await fetch(`${debugBaseUrl}/json/list`)
-    if (response.ok) {
-      const payload: unknown = await response.json()
-      if (Array.isArray(payload)) {
-        for (const entry of payload) {
-          const page = parsePageTarget(entry)
-          if (page !== undefined && page.id === targetId) {
-            return page
+    try {
+      const response = await fetch(`${debugBaseUrl}/json/list`, {
+        signal: AbortSignal.timeout(Math.min(CDP_HTTP_TIMEOUT_MS, timeoutMs)),
+      })
+      if (response.ok) {
+        const payload: unknown = await response.json()
+        if (Array.isArray(payload)) {
+          for (const entry of payload) {
+            const page = parsePageTarget(entry)
+            if (page !== undefined && page.id === targetId) {
+              return page
+            }
           }
         }
       }
+    } catch {
+      // 单次清单读取超时/断开：继续轮询，到 deadline 仍无结果返回 undefined。
     }
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 100)
@@ -140,11 +148,16 @@ function readStringField(source: unknown, key: string): string | undefined {
   return typeof value === 'string' ? value : undefined
 }
 
+/** CDP HTTP 端点单次请求超时，毫秒。避免浏览器卡死时服务启动/清理请求永久挂起。 */
+const CDP_HTTP_TIMEOUT_MS = 15_000
+
 /** 真实发现端点：`/json/list`、`/json/new`、`/json/close`、`/json/version`。 */
 export function createHttpDiscovery(debugBaseUrl: string): CdpDiscovery {
   return {
     listPages: async () => {
-      const response = await fetch(`${debugBaseUrl}/json/list`)
+      const response = await fetch(`${debugBaseUrl}/json/list`, {
+        signal: AbortSignal.timeout(CDP_HTTP_TIMEOUT_MS),
+      })
       if (!response.ok) {
         throw new BrowserChannelError(`读取 CDP 页面清单失败：HTTP ${String(response.status)}`)
       }
@@ -181,7 +194,9 @@ export function createHttpDiscovery(debugBaseUrl: string): CdpDiscovery {
     },
     closePage: async (id) => {
       // `/json/close/<id>` 是 Chrome 的既有端点，返回纯文本；关不掉的常见原因是页面已不存在。
-      const response = await fetch(`${debugBaseUrl}/json/close/${encodeURIComponent(id)}`)
+      const response = await fetch(`${debugBaseUrl}/json/close/${encodeURIComponent(id)}`, {
+        signal: AbortSignal.timeout(CDP_HTTP_TIMEOUT_MS),
+      })
       if (!response.ok && response.status !== 404) {
         throw new BrowserChannelError(
           `关闭页面标签失败：HTTP ${String(response.status)}（${id}）`,
@@ -189,7 +204,9 @@ export function createHttpDiscovery(debugBaseUrl: string): CdpDiscovery {
       }
     },
     browserWebSocketUrl: async () => {
-      const response = await fetch(`${debugBaseUrl}/json/version`)
+      const response = await fetch(`${debugBaseUrl}/json/version`, {
+        signal: AbortSignal.timeout(CDP_HTTP_TIMEOUT_MS),
+      })
       if (!response.ok) {
         throw new BrowserChannelError(
           `读取 CDP 浏览器地址失败：HTTP ${String(response.status)}`,

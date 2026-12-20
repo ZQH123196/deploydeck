@@ -45,7 +45,7 @@ deploydeck 把这些收敛成一条链路：
 |---|---|---|
 | 浏览器通道：Playwright over CDP，最小化窗口可用 | 内部通道 | 可用；单测与 typecheck 绿，真机已验证 |
 | 内嵌 Playwright MCP（`DEPLOYDECK_MCP=1`，默认关闭） | `/mcp` Streamable HTTP、`GET /v1/mcp/status` | 可用；默认关闭 |
-| Playwright trace 录制（`DEPLOYDECK_TRACE=1`，默认关闭） | 证据目录 `traces/`，用 `scripts/serve-trace.ts` 本地只读服务（仅打印 URL）或 `playwright trace` CLI 查看 | 可用；最小化窗口与真实控制台只读动作已验证（ADR-0010） |
+| Playwright trace 录制（`DEPLOYDECK_TRACE`，默认开启；`0` 关闭） | 证据目录 `traces/` 或部署目录 `traces/`（`index.jsonl` + `raw/*.zip`），用 `scripts/serve-trace.ts` 本地只读服务（仅打印 URL）或 `playwright trace` CLI 查看；超 1 GiB 提示清理 | 可用；最小化窗口与真实控制台只读动作已验证（ADR-0010） |
 | 部署清单（Profile / Project）校验 | `GET /v1/profiles` | 可用 |
 | 计划创建/查看 | `POST/GET /v1/plans`、`GET /v1/plans/:id` | 可用 |
 | 执行：开机复用或克隆、等 SSH 就绪、预算与余额复核、平台定时关机、逐步日志 | `POST/GET /v1/runs`、`GET /v1/runs/:id`、`POST /v1/runs/:id/cancel` | 可用（异步） |
@@ -113,9 +113,10 @@ curl -sS http://127.0.0.1:8787/v1/health   # 在不在、pid、版本、启动�
 
 | 方法 | 路径 | 作用 |
 |---|---|---|
-| `GET` | `/v1/health` | 服务状态 |
+| `GET` | `/v1/health` | 服务状态（含 `traceStorageWarning`：trace 占用超阈值告警） |
 | `GET/POST` | `/v1/access/status`、`/v1/access/permit` | 控制台访问额度查询 / 固定追加 1000 额度（带字段即拒绝） |
 | `GET` | `/v1/pages` | 浏览器标签页清单 |
+| `POST` | `/v1/pages/cleanup` | 安全回收专用 Chrome 内多余的 AutoDL 控制台标签页（`{ "dryRun": true/false }`，只限控制台域名且非服务页） |
 | `POST` | `/v1/kill` | 中止当前占用控制台页面的动作或执行 |
 | `GET` | `/v1/instances/:instanceId/pty` | WebSocket 直连实例交互式 PTY（Origin 白名单校验） |
 | `GET` | `/terminal?instance=<instanceId>` | 最小 Web 终端页面（xterm.js + FitAddon） |
@@ -169,8 +170,13 @@ curl -sS -X POST http://127.0.0.1:8787/v1/plans/<planId>/teardown
 | `DEPLOYDECK_PTY_SESSION_TIMEOUT_MS` | `7200000` | Web PTY 单会话最长存活时间，毫秒 |
 | `DEPLOYDECK_SERVICE_ALLOWED_ORIGINS` | 按实际端口的回环 Origin | WebSocket/REST 写请求 Origin 白名单，逗号分隔精确 Origin |
 | `DEPLOYDECK_MCP` | 未设置（关闭） | 置 `1` 启用 `/mcp` Streamable HTTP |
-| `DEPLOYDECK_TRACE` | 未设置（关闭） | 置 `1` 录制 Playwright trace（落证据目录 `traces/`，查看方式见 `docs/refs/playwright/README.md`） |
+| `DEPLOYDECK_TRACE` | `1`（默认开启） | 录制 Playwright trace；置 `0` 关闭。落点/部署目录归档见 `docs/refs/playwright/README.md`；查看方式见该文件 |
+| `DEPLOYDECK_DEPLOY_DIR` | 未设置 | 部署目录；设置后 trace 归档到 `<部署目录>/traces/`（`index.jsonl` 可提交，`raw/*.zip` 进 .gitignore） |
+| `DEPLOYDECK_TRACE_STORAGE_WARN_BYTES` | `1073741824`（1 GiB） | trace 目录占用告警阈值（字节）；超过只打 warning 并经 `/v1/health` 返回 `traceStorageWarning`，不自动删除 |
 | `DEPLOYDECK_CONSOLE_INSTANCE_LIST_URL` | AutoDL 控制台实例列表默认地址 | 可选覆盖控制台实例列表页（Pro/容器实例两产品线不同） |
+
+服务页面 id 持久化在 `<状态目录>/console/service-page.json`，重启后优先认领已有控制台页而不是新建。
+**所有控制台动作统一经该常驻服务执行，不要绕开服务另起会话/脚本打开标签页。**
 
 仓库里的 `examples/` 是一份配置样例。把 `examples/profiles/` 与 `examples/projects/`
 复制到配置目录后即可被识别（目录名必须分别是 `profiles` 与 `projects`）。

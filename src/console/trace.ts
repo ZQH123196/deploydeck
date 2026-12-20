@@ -1,4 +1,4 @@
-import { appendFile, mkdir, rename, rm } from 'node:fs/promises'
+import { appendFile, mkdir, rename, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { BrowserContext } from 'playwright'
 import type { Logger } from '../logging/logger.js'
@@ -6,6 +6,13 @@ import type { Clock } from '../util/clock.js'
 import { systemClock } from '../util/clock.js'
 import { createId } from '../util/id.js'
 import { beijingIso } from '../util/time.js'
+import {
+  checkAndWarnTraceStorage,
+  TRACE_INDEX_FILE_NAME,
+  TRACES_DIRECTORY_NAME,
+  type TraceStorageCheckOptions,
+} from './trace-storage.js'
+import { ConfigError } from '../errors.js'
 
 /**
  * 控制台动作的 Playwright trace 录制。
@@ -21,9 +28,9 @@ import { beijingIso } from '../util/time.js'
  */
 
 /** trace 落点目录名。相对证据目录（动作目录或 run 目录）。 */
-export const CONSOLE_TRACE_DIRECTORY_NAME = 'traces'
+export const CONSOLE_TRACE_DIRECTORY_NAME = TRACES_DIRECTORY_NAME
 /** 录制清单文件名。一行一次录制，只追加。 */
-export const CONSOLE_TRACE_INDEX_NAME = 'index.jsonl'
+export const CONSOLE_TRACE_INDEX_NAME = TRACE_INDEX_FILE_NAME
 
 /** 结束录制等待上限，毫秒。超时按录制失败记，不阻塞动作收尾。 */
 const TRACE_STOP_TIMEOUT_MS = 15_000
@@ -50,15 +57,17 @@ export interface ConsoleTraceArtifact {
   readonly id: string
   readonly label: string
   readonly traceStatus: 'ok' | 'failed'
-  /** 相对证据目录的 zip 路径，例如 `traces/trace-...zip`；落盘失败时为 null。 */
+  /** 相对证据目录的 zip 路径，例如 `traces/trace-...zip` 或部署目录的 `traces/raw/...zip`；落盘失败时为 null。 */
   readonly traceFile: string | null
   readonly traceError: string | null
   readonly actionStatus: 'succeeded' | 'failed' | 'unknown'
+  /** zip 字节数；未落盘时为 null。 */
+  readonly sizeBytes: number | null
 }
 
 export interface ConsoleTracerOptions {
   readonly enabled: boolean
-  /** 证据目录（动作目录或 run 目录）。trace 落 `<logDir>/traces/`。 */
+  /** 证据目录（动作目录、部署目录或 run 目录）。trace 落 `<logDir>/traces/`。 */
   readonly logDir: string
   readonly contextProvider: () => Promise<BrowserContext>
   /** 同浏览器上的录制互斥键，通常是浏览器 CDP WebSocket 地址。 */
@@ -70,6 +79,13 @@ export interface ConsoleTracerOptions {
   readonly stopTimeoutMs?: number
   /** 启动录制等待上限，毫秒。缺省 15 秒；测试注入短超时。 */
   readonly startTimeoutMs?: number
+  /**
+   * zip 在 `traces/` 下的子目录名，例如部署目录归档用 `raw`。
+   * 缺省直接落 `traces/<file>.zip`（状态目录兜底布局）。
+   */
+  readonly rawSubdirectory?: string
+  /** trace 磁盘占用超阈值检查（只提示，不自动删除）。 */
+  readonly storageCheck?: TraceStorageCheckOptions
 }
 
 export interface ConsoleTracer {
@@ -132,6 +148,7 @@ class RecordingConsoleTracer implements ConsoleTracer {
   private readonly options: ConsoleTracerOptions
   private readonly clock: Clock
   private readonly traceDirectory: string
+  private readonly rawSubdirectory: string | undefined
   private readonly stopTimeoutMs: number
   private readonly startTimeoutMs: number
   private recording: Recording | undefined
@@ -143,6 +160,13 @@ class RecordingConsoleTracer implements ConsoleTracer {
     this.options = options
     this.clock = options.clock ?? systemClock
     this.traceDirectory = join(options.logDir, CONSOLE_TRACE_DIRECTORY_NAME)
+    const raw = options.rawSubdirectory?.replace(/^\/+|\/+$/g, '')
+    if (raw !== undefined && raw.length > 0 && !/^[A-Za-z0-9_-]+$/.test(raw)) {
+      throw new ConfigError(
+        `trace rawSubdirectory 只允许单段字母数字/连字符，当前值：${options.rawSubdirectory ?? ''}`,
+      )
+    }
+    this.rawSubdirectory = raw !== undefined && raw.length > 0 ? raw : undefined
     this.stopTimeoutMs = options.stopTimeoutMs ?? TRACE_STOP_TIMEOUT_MS
     this.startTimeoutMs = options.startTimeoutMs ?? TRACE_START_TIMEOUT_MS
   }
@@ -193,9 +217,17 @@ class RecordingConsoleTracer implements ConsoleTracer {
     }
 
     const fileName = `${id}${slugSuffix(label)}.zip`
+    const outputDirectory =
+      this.rawSubdirectory === undefined
+        ? this.traceDirectory
+        : join(this.traceDirectory, this.rawSubdirectory)
+    const relativeFile =
+      this.rawSubdirectory === undefined
+        ? `${CONSOLE_TRACE_DIRECTORY_NAME}/${fileName}`
+        : `${CONSOLE_TRACE_DIRECTORY_NAME}/${this.rawSubdirectory}/${fileName}`
     let context: BrowserContext
     try {
-      await mkdir(this.traceDirectory, { recursive: true })
+      await mkdir(outputDirectory, { recursive: true })
       context = await withTimeout(
         this.options.contextProvider(),
         this.startTimeoutMs,
@@ -252,9 +284,9 @@ class RecordingConsoleTracer implements ConsoleTracer {
       ...base,
       tracing,
       fileName,
-      relativeFile: `${CONSOLE_TRACE_DIRECTORY_NAME}/${fileName}`,
-      absoluteFile: join(this.traceDirectory, fileName),
-      temporaryFile: join(this.traceDirectory, `.${fileName}.tmp`),
+      relativeFile,
+      absoluteFile: join(outputDirectory, fileName),
+      temporaryFile: join(outputDirectory, `.${fileName}.tmp`),
       traceDirectory: this.traceDirectory,
     }
   }
@@ -297,6 +329,7 @@ class RecordingConsoleTracer implements ConsoleTracer {
         traceFile: null,
         traceError: mergedError,
         actionStatus: actionStatusOf(outcome),
+        sizeBytes: null,
       }
       await this.writeIndex({
         id: startFailure.id,
@@ -308,6 +341,7 @@ class RecordingConsoleTracer implements ConsoleTracer {
         traceStatus: artifact.traceStatus,
         traceFile: artifact.traceFile,
         traceError: artifact.traceError,
+        sizeBytes: artifact.sizeBytes,
       })
       this.options.logger?.error('console.trace.failed', {
         traceId: startFailure.id,
@@ -315,6 +349,7 @@ class RecordingConsoleTracer implements ConsoleTracer {
         logDir: this.options.logDir,
         error: mergedError,
       })
+      await this.checkStorage()
       return artifact
     }
 
@@ -324,6 +359,7 @@ class RecordingConsoleTracer implements ConsoleTracer {
 
     let traceError: string | undefined = pendingFailure
     let traceFile: string | null = null
+    let sizeBytes: number | null = null
     let deferredLockRelease = false
     const stopPromise = recording.tracing.stop({ path: recording.temporaryFile })
     try {
@@ -334,6 +370,12 @@ class RecordingConsoleTracer implements ConsoleTracer {
       )
       await rename(recording.temporaryFile, recording.absoluteFile)
       traceFile = recording.relativeFile
+      try {
+        sizeBytes = (await stat(recording.absoluteFile)).size
+      } catch {
+        // 文件已 rename 到目标位置但读取大小失败：路径仍可用，大小记 null。
+        sizeBytes = null
+      }
     } catch (error: unknown) {
       traceError = mergeFailure(traceError, `录制落盘失败：${describeError(error)}`)
       if (error instanceof TraceTimeoutError) {
@@ -371,6 +413,7 @@ class RecordingConsoleTracer implements ConsoleTracer {
       traceFile,
       traceError: traceError ?? null,
       actionStatus,
+      sizeBytes,
     }
     await this.writeIndex({
       id: recording.id,
@@ -382,6 +425,7 @@ class RecordingConsoleTracer implements ConsoleTracer {
       traceStatus: artifact.traceStatus,
       traceFile: artifact.traceFile,
       traceError: artifact.traceError,
+      sizeBytes: artifact.sizeBytes,
     })
     if (traceError !== undefined) {
       this.options.logger?.error('console.trace.failed', {
@@ -396,10 +440,31 @@ class RecordingConsoleTracer implements ConsoleTracer {
         traceId: recording.id,
         label: recording.label,
         traceFile,
+        sizeBytes,
         actionStatus,
       })
     }
+    await this.checkStorage()
     return artifact
+  }
+
+  /** 落盘后检查 trace 目录占用；超阈值打 warning，只提示不删除。 */
+  private async checkStorage(): Promise<void> {
+    const storage = this.options.storageCheck
+    if (storage === undefined) {
+      return
+    }
+    try {
+      await checkAndWarnTraceStorage({
+        ...storage,
+        ...(this.options.logger === undefined ? {} : { logger: this.options.logger }),
+      })
+    } catch (error: unknown) {
+      this.options.logger?.error('console.trace.storage_check_failed', {
+        logDir: this.options.logDir,
+        error: describeError(error),
+      })
+    }
   }
 
   async run<Result>(label: string, work: () => Promise<Result>): Promise<Result> {
@@ -498,6 +563,7 @@ class RecordingConsoleTracer implements ConsoleTracer {
     readonly traceStatus: 'ok' | 'failed'
     readonly traceFile: string | null
     readonly traceError: string | null
+    readonly sizeBytes: number | null
   }): Promise<void> {
     try {
       await mkdir(this.traceDirectory, { recursive: true })

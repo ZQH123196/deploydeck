@@ -1,5 +1,9 @@
 # Playwright trace 录制验证记录
 
+> 历史验证记录（2026-12-16）。2026-12-20 起 trace 默认开启（`DEPLOYDECK_TRACE=0` 关闭）、支持部署目录
+> 归档（`DEPLOYDECK_DEPLOY_DIR`，`traces/index.jsonl` + `traces/raw/*.zip`）与 >1 GiB 磁盘占用提示；
+> 现行口径见 [ADR-0010](../../adr/0010-playwright-trace-recording.md) 与 [状态目录布局](../../state-layout.md) 第 2.3 节。
+
 日期：2026-12-16（北京时间）
 
 环境：WSL2 调 Windows Chrome 158（专用/临时 profile，后台最小化启动）；本地 Linux Chromium 仅用于额外协议验证。
@@ -11,13 +15,13 @@
 
 结果：typecheck 通过；57 个测试文件、763 个用例全部通过。新增覆盖：
 
-- `src/console/trace.spec.ts`（11 例）：默认关闭零开销；录制成功落 zip 与 `index.jsonl`；Playwright 选项含
+- `src/console/trace.spec.ts`（11 例）：当时（默认关闭阶段）关闭时零开销；录制成功落 zip 与 `index.jsonl`；Playwright 选项含
   `screenshots/snapshots/sources`；嵌套范围并入分组；原动作错误原样抛出；启动失败/落盘失败/分组失败写入清单与
   error 日志；同一浏览器并发录制互斥且不阻塞动作。
 - `src/console/trace.spec.ts` traced channel：录制中 click/type/goto/waitFor/waitForGone/screenshot 带
   `deploydeck ...` 分组，evaluate 不重复套分组；关闭时返回原通道。
 - `src/providers/traced-provider.spec.ts`（2 例）：provider 各方法转发参数/结果不变，各自在 `provider.<method>` 范围里运行。
-- `src/config/paths.spec.ts`：`DEPLOYDECK_TRACE` 默认关闭、只接受 `1/0`。
+- `src/config/paths.spec.ts`：当时 `DEPLOYDECK_TRACE` 默认关闭、只接受 `1/0`（2026-12-20 起改为默认开启，`0` 关闭）。
 
 ## 2. 真机：Windows Chrome 最小化窗口录制
 

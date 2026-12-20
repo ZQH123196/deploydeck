@@ -304,7 +304,7 @@
 - **平台机制**：Pro 创建按钮为「创建并开机」，创建后默认有卡运行。`waitForNoGpu: true` 会等创建后的有卡启动进入 `running`（最多约 5 分钟）再关机确认，随后通过网页「更多」→「无卡模式开机」→确认；`waitForRunning: true` 只等到 `running` 不切无卡；也可分开调用 `POST /v1/instances/:id/power`。`pro-` 前缀实例的开关机、probe、exec、addresses、credentials 走 Pro 控制台通道（开关机与状态读取均为网页点击/列表 DOM）。
 - 创建后地区不是 `westDC3` 会报 `PRO_REGION_MISMATCH`（实例保留，不自动销毁）。
 
-## 7. creds / login / tunnel / MCP / guards
+## 7. creds / login / tunnel / MCP / guards / health & pages
 
 ### 7.1 `POST /v1/instances/:instanceId/credentials`
 
@@ -419,6 +419,22 @@
 - `POST /v1/guards/idle-guard/run`：同样无请求体，执行一轮 idle-guard 巡检；`200` 返回 `{ "report": IdleShutdownRoundReport, "hadRunningInstance": boolean }`。无项目声明 `idleShutdown` 返回 400 `CONFIG_INVALID`。
 - 两者均可能触发真实的守护动作（过期/超预算销毁、闲置停机），安全边界与其它写端点一致（loopback + Origin 白名单 + JSON 校验）；页面被占用返回 409 `CONSOLE_PAGE_BUSY`。
 
+### 7.6 健康检查、页面清单与重复页回收
+
+- `GET /v1/health`：`200`，`{ status: "ok", pid, version, startedAt, traceStorageWarning }`。
+  `traceStorageWarning` 未超阈值时为 `null`；超过 `1 GiB`（`DEPLOYDECK_TRACE_STORAGE_WARN_BYTES` 可覆盖）时为
+  `{ currentBytes, thresholdBytes, tracePath, fileCount, zipCount, oldestZips: [{ path, bytes, modifiedAt }], cleanupHint }`。
+  只提示不自动删除；清理时只手动删旧 zip（部署目录为 `traces/raw/*.zip`），保留 `traces/index.jsonl`。
+- `GET /v1/pages`：只读标签页清单 `{ chromeRunning, pages: [{ id, url, title, servicePage }] }`；`servicePage` 标记服务持有的页面。
+- `POST /v1/pages/cleanup`：在页面租约内安全回收专用 Chrome 内多余的 AutoDL 控制台标签页。
+  请求体可空（等同 `{ "dryRun": false }`）或 `{ "dryRun": true|false }`，其它字段/类型 400 `CONFIG_INVALID`，非 JSON 请求体 415。
+  只关闭「匹配控制台域名、不是当前服务页面」的标签页；其它域名、`about:blank`、`chrome://` 不碰。
+  `dryRun: true` 只列候选，不关闭标签页、不写回/认领服务页面状态。返回 `{ dryRun, chromeRunning, servicePageId, totalPages, duplicates, closed, failed }`，
+  其中 `duplicates`/`closed` 为 `{ id, url }[]`，`failed` 含 `error`；单个关闭失败不阻断其余页面。
+  页面被动作占用时返回 409 `CONSOLE_PAGE_BUSY`。服务端 `servicePageId` 持久化在
+  `<状态目录>/console/service-page.json`，重启后优先认领已有控制台页而不是新建。
+- `POST /v1/kill`：中止当前占用控制台页面的动作/执行（沿原语义）。
+
 ## 8. CLI 能力审计与替代（阶段 4 完成）
 
 阶段 4 已删除 `src/cli/**`、`bin` 入口、`commander` 依赖与旧 `POST /v1/exec`；所有既有可用能力均有非 CLI 入口：
@@ -441,8 +457,8 @@
 | `tunnel` | `POST/GET /v1/tunnels`、`GET /v1/tunnels/:id`、`POST /v1/tunnels/:id/stop` | 服务端生命周期与超时清理 |
 | `mcp`（stdio） | `/mcp`（Streamable HTTP）、`GET /v1/mcp/status` | 默认关闭（`DEPLOYDECK_MCP=1` 启用）；旧 stdio 入口已删除 |
 | `plan-guard` / `idle-guard` | 服务内常驻循环 + `GET /v1/guards` + `POST /v1/guards/{plan-guard,idle-guard}/run` | 默认行为不变；单轮排障用 POST |
-| `service status` | `GET /v1/health` | 服务状态/pid/版本/启动时刻 |
-| `pages` / `kill` | `GET /v1/pages`、`POST /v1/kill` | 页面清单与中止占用者 |
+| `service status` | `GET /v1/health` | 服务状态/pid/版本/启动时刻；含 `traceStorageWarning`（trace 目录 >1 GiB 时的只提示告警） |
+| `pages` / `cleanup` / `kill` | `GET /v1/pages`、`POST /v1/pages/cleanup`、`POST /v1/kill` | 页面清单 / 安全回收重复控制台标签页（`dryRun`）/ 中止占用者 |
 | `ledger` / `plan extend` | 不新增 | 原本为 `NOT_IMPLEMENTED` 占位，无可用能力；账本摘要见 `GET /v1/status` |
 
 阶段 4 后代码/脚本/文档中不应再有 CLI 执行入口或 `/v1/exec` 调用；历史 ADR 与旧设计文档保留但已标注被 ADR-0009 取代。

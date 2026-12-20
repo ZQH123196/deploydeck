@@ -14,6 +14,8 @@ import {
   resolveProfilesDir,
   resolveProjectsDir,
   resolveStateDir,
+  resolveTraceDeployDir,
+  resolveTraceStorageWarnBytes,
 } from '../config/paths.js'
 import { loadProject } from '../config/project-loader.js'
 import { openConsoleSession, type ConsoleSession } from '../console/channel-factory.js'
@@ -259,6 +261,11 @@ export interface RealAppDependenciesOptions {
    * 判据（ADR-0005 第 1 条）：页面归服务所有，动作只借用。
    */
   readonly consolePage?: { targetId: string | null }
+  /**
+   * 服务页面 id 选定或变更后的回调。服务用它写状态目录持久化记录。
+   * 测试可不传。
+   */
+  readonly onServicePageTarget?: (targetId: string) => void
   /** 会话结束不关页面。只给服务用。 */
   readonly keepPage?: boolean
   /** 中止信号。超时与 `kill` 经它传到控制台动作边界。 */
@@ -294,6 +301,8 @@ export function createRealAppDependencies(
   const consoleInstanceListUrl = resolveConsoleInstanceListUrl(env)
   const mcpEnabled = resolveMcpEnabled(env)
   const traceEnabled = resolveConsoleTraceEnabled(env)
+  const traceDeployDir = resolveTraceDeployDir(env)
+  const traceStorageWarnBytes = resolveTraceStorageWarnBytes(env)
 
   const newStateStore = (): StateStore =>
     createStateStore({
@@ -337,8 +346,9 @@ export function createRealAppDependencies(
     mcpEnabled ? { mcpLogDir } : {}
 
   /**
-   * trace 录制选项。默认关闭：没开开关时不传 trace 选项，通道行为与旧版完全一致。
-   * 打开后 trace 落证据目录的 `traces/` 子目录。
+   * trace 录制选项。默认开启；`DEPLOYDECK_TRACE=0` 时关闭，通道行为与旧版完全一致。
+   * 配置部署目录时 trace 归档到 `<部署目录>/traces/`（raw 子目录 + index.jsonl），
+   * 否则保持证据目录 `traces/` 兜底布局。
    */
   const traceOptions = (
     logDir: string,
@@ -350,14 +360,37 @@ export function createRealAppDependencies(
       readonly logDir: string
       readonly label: string
       readonly autoStart: boolean
+      readonly rawSubdirectory?: string
+      readonly storageCheck: {
+        readonly stateDir: string
+        readonly deployDir?: string
+        readonly thresholdBytes: number
+      }
     }
-  } => (traceEnabled ? { trace: { enabled: true, logDir, label, autoStart } } : {})
+  } =>
+    traceEnabled
+      ? {
+          trace: {
+            enabled: true,
+            logDir: traceDeployDir ?? logDir,
+            label,
+            autoStart,
+            ...(traceDeployDir === undefined ? {} : { rawSubdirectory: 'raw' }),
+            storageCheck: {
+              stateDir,
+              ...(traceDeployDir === undefined ? {} : { deployDir: traceDeployDir }),
+              thresholdBytes: traceStorageWarnBytes,
+            },
+          },
+        }
+      : {}
 
-  /** 记下本次会话驱动的页面 id。服务据此把下一次会话钉到同一页。 */
+  /** 记下本次会话驱动的页面 id。服务据此把下一次会话钉到同一页并持久化。 */
   const rememberPage = (targetId: string): void => {
     if (options.consolePage !== undefined) {
       options.consolePage.targetId = targetId
     }
+    options.onServicePageTarget?.(targetId)
   }
 
     /**
@@ -460,6 +493,8 @@ export function createRealAppDependencies(
         clock,
         logger,
         trace: traceEnabled,
+        ...(traceDeployDir === undefined ? {} : { traceDeployDir }),
+        traceStorageThresholdBytes: traceStorageWarnBytes,
       })
       return {
         provider: runtime.provider,
@@ -485,9 +520,10 @@ export function createRealAppDependencies(
       const label = sessionOptions?.traceLabel ?? 'console-session'
       const relativeTraceDir =
         label === 'login' ? 'login/session' : label === 'mcp' ? 'mcp/session' : 'console/session'
-      const traceLogDir = traceEnabled
-        ? (sessionOptions?.logDir ?? (await newStateStore().resolve(relativeTraceDir)))
-        : undefined
+      const traceLogDir =
+        traceEnabled && traceDeployDir === undefined
+          ? (sessionOptions?.logDir ?? (await newStateStore().resolve(relativeTraceDir)))
+          : undefined
       const session = await openConsoleSession({
         consoleUrl: consoleInstanceListUrl,
         port: resolveCdpPort(env),
@@ -503,7 +539,7 @@ export function createRealAppDependencies(
         ...(options.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
         accessGate: await getAccessGate(),
         ...mcpOptions(join(stateDir, 'mcp', 'session')),
-        ...(traceLogDir === undefined ? {} : traceOptions(traceLogDir, label, true)),
+        ...traceOptions(traceLogDir ?? join(stateDir, relativeTraceDir), label, true),
       })
       return session
     },

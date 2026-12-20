@@ -8,7 +8,8 @@
 1. deploydeck 已经用 Playwright over CDP 接 Windows 侧既有 Chrome；窗口全程最小化是硬判据，禁止 `Page.bringToFront`。
 2. 现有控制台动作证据是截图与 JSONL 动作日志，能回答「做了什么、结果怎样」，但回答不了「点之前页面长什么样、哪一步网络返回了什么、哪个选择器变了」。
 3. Playwright 自带 tracing 与 Trace Viewer，可以录制时间线、截图（screencast）、DOM 快照、网络与控制台，并离线回看。
-4. 既有约束不能破：默认不启用、不新增浏览器依赖、不激活最小化窗口、不改变动作可靠性/失败语义与状态布局判据。
+4. 既有约束不能破：不新增浏览器依赖、不激活最小化窗口、不改变动作可靠性/失败语义与状态布局判据。
+   （2026-12-20 起默认录制以保留关键时刻证据；`DEPLOYDECK_TRACE=0` 可关闭。）
 
 ## 决策
 
@@ -17,9 +18,9 @@
    不新开浏览器，不调用 `Page.bringToFront`；`screenshots` 走 Playwright 自己的 CDP screencast 通道。
    实测（2026-12-16，Windows Chrome 最小化，CDP 9231）：录制期间动作照常执行，
    窗口状态在动作前后均为 `minimized`，自有截图 screencast 与 tracing screencast 可同时工作。
-2. **默认关闭，开关 `DEPLOYDECK_TRACE=1`。**
-   录制会为每个动作/范围写一份含截图与 DOM 快照的 zip，属于排障与优化时的显式开销；
-   默认关闭时 `createConsoleTracer` 返回零开销空实现，通道与旧版完全相同。
+2. **默认开启，开关 `DEPLOYDECK_TRACE`。**
+   （2026-12-20 修订）默认开启，方便关键时刻查验与复现；显式设 `DEPLOYDECK_TRACE=0` 关闭
+   （单测或特殊排查时用）。关闭时 `createConsoleTracer` 返回零开销空实现，通道与旧版完全相同。
    取值只接受 `1`/`0`，非法值按现有配置约定抛 `ConfigError`。
 3. **原始 CDP 动作不改实现，用 `tracing.group` 补可读动作名。**
    点击/输入仍走 CDP 鼠标/键盘事件（ADR-0001），不切回 `locator.click()`/`page.mouse`；
@@ -32,10 +33,18 @@
    - 同一浏览器（以 CDP WebSocket 地址为键）同一时刻只允许一条录制；后到者记录制失败但仍执行原动作。
 5. **落盘位置。**
    统一落证据目录下的 `traces/`：`runs/<runId>/traces/` 或 `<动作名>/<instanceId>/traces/`；
-   每次录制追加一行到 `traces/index.jsonl`（id、label、起止时间、actionStatus、traceStatus、traceFile、traceError）。
+   每次录制追加一行到 `traces/index.jsonl`（id、label、起止时间、actionStatus、traceStatus、
+   traceFile、traceError、sizeBytes；脱敏，不含敏感正文/Cookie）。
    为给没有 run 的只读/守护动作固定证据目录，`status`、`balance`、`plan-guard` 的兜底目录从 `runs/` 根改到
    `status/console/`、`balance/console/`、`plan-guard/console/`，`login` 用 `login/session/`，MCP 用 `mcp/session/`。
    `runs/` 下仍只允许 `<runId>` 一级目录（ADR/state-layout 判据不变）。
+   （2026-12-20 修订）**部署目录归档**：设置 `DEPLOYDECK_DEPLOY_DIR=<部署目录>` 时，所有动作的 trace
+   归档到 `<部署目录>/traces/`，原始 zip 放 `traces/raw/*.zip`（写入 `.gitignore`，敏感），
+   `traces/index.jsonl` 保留可提交 git；未指定部署目录时保持状态目录兜底布局。
+   **磁盘占用提示**：每次落盘后与启动时统计 trace 目录总字节数与文件数；超过
+   `1 GiB`（`DEPLOYDECK_TRACE_STORAGE_WARN_BYTES` 可覆盖）时打 `console.trace.storage_warning`
+   warning 日志。`/v1/health` 按需统计并返回 `traceStorageWarning`（含占用、阈值、路径、最旧 zip 与安全清理建议；
+   健康轮询不重复打 warning 日志）。**只提示不自动删除**，避免误删关键排障证据。
 6. **失败语义：录制是旁路证据，不改写业务结果，但不静默。**
    - 录制启动、分组、落盘任一失败：写 `traces/index.jsonl` 的 `traceStatus: "failed"` 与 `traceError`，并打 `console.trace.failed` error 日志。
    - 原动作成功时仍按成功返回（动作可能已有副作用，不能因调试录制把成功说成失败）；
@@ -64,10 +73,11 @@
 
 ## 后果
 
-1. 打开 `DEPLOYDECK_TRACE=1` 后每次动作多一个 `traces/*.zip` 与一行 manifest，磁盘占用随访问次数增长；
-   当前不做自动清理/保留期限，由人按需删除，文档已提示。
+1. 默认开启后每次动作多一个 trace zip 与一行 manifest，磁盘占用随访问次数增长；配置部署目录时
+   原始 zip 落 `traces/raw/`（敏感、gitignore），轻索引 `traces/index.jsonl` 可提交。
+   超过 1 GiB 只发 warning 与健康接口告警提示手动清理，不做自动清理/保留期限，由人按需删除。
 2. trace 含页面 DOM、截图、网络请求/响应与控制台输出，可能包含登录态/实例信息；状态目录与 trace 按敏感证据对待，不提交、不外发。
 3. 录制在进程内同一浏览器上互斥；并发时后到者显式记失败，动作不受影响。
-4. 关闭开关或删除 `traces/` 不留下任何业务依赖；回滚点集中在新文件 `src/console/trace.ts`、`src/console/traced-channel.ts`、`src/providers/traced-provider.ts`、`src/console/trace-viewer.ts`、`scripts/serve-trace.ts` 与 `channel-factory.ts`/`dependencies.ts` 的装配处。
+4. 关闭开关（`DEPLOYDECK_TRACE=0`）或删除 `traces/` 不留下任何业务依赖；回滚点集中在新文件 `src/console/trace.ts`、`src/console/traced-channel.ts`、`src/providers/traced-provider.ts`、`src/console/trace-viewer.ts`、`scripts/serve-trace.ts` 与 `channel-factory.ts`/`dependencies.ts` 的装配处。
 5. 真实控制台只读动作（`provider.listInstances({refresh:true})`）与最小化 Windows Chrome 真机均已验证产出可被本地只读 Trace Viewer 服务/CLI 打开的 trace；详见验证记录。
 6. 2026-12-16 修正后，trace 查看与验证不再调用任何会打开用户默认浏览器或可见窗口的入口；防回归测试会阻止旧用法与 opener/子进程重新进入仓内文档或查看脚本。

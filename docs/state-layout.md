@@ -42,7 +42,9 @@ Web PTY 会话只登记在服务进程内存中，不写入状态目录；服务
 ├── status/console/            状态查询的控制台证据与 traces/（见 2.3）
 ├── balance/console/           余额读取的控制台证据与 traces/（见 2.3）
 ├── login/session/             登录会话的控制台证据与 traces/（见 2.3）
-├── console/session/           其它服务级控制台会话的证据与 traces/（见 2.3）
+├── console/
+│   ├── service-page.json      服务持有的控制台页面 id（重启后复用，见 2.4）
+│   └── session/               其它服务级控制台会话的证据与 traces/（见 2.3）
 ├── mcp/session/               MCP 会话的调用日志与 traces/（DEPLOYDECK_MCP=1）
 ├── plan-guard/console/        无绑定 run 时的 plan-guard 证据与 traces/（见 2.3）
 ├── ledger.jsonl               账本，一行一个实例生命周期，只追加
@@ -71,6 +73,7 @@ Web PTY 会话只登记在服务进程内存中，不写入状态目录；服务
 | `status/console/` | 状态查询读实例列表的控制台证据目录 | 状态用例 |
 | `balance/console/` | 余额读取的控制台证据目录 | 余额用例 |
 | `login/session/` | 登录会话的控制台证据目录 | 登录用例 |
+| `console/service-page.json` | 服务持有的控制台页面 id 与写入时刻（`{ servicePageId, updatedAt }`）；重启/崩溃后据此复用页面（见 2.4） | 服务进程 |
 | `console/session/` | 其它服务级控制台会话（未特别命名时）的证据目录 | 控制台会话装配 |
 | `mcp/session/` | MCP 会话的 `mcp/calls.jsonl` 与 `traces/`（`DEPLOYDECK_MCP=1`） | MCP 入口 / trace 录制器 |
 | `plan-guard/console/` | plan-guard 没有绑定 run 目录时的证据目录；不再落 `runs/` 根 | plan-guard |
@@ -141,19 +144,32 @@ WSL 下启动 Chrome 前会校验路径，落 `\\wsl.localhost\` 或 `\\wsl$\` �
 
 ### 2.3 控制台 trace 录制落点
 
-Playwright trace 是控制台动作的可选录制证据，默认关闭。开关是环境变量 `DEPLOYDECK_TRACE`：
-未设置或 `0` 关闭，`1` 打开；其它值在装配期抛 `ConfigError`（退出码 2）。
+Playwright trace 默认开启（ADR-0010）。开关是环境变量 `DEPLOYDECK_TRACE`：
+未设置或 `1` 开启，`0` 关闭（单测或特殊排查时用）；其它值在装配期抛 `ConfigError`（退出码 2）。
 关闭时行为与旧版相同：不创建 `traces/`、不写录制清单、不连浏览器录制。
 
-打开后，每次录制落在**对应证据目录**下的 `traces/`：
+**部署目录归档**：设置 `DEPLOYDECK_DEPLOY_DIR=<部署目录>` 时，所有动作的 trace 统一归档到
+`<部署目录>/traces/`；索引 `index.jsonl` 是轻量文本，可提交进 git；原始 zip 落 `raw/`，写入
+`.gitignore` 严禁提交。未指定部署目录时保持状态目录证据目录兜底布局。
+
+部署目录布局：
+
+```text
+<部署目录>/traces/
+├── index.jsonl              一行一次录制，只追加（可提交进 git）
+└── raw/
+    └── <traceId>-<label>.zip  Playwright trace（含截图/DOM/网络/登录态，敏感，gitignore）
+```
+
+状态目录兜底布局（未配置部署目录时；每个证据目录各自一份 `traces/`）：
 
 ```text
 <证据目录>/traces/
-├── index.jsonl                         一行一次录制，只追加
-└── <traceId>-<label>.zip               Playwright trace（截图/DOM 快照/网络/控制台/动作分组）
+├── index.jsonl              一行一次录制，只追加
+└── <traceId>-<label>.zip    Playwright trace（敏感，不提交）
 ```
 
-| 动作/范围 | 证据目录 | trace 粒度 |
+| 动作/范围 | 证据目录（兜底布局） | trace 粒度 |
 |---|---|---|
 | `run`（含其中各 provider 调用） | `runs/<runId>/` | 一次 run 一份，provider 调用是内部分组 |
 | `teardown` | 绑定该实例那次 run 的 `runs/<runId>/` | 一次动作一份 |
@@ -164,7 +180,7 @@ Playwright trace 是控制台动作的可选录制证据，默认关闭。开关
 | `plan-guard` | 绑定 run 的 `runs/<runId>/`，否则 `plan-guard/console/` | 单轮或常驻会话按 provider 方法一份 |
 | `login` / MCP 会话 | `login/session/` / `mcp/session/`（其它服务会话 `console/session/`） | 一次会话一份 |
 
-`traces/index.jsonl` 每行字段：
+`traces/index.jsonl` 每行字段（脱敏：只含动作名、时刻、状态、路径与大小，不含页面正文、Cookie 或凭据）：
 
 | 字段 | 含义 |
 |---|---|
@@ -173,20 +189,41 @@ Playwright trace 是控制台动作的可选录制证据，默认关闭。开关
 | `startedAt` / `finishedAt` / `durationMs` | 北京时间 ISO 与毫秒耗时 |
 | `actionStatus` | `succeeded` / `failed` / `unknown`（随会话关闭且未显式给结果时为 `unknown`） |
 | `traceStatus` | `ok` / `failed` |
-| `traceFile` | 相对证据目录的 `traces/<file>.zip`；落盘失败时为 `null` |
+| `traceFile` | 相对证据目录（部署目录布局为相对部署目录）的 `traces/<file>.zip` 或 `traces/raw/<file>.zip`；落盘失败时为 `null` |
 | `traceError` | 录制失败原因；成功为 `null` |
+| `sizeBytes` | zip 字节数；未落盘时为 `null` |
 
-判据（失败语义与互斥）：
+判据（失败语义、互斥与占用提示）：
 
 1. 录制启动、分组或落盘失败时，清单写 `traceStatus: "failed"` 与 `traceError`，并打 `console.trace.failed` error 日志；
    不静默，也不改写原动作的返回值或错误（原动作失败时原错误原样抛出）。
 2. 结束录制等待上限 15 秒；超时记失败，不阻塞动作收尾。
 3. 同一浏览器 CDP 地址同一时刻只允许一条录制；并发后到者记录制失败，动作照常执行。
-4. `traces/` 不落在配置目录；不自动清理，trace 含 DOM、截图、网络与控制台输出，按敏感证据保存。
+4. `traces/` 不落在配置目录；trace 含 DOM、截图、网络与控制台输出，按敏感证据保存；**不自动删除**。
+5. 录制落盘后与服务启动时会统计 trace 目录总字节数与文件数；默认阈值
+   `1 GiB = 1024 × 1024 × 1024` 字节，可用 `DEPLOYDECK_TRACE_STORAGE_WARN_BYTES` 覆盖。
+   超过阈值时打 `console.trace.storage_warning` warning 日志；`GET /v1/health` 按需统计并在超阈值时返回
+   `traceStorageWarning`（当前占用、阈值、路径、文件数、最旧 zip 清单与安全手动清理建议；健康轮询不重复打 warning 日志）。
+   **只提示不自动删除**：建议只手动删除最旧 zip（部署目录下为 `traces/raw/*.zip`），保留 `traces/index.jsonl`。
+6. 查看 trace 一律用 `scripts/serve-trace.ts`（只监听回环并打印 URL，不自动打开浏览器/窗口）或离线
+   `playwright trace` CLI；禁止自动开窗入口，详见 ADR-0010。
 
-判据：不要声称 `traces/` 里一定有内容：只有设置 `DEPLOYDECK_TRACE=1` 的控制台动作才会写入。
+判据：不要声称 `traces/` 里一定有内容：虽然默认开启录制，但 `DEPLOYDECK_TRACE=0` 时不写入。
 
 判据：不要声称 `runs/<runId>/screenshots/` 已经有完整步骤截图：只有克隆失败时会写入 `clone-failure-*` 证据。
+
+### 2.4 服务持有的控制台页面与重复页回收
+
+1. 服务页面 id 持久化在 `<状态目录>/console/service-page.json`。写入是原子写（临时文件 + 改名），
+   只含 `servicePageId` 与 `updatedAt`，不含登录态或页面内容；缺失或损坏按没有记录处理。
+2. 冷启动或页面 id 失效时，服务先列专用 Chrome 的标签页，优先认领已有的 AutoDL 控制台标签页；
+   认领页地址与目标控制台地址不同（忽略 `_random_`）时才导航一次，避免每次都新建标签页。
+3. 服务启动时与 `POST /v1/pages/cleanup` 在页面协调器租约内回收重复页：只关闭
+   「专用 Chrome 内」「匹配控制台域名」「不是当前 `servicePageId`」的标签页；其它域名、`about:blank`
+   与 `chrome://` 页面一律不碰。请求体 `{ "dryRun": true }` 只列候选不关闭、不写回持久化状态；
+   缺省或 `{ "dryRun": false }` 才实际关闭（必要时认领并写回服务页面 id）。有动作持有页面租约时返回 409 `CONSOLE_PAGE_BUSY`。
+4. 单入口约定：所有控制台动作统一经 deploydeck 常驻服务（REST/执行引擎/守护/PTY）执行；
+   不要绕开服务另起脚本/会话打开控制台标签页。
 
 ## 3. 文件格式
 

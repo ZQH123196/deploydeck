@@ -24,3 +24,51 @@ export function canonicalConsoleUrl(raw: string): string {
     return raw.replace(/\/$/, '')
   }
 }
+
+function isIpHost(host: string): boolean {
+  return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(':')
+}
+
+/**
+ * 页面地址是否属于控制台域名。
+ *
+ * 判据：用于标签页认领与重复页回收，只匹配配置的控制台域名及其子域（例如 `www.autodl.com`
+ * 接受 `autodl.com` 与 `*.autodl.com`）；其它域名、`about:blank`、`chrome://` 一律不算。
+ * 非 DNS 主机（回环 IP、`localhost`）只接受完全相等，不做后缀匹配。
+ */
+export function isConsoleDomainUrl(rawUrl: string, consoleUrl: string): boolean {
+  let candidate: URL
+  let wanted: URL
+  try {
+    candidate = new URL(rawUrl)
+    wanted = new URL(consoleUrl)
+  } catch {
+    return false
+  }
+  if (candidate.protocol !== 'http:' && candidate.protocol !== 'https:') {
+    return false
+  }
+  const host = candidate.hostname.toLowerCase()
+  const targetHost = wanted.hostname.toLowerCase()
+  if (host.length === 0 || targetHost.length === 0) {
+    return false
+  }
+  // 非 DNS 主机（回环 IP、localhost、单标签主机）按完整 origin 比对，连同端口；
+  // 避免把同机其它端口的页面误当成同一控制台域名。
+  if (isIpHost(targetHost) || targetHost === 'localhost' || !targetHost.includes('.')) {
+    return candidate.origin === wanted.origin
+  }
+  if (host === targetHost || host === targetHost.replace(/^www\./, '')) {
+    return true
+  }
+  const strippedWant = targetHost.replace(/^www\./, '')
+  const strippedHost = host.replace(/^www\./, '')
+  if (strippedHost === strippedWant) {
+    return true
+  }
+  if (isIpHost(targetHost) || isIpHost(strippedWant) || !strippedWant.includes('.')) {
+    return false
+  }
+  const base = strippedWant.includes('.') ? strippedWant : targetHost
+  return strippedHost === base || strippedHost.endsWith(`.${base}`)
+}

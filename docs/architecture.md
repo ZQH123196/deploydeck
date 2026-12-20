@@ -219,13 +219,22 @@ Run 记录共享既有 `runs/<runId>.jsonc` 格式（仅追加可选失败/取�
 `POST /v1/guards/{plan-guard,idle-guard}/run` 保留。`e2e` 套件直接使用 provider/SSH 模块，不依赖 CLI。
 决策见 ADR-0009。
 
-## 5.7 Playwright trace 录制与回看（调试）
+## 5.7 Playwright trace 录制与回看（调试与复现）
 
-控制台动作可选用 Playwright tracing 录制，开关 `DEPLOYDECK_TRACE=1`，默认关闭。
+控制台动作默认用 Playwright tracing 录制（`DEPLOYDECK_TRACE` 默认开启；`0` 关闭）。
 录制挂在既有 CDP 浏览器上下文上，不新开浏览器、不调用 `Page.bringToFront`；证据落证据目录的 `traces/`
-（`trace.zip` + `index.jsonl`），开关/失败语义/状态布局见 ADR-0010 与 `docs/state-layout.md` 第 2.3 节。
+（`trace.zip` + `index.jsonl`），设置 `DEPLOYDECK_DEPLOY_DIR` 时归档到 `<部署目录>/traces/`
+（`index.jsonl` 可提交，`raw/*.zip` 进 `.gitignore`）；超过 1 GiB 只在日志与 `/v1/health` 的
+`traceStorageWarning` 中提示清理，不自动删除。开关/失败语义/状态布局见 ADR-0010 与 `docs/state-layout.md` 第 2.3 节。
 原始 CDP 点击/输入用 `tracing.group` 补动作分组，其余由 Playwright 记录时间线、截图、DOM 快照、网络与控制台。
 回看入口是本仓只读本地服务 `scripts/serve-trace.ts`（只监听 127.0.0.1、只打印 URL，不自动打开浏览器/窗口）与离线 `playwright trace` CLI；自动验证一律 headless。本版不做对真实控制台的动作重放、HAR 回放与视频。
+
+## 5.8 服务页面持久化与重复页回收
+
+服务页面 id 持久化在 `<状态目录>/console/service-page.json`（`docs/state-layout.md` 第 2.4 节）；
+冷启动或 id 失效时优先认领专用 Chrome 内已有的 AutoDL 控制台标签页，地址不同才导航。
+服务启动与 `POST /v1/pages/cleanup` 在页面租约内只回收控制台域名、非当前服务页的重复标签页
+（支持 `dryRun`），不动其它域名页面。**所有控制台动作统一经常驻服务执行，禁止绕开服务另起会话开页。**
 
 ## 6. 术语
 

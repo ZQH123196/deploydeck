@@ -14,6 +14,8 @@ import { assertLoggedIn, decideLoginState, readLoginProbe } from './login.js'
 import { createEmbeddedMcp, mcpToolAccessKind, type EmbeddedMcp } from './mcp-embed.js'
 import { createHttpDiscovery, type CdpDiscovery, type CdpPageTarget } from './page-discovery.js'
 import { selectPageTarget } from './page-scripts.js'
+import { selectConsolePageTarget } from './console-page-claim.js'
+import type { TraceStorageCheckOptions } from './trace-storage.js'
 import { createPlaywrightChannel, type PlaywrightChannel } from './playwright-channel.js'
 import type { ConsoleChannel } from './ports.js'
 import { createConsoleTracer, type ConsoleTraceOutcome, type ConsoleTracer } from './trace.js'
@@ -50,15 +52,16 @@ export interface ConsoleSessionOptions {
    * 页面标签的归属。
    *
    * `shared`：复用已有的控制台标签页（单进程单命令时用）。
-   * `dedicated`：本次会话新建一个标签页，结束即关（并发命令时用，页面互不干扰）。
+   * `dedicated`：优先认领专用 Chrome 内已有的控制台标签页（冷启动/无钉住 id 时），
+   * 没有控制台页才复用空白页或新建（并发命令时用，页面互不干扰）。
    * 没有默认值：并发形态是显式选择，不靠猜。
    */
   readonly pageBinding: 'shared' | 'dedicated'
   /**
    * 固定驱动的页面 id。
    *
-   * 给出时只驱动这一页：页面还在就复用它，不在就新建。服务用它把控制台页面
-   * 钉成自己持有的那一页（ADR-0005）。不给时按 `pageBinding` 选页。
+   * 给出时只驱动这一页：页面还在就复用它；失效时优先认领已有 AutoDL 控制台标签页，
+   * 再退回空白页或新建。服务用它把控制台页面钉成自己持有的那一页（ADR-0005）。不给时按 `pageBinding` 选页。
    */
   readonly pageTargetId?: string
   /**
@@ -101,6 +104,10 @@ export interface ConsoleSessionTraceOptions {
    * 一次性的控制台会话用 true；长生命周期 provider 会话用 false，由每次调用自己开范围。
    */
   readonly autoStart?: boolean
+  /** zip 在 `traces/` 下的子目录名（部署目录归档用 `raw`）；缺省直接落 `traces/`。 */
+  readonly rawSubdirectory?: string
+  /** trace 磁盘占用超阈值检查。 */
+  readonly storageCheck?: TraceStorageCheckOptions
 }
 
 export interface ConsoleSession {
@@ -144,10 +151,11 @@ export function resolveChromeStartUrl(
 /**
  * 选出本次会话要驱动的页面。
  *
- * `dedicated` 独占一页：冷启动留下的空白页优先复用，没有再新建。
- * 复用空白页是为了不留下一个永远不会被关掉的孤儿标签页。
+ * `dedicated`：先认领专用 Chrome 内已有的 AutoDL 控制台标签页；
+ * 没有控制台页时再复用冷启动留下的空白页，仍没有再新建。
+ * 这样冷启动或服务重启后不会每次新建一页，避免旧控制台页变成孤儿。
+ * 钉住 id 时只认那一页：还在就复用它；不在时同样先认领已有控制台页，再退回空白页。
  * `shared` 优先复用已在控制台域名下的页面，没有才新建。
- * 钉住 id 时只认那一页：不在就重建，并优先接管空白页。
  */
 async function resolveTargetPage(
   discovery: CdpDiscovery,
@@ -156,12 +164,21 @@ async function resolveTargetPage(
   if (options.pageTargetId !== undefined) {
     const pages = await discovery.listPages()
     const pinned = pages.find((page) => page.id === options.pageTargetId)
-    // 页面被关掉时重建一页：服务持有的页面以它自己记的 id 为准，丢了就重开。
-    return pinned ?? (await findBlankPageOrCreate(discovery, pages))
+    // 页面被关掉时优先认领已有的 AutoDL 控制台页；没有才复用空白页或新建。
+    return (
+      pinned ??
+      selectConsolePageTarget(pages, options.consoleUrl) ??
+      (await findBlankPageOrCreate(discovery, pages))
+    )
   }
   if (options.pageBinding === 'dedicated') {
     // 先开空白页，再让通道执行一次真实导航：这样访问闸门能记到这次整页加载。
-    return await findBlankPageOrCreate(discovery, await discovery.listPages())
+    const pages = await discovery.listPages()
+    const claimed = selectConsolePageTarget(pages, options.consoleUrl)
+    if (claimed !== undefined) {
+      return claimed
+    }
+    return await findBlankPageOrCreate(discovery, pages)
   }
   const selected = selectPageTarget(await discovery.listPages(), options.consoleUrl)
   return selected ?? (await discovery.createPage('about:blank'))
@@ -241,6 +258,12 @@ export async function openConsoleSession(options: ConsoleSessionOptions): Promis
       contextProvider: async () => await rawChannel.context(),
       lockKey: browserUrl,
       ...(options.logger === undefined ? {} : { logger: options.logger }),
+      ...(options.trace?.rawSubdirectory === undefined
+        ? {}
+        : { rawSubdirectory: options.trace.rawSubdirectory }),
+      ...(options.trace?.storageCheck === undefined
+        ? {}
+        : { storageCheck: options.trace.storageCheck }),
     })
     tracer = activeTracer
     const channelWithTrace = createTracedConsoleChannel(abortable, activeTracer)

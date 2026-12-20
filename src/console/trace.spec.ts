@@ -131,6 +131,10 @@ function makeTracer(
     readonly randomSuffix?: () => string
     readonly stopTimeoutMs?: number
     readonly startTimeoutMs?: number
+    readonly rawSubdirectory?: string
+    readonly storageCheck?:
+      | { readonly deployDir?: string; readonly stateDir?: string; readonly thresholdBytes?: number }
+      | undefined
   } = {},
 ): ConsoleTracer {
   return createConsoleTracer({
@@ -142,6 +146,10 @@ function makeTracer(
     ...(options.logger === undefined ? {} : { logger: options.logger }),
     ...(options.stopTimeoutMs === undefined ? {} : { stopTimeoutMs: options.stopTimeoutMs }),
     ...(options.startTimeoutMs === undefined ? {} : { startTimeoutMs: options.startTimeoutMs }),
+    ...(options.rawSubdirectory === undefined
+      ? {}
+      : { rawSubdirectory: options.rawSubdirectory }),
+    ...(options.storageCheck === undefined ? {} : { storageCheck: options.storageCheck }),
   })
 }
 
@@ -199,10 +207,54 @@ describe('ConsoleTracer：录制成功与落盘', () => {
       /^traces\/trace-\d{14}-[0-9a-f]{4}-provider-clone\.zip$/,
     )
     expect(entry?.['traceError']).toBeNull()
+    expect(entry?.['sizeBytes']).toBe('fake-trace-zip'.length)
     const file = String(entry?.['traceFile'])
     expect(await readFile(join(logDir, file), 'utf8')).toBe('fake-trace-zip')
     expect(events.some((event) => event.event === 'console.trace.saved')).toBe(true)
     expect(events.some((event) => event.level === 'error')).toBe(false)
+  })
+
+  it('部署目录布局：zip 落 traces/raw/，index.jsonl 在 traces/ 下，清单记相对路径与大小', async () => {
+    const deployDir = await tempDir()
+    const tracing = new FakeTracing()
+    const tracer = makeTracer(deployDir, fakeContext(tracing), { rawSubdirectory: 'raw' })
+
+    await expect(tracer.run('provider.listInstances', async () => 'ok')).resolves.toBe('ok')
+
+    const entries = await readIndex(deployDir)
+    expect(entries).toHaveLength(1)
+    const entry = entries[0]
+    expect(entry?.['traceFile']).toMatch(
+      /^traces\/raw\/trace-\d{14}-[0-9a-f]{4}-provider-listinstances\.zip$/,
+    )
+    expect(entry?.['sizeBytes']).toBe('fake-trace-zip'.length)
+    const file = String(entry?.['traceFile'])
+    expect(await readFile(join(deployDir, file), 'utf8')).toBe('fake-trace-zip')
+    const rawFiles = await readdir(join(deployDir, 'traces', 'raw'))
+    expect(rawFiles).toHaveLength(1)
+    expect(rawFiles[0]?.endsWith('.zip')).toBe(true)
+  })
+
+  it('落盘后检查 trace 占用：超阈值打 console.trace.storage_warning 且只提示不删除 zip', async () => {
+    const deployDir = await tempDir()
+    const tracing = new FakeTracing()
+    const { logger, events } = createFakeLogger()
+    const tracer = makeTracer(deployDir, fakeContext(tracing), {
+      logger,
+      rawSubdirectory: 'raw',
+      storageCheck: { deployDir, thresholdBytes: 4 },
+    })
+
+    await expect(tracer.run('provider.powerOn', async () => 'done')).resolves.toBe('done')
+
+    const warning = events.find((event) => event.event === 'console.trace.storage_warning')
+    expect(warning?.level).toBe('warn')
+    expect(warning?.fields?.['thresholdBytes']).toBe(4)
+    expect(Number(warning?.fields?.['currentBytes'])).toBeGreaterThan(4)
+    expect(String(warning?.fields?.['cleanupHint'])).toContain('traces/raw/*.zip')
+    const entries = await readIndex(deployDir)
+    const file = join(deployDir, String(entries[0]?.['traceFile']))
+    expect(await readFile(file, 'utf8')).toBe('fake-trace-zip')
   })
 
   it('嵌套 run 并入当前 trace 的分组，不重复启停', async () => {

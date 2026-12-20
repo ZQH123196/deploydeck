@@ -112,8 +112,12 @@ export interface AutodlProviderOptions {
   readonly logger?: Logger
   /** 控制台访问闸门。真实运行必须给；单测可省略。 */
   readonly accessGate?: ConsoleAccessGate
-  /** 是否录制 Playwright trace。默认关闭；打开后 trace 落 logDir/traces。 */
+  /** 是否录制 Playwright trace。装配方按 `DEPLOYDECK_TRACE`（默认开启）决定传入；直接调用默认不录。 */
   readonly trace?: boolean
+  /** 部署目录。给出时 trace 归档到 `<部署目录>/traces/`。 */
+  readonly traceDeployDir?: string
+  /** trace 磁盘占用告警阈值，字节。缺省 1 GiB。 */
+  readonly traceStorageThresholdBytes?: number
 }
 
 export interface AutodlRuntime {
@@ -153,7 +157,23 @@ export async function openAutodlProvider(options: AutodlProviderOptions): Promis
     ...(options.wsl === undefined ? {} : { wsl: options.wsl }),
     ...(options.logger === undefined ? {} : { logger: options.logger }),
     ...(options.trace === true
-      ? { trace: { enabled: true, logDir: options.logDir, autoStart: false } }
+      ? {
+          trace: {
+            enabled: true,
+            logDir: options.traceDeployDir ?? options.logDir,
+            autoStart: false,
+            ...(options.traceDeployDir === undefined ? {} : { rawSubdirectory: 'raw' }),
+            storageCheck: {
+              stateDir: options.stateDir,
+              ...(options.traceDeployDir === undefined
+                ? {}
+                : { deployDir: options.traceDeployDir }),
+              ...(options.traceStorageThresholdBytes === undefined
+                ? {}
+                : { thresholdBytes: options.traceStorageThresholdBytes }),
+            },
+          },
+        }
       : {}),
   })
 
