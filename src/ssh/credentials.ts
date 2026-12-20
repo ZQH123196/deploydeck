@@ -1,5 +1,9 @@
 import { join } from 'node:path'
 import type { ConsoleChannel, ConsoleRuntimeContext } from '../console/ports.js'
+import {
+  buildClipboardIsolationScript,
+  buildReadCopiedValueScript,
+} from '../console/clipboard-isolation.js'
 import { jsString } from '../console/dom.js'
 import { buildVerifiedSelectorExpression } from '../console/locate.js'
 import {
@@ -21,10 +25,11 @@ import type { SshCredentials } from './ports.js'
  * 判据（2026-11-25 真机实测，见 docs/refs/autodl/console-selectors.md 第 1.8 节）：
  * 登录指令与密码在 DOM 里**都是掩码**（`ssh******`、`*********`），明文不在页面文本里。
  * 明文只在点复制图标那一瞬间存在：控制台建一个无类名 `textarea`，写入明文并选中，
- * 再调 `document.execCommand('copy')`。
+ * 再调 `document.execCommand('copy')`（部分页面会改用 `navigator.clipboard.writeText`）。
+ * 两种路径都由全局剪贴板隔离脚本在页面内存截获，不读写宿主机系统剪贴板。
  *
- * 所以取凭据的路径是「装钩子 → 点复制图标 → 读钩子记下的值」。
- * 读剪贴板不在方案内：剪贴板里可能有上一次复制的旧内容，把它当密码等于猜。
+ * 所以取凭据的路径是「全局隔离脚本 → 点复制图标 → 读页面内存记下的值」。
+ * 读宿主机剪贴板不在方案内：那里可能有上一次复制的旧内容，把它当密码等于猜。
  *
  * 密码只在内存里传：不写日志、不落盘、不进错误消息、不进截图文件名。
  */
@@ -91,7 +96,7 @@ export async function readSshCredentials(
     )
   }
 
-  await channel.evaluate<unknown>(buildInstallCopyHookScript())
+  await channel.evaluate<unknown>(buildClipboardIsolationScript())
   const commandText = await copySecret(context, snapshot.rowSelector, COPY_ICON_ORDINAL.command, '登录指令')
   const passwordText = await copySecret(context, snapshot.rowSelector, COPY_ICON_ORDINAL.password, '密码')
 
@@ -350,41 +355,13 @@ export function buildReadSshLoginCellScript(instanceId: string): string {
 }
 
 /**
- * 装复制钩子。
- *
- * 控制台点复制图标时建一个无类名 `textarea`、写入明文、选中，再调
- * `document.execCommand('copy')`。钩子在调用前读 `document.activeElement.value`，
- * 把明文留在页面上供随后读取。幂等：重复调用只清空上次的值。
+ * 兼容旧调用的复制隔离入口：返回全局剪贴板隔离脚本。
  */
 export function buildInstallCopyHookScript(): string {
-  return `(() => {
-  window.__deploydeckCopied = null
-  if (window.__deploydeckCopyHookInstalled === true) return true
-  window.__deploydeckCopyHookInstalled = true
-  const original = document.execCommand
-  document.execCommand = function (...args) {
-    const active = document.activeElement
-    if (
-      args[0] === 'copy' &&
-      active !== null &&
-      (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT')
-    ) {
-      window.__deploydeckCopied = active.value
-    }
-    return original.apply(this, args)
-  }
-  return true
-})()`
+  return buildClipboardIsolationScript()
 }
 
-/** 读一次钩子记下的值并立即清空。没有值时返回 null。 */
-export function buildReadCopiedValueScript(): string {
-  return `(() => {
-  const value = window.__deploydeckCopied
-  window.__deploydeckCopied = null
-  return typeof value === 'string' ? value : null
-})()`
-}
+export { buildReadCopiedValueScript }
 
 /**
  * 定位第 N 个复制图标，返回已回验的结构选择器。

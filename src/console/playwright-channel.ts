@@ -3,6 +3,7 @@ import { chromium } from 'playwright'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { BrowserChannelError, ConsoleParseError } from '../errors.js'
+import { buildClipboardIsolationScript } from './clipboard-isolation.js'
 import { isSameConsoleUrl } from './console-url.js'
 import { pollUntil } from '../util/poll.js'
 import {
@@ -162,6 +163,7 @@ class PlaywrightConsoleChannel implements PlaywrightChannel {
     await this.waitForDocumentReady(url)
     // 导航产生的文档要再注入一次：预注册脚本在文档创建期可能挂不上节点。
     await this.injectNoAnimationStyles()
+    await this.injectClipboardIsolation()
   }
 
   async currentUrl(): Promise<string> {
@@ -496,6 +498,8 @@ class PlaywrightConsoleChannel implements PlaywrightChannel {
       const context = page.context()
       const session = await context.newCDPSession(page)
       this.connection = { browser, context, page, session }
+      await context.addInitScript({ content: buildClipboardIsolationScript() })
+      await page.evaluate(buildClipboardIsolationScript())
       await this.initializeSession(session)
       if (this.closed) {
         throw new BrowserChannelError('浏览器通道已关闭')
@@ -554,6 +558,11 @@ class PlaywrightConsoleChannel implements PlaywrightChannel {
   /** 当页注入零时长动画样式。导航之后要再调一次。 */
   private async injectNoAnimationStyles(): Promise<void> {
     await this.evaluate<unknown>(buildNoAnimationScript())
+  }
+
+  /** 当页安装剪贴板隔离。新文档由 `addInitScript` 预装；当前文档与导航后再补一次。 */
+  private async injectClipboardIsolation(): Promise<void> {
+    await this.evaluate<unknown>(buildClipboardIsolationScript())
   }
 
   /** 每次动作前确认页面仍是本次会话绑定的那一页。 */

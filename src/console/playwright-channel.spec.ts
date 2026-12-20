@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { buildClipboardIsolationScript } from './clipboard-isolation.js'
 
 const mockState = vi.hoisted(() => ({
   connectOverCDP: vi.fn(),
@@ -63,6 +64,10 @@ interface Fixture {
     readonly context: () => unknown
     readonly url: () => string
     readonly isClosed: () => boolean
+    readonly evaluate: ReturnType<typeof vi.fn>
+  }
+  readonly context: {
+    readonly addInitScript: ReturnType<typeof vi.fn>
   }
   readonly browser: unknown
 }
@@ -79,6 +84,7 @@ function createFixture(options: FixtureOptions = {}): Fixture {
   })
   const bringToFront = vi.fn(async () => undefined)
   const goto = vi.fn(async () => null)
+  const evaluate = vi.fn(async () => undefined)
 
   const page = {
     screenshot,
@@ -87,10 +93,13 @@ function createFixture(options: FixtureOptions = {}): Fixture {
     context: () => context,
     url: () => options.currentUrl ?? 'https://www.autodl.com/console/instance/list',
     isClosed: () => false,
+    evaluate,
   }
+  const addInitScript = vi.fn(async () => undefined)
   const context = {
     pages: () => [page],
     newCDPSession: async () => session,
+    addInitScript,
   }
   const browser = {
     isConnected: () => true,
@@ -121,7 +130,7 @@ function createFixture(options: FixtureOptions = {}): Fixture {
     return {}
   })
 
-  return { session, page, browser }
+  return { session, page, context, browser }
 }
 
 const channels: PlaywrightChannel[] = []
@@ -310,5 +319,19 @@ describe('Playwright 通道 goto：缓存破坏参数不刷新整页', () => {
     await channel.goto('https://www.autodl.com/console/instance/list')
 
     expect(fixture.page.goto).not.toHaveBeenCalled()
+  })
+})
+
+describe('Playwright 通道剪贴板隔离', () => {
+  it('连接时向上下文注册 init 脚本，并对当前文档求值安装', async () => {
+    const fixture = createFixture()
+    const channel = startChannel(fixture)
+
+    await channel.currentUrl()
+
+    expect(fixture.context.addInitScript).toHaveBeenCalledWith({
+      content: buildClipboardIsolationScript(),
+    })
+    expect(fixture.page.evaluate).toHaveBeenCalledWith(buildClipboardIsolationScript())
   })
 })

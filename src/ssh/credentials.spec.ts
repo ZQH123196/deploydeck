@@ -209,7 +209,7 @@ describe('页内脚本', () => {
     const script = buildInstallCopyHookScript()
 
     expect(script).toContain('document.execCommand = function')
-    expect(script).toContain('window.__deploydeckCopyHookInstalled === true')
+    expect(script).toContain('window.__deploydeckClipboardIsolationInstalled === true')
     expect(script).toContain('active.tagName === \'TEXTAREA\'')
   })
 
