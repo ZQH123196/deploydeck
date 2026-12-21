@@ -1,12 +1,13 @@
 # AutoDL 控制台网页自动化事实（私有镜像与容器实例Pro，2026-12-18）
 
-本文件记录通过浏览器真实点击/表单/DOM 读取核对到的页面事实。deploydeck 对私有镜像与容器实例Pro 的操作**只使用控制台网页交互**：
-不调用 AutoDL 公开 API、控制台内部 JSON API，也不在页面内用 localStorage token 发 fetch 请求。
-控制台改版导致 DOM 不匹配时，动作必须报错停止，不猜、不换 API 兜底。
+本文件记录通过浏览器真实点击/表单/DOM 读取核对到的页面事实。deploydeck 当前对私有镜像与容器实例Pro 的实现**只使用控制台网页交互**：
+不调用非官方/内部接口（控制台内部 JSON API、页面内 localStorage token fetch）。控制台改版导致 DOM 不匹配时，动作必须报错停止，不猜、不换非官方接口兜底。
+
+> **2026-12-21 主人澄清**：禁止的是非官方/内部接口；主人明确给出的官方 **Instance Pro API**（https://www.autodl.com/docs/instance_pro_api/）**允许使用**，2026-12-21 已用该官方 API 执行 Pro 实例关机与释放。本文页面的 DOM/点击事实仍是当前网页自动化实现依据。
 
 ## 1. 统一约束
 
-- 禁止直接调用 AutoDL 的任何 HTTP/内部接口（含只读查询）。页面自身由 UI 点击触发的数据加载属于控制台页面行为。
+- 除主人明确给出的官方 Instance Pro API 外，禁止直接调用 AutoDL 的任何非官方/内部 HTTP 接口（含只读查询）。页面自身由 UI 点击触发的数据加载属于控制台页面行为。
 - 生命周期动作必须是真实页面交互：点击按钮/菜单、选择单选、填写表单、点击确认弹窗，并按 DOM 状态等待和校验。
 - SSH 只用于实例启动后的实例内只读验证或拉取 GitHub 项目；不用于生命周期控制。
 
@@ -46,7 +47,7 @@
 
 此前（05:0x–07:15）出现的「Pro 无卡是平台问题」结论已撤回：当时所谓「网页操作」实际混用了 deploydeck REST、手工 curl、以及页面内 localStorage token 的 fetch 调用 AutoDL 控制台内部接口。主人随后在 AutoDL 控制台网页用同一私有镜像手动验证 Pro 有卡/无卡均正常，确认问题来自运维操作方式。
 
-现在 deploydeck 已删除全部 AutoDL API 调用路径（`src/console/console-api.ts` 删除；`images.ts`/`pro.ts` 全部改为页面 DOM/点击/表单），保留 deploydeck 自身 REST 入口并纯网页化。
+现在 deploydeck 已删除全部非官方 AutoDL 内部接口调用路径（`src/console/console-api.ts` 删除；`images.ts`/`pro.ts` 全部改为页面 DOM/点击/表单），保留 deploydeck 自身 REST 入口并纯网页化。2026-12-21 主人进一步明确：官方 Instance Pro API 允许使用（已用于 Pro 关机/释放），不恢复任何非官方/内部接口调用。
 
 2026-12-18 08:06–08:16 纯网页重试结果（证据目录 `web-retry-0805/`）：纯网页创建 Pro 实例 `pro-79759db6d18b`（西北B区、4080(S)-32G ￥1.68/时、私有镜像、CUDA>=13.0）成功；默认有卡启动 08:08:57 进入 running，系统盘 65.05%，SSH/三项目依赖导入验证通过，网页正常关机成功；随后网页点击「更多」→「无卡模式开机」→确认，页面变为「已关机 开机异常」，未进入 running。按要求未重试、未新建对照、未销毁，实例保持停止态。该次创建把 CUDA 从页面默认 12.0 改为 13.0，是否与无卡异常相关未知，待主人判断。详见 deploydeck `docs/OPERATIONS.md` 第 10.7 节与 `docs/refs/autodl/facts.md` 第 13 节；原 trans_app v10 部署记录已从工作区移除，原文见 git 历史第 11 节。
 

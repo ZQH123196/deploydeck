@@ -288,7 +288,7 @@
 }
 ```
 
-约束：实例必须已关机；名称唯一且 1–32 字符（`IMAGE_NAME_EXISTS` / `CONFIG_INVALID` / `HUMAN_REQUIRED`）。`wait: true` 时等待到 `finished`；失败抛 `IMAGE_SAVE_FAILED`，超时抛 `IMAGE_SAVE_TIMEOUT`（504）。`status` 取 `saving | finished | failed | unknown`。**实现方式（纯控制台网页，不使用任何 AutoDL API/内部请求）**：列表/详情/等待通过打开 `/console/image` 读取可见表格 DOM（状态中文「就绪/保存中/失败」归一）；保存通过目标实例列表行「更多」→「保存镜像」对话框填写名称并点「确定」；`sourceInstanceId` 页面不显示时为 `null`。provider 返回保存结果后会先落盘 `save-<imageUuid>.json`，之后等待失败/超时也保留镜像 UUID 记录；`POST /v1/images/:imageUuid/wait` 会先确认 UUID 存在（不存在 404 `IMAGE_NOT_FOUND`），再轮询，参数 `{ "timeoutSeconds": 600 }`。
+约束：实例必须已关机；名称唯一且 1–32 字符（`IMAGE_NAME_EXISTS` / `CONFIG_INVALID` / `HUMAN_REQUIRED`）。`wait: true` 时等待到 `finished`；失败抛 `IMAGE_SAVE_FAILED`，超时抛 `IMAGE_SAVE_TIMEOUT`（504）。`status` 取 `saving | finished | failed | unknown`。**实现方式（纯控制台网页，不使用非官方/内部接口或请求）**：列表/详情/等待通过打开 `/console/image` 读取可见表格 DOM（状态中文「就绪/保存中/失败」归一）；保存通过目标实例列表行「更多」→「保存镜像」对话框填写名称并点「确定」；`sourceInstanceId` 页面不显示时为 `null`。provider 返回保存结果后会先落盘 `save-<imageUuid>.json`，之后等待失败/超时也保留镜像 UUID 记录；`POST /v1/images/:imageUuid/wait` 会先确认 UUID 存在（不存在 404 `IMAGE_NOT_FOUND`），再轮询，参数 `{ "timeoutSeconds": 600 }`。
 
 容器实例Pro 创建：
 
@@ -299,7 +299,7 @@
 ```
 
 - `region` 可省略或填 `westDC3` / `西北B区`；其他地区返回 400 `CONFIG_INVALID`，不静默改区域。`systemDiskSizeGb` 是系统盘**总容量（GB，含 30GB 基础容量）**，省略或 30 不扩容，可填 30–530 的整数（如 50、100）；页面实际填写的是「扩容」输入框的 `size - 30` GB（上限 500 GB），提交前回读扩容勾选、输入值与总容量。`machineCudaV` 对应创建页「GPU驱动：支持CUDA 大于等于」下拉（默认保留页面当前值或传 130 选择 `13.0`）。
-- **纯控制台网页实现，不调用 AutoDL 公开 API/控制台内部 JSON API/页面内 token fetch**：先用 `/console/image` 页面 DOM 把 `imageUuid` 解析为镜像名称；在 Pro 列表页点击「租用新实例」进入 `/create/pro`；按页面 DOM 选择「西北B区」、逐个点击空闲>0 的 GPU 型号读取当前配置费用、选最低价型号与规格、确认 GPU 数量 1、核对 30GB 基础系统盘并按需勾选「扩容」填写容量、按需选择 CUDA 版本、点击「我的镜像」并从下拉选中镜像名称；点击「创建并开机」后在 Pro 列表页按新实例 ID 确认出现并核对地区文字为「西北B区」。无可用型号返回 409 `PRO_CAPACITY_UNAVAILABLE`。
+- **纯控制台网页实现，不调用非官方/内部接口**（控制台内部 JSON API/页面内 token fetch）：先用 `/console/image` 页面 DOM 把 `imageUuid` 解析为镜像名称；在 Pro 列表页点击「租用新实例」进入 `/create/pro`；按页面 DOM 选择「西北B区」、逐个点击空闲>0 的 GPU 型号读取当前配置费用、选最低价型号与规格、确认 GPU 数量 1、核对 30GB 基础系统盘并按需勾选「扩容」填写容量、按需选择 CUDA 版本、点击「我的镜像」并从下拉选中镜像名称；点击「创建并开机」后在 Pro 列表页按新实例 ID 确认出现并核对地区文字为「西北B区」。无可用型号返回 409 `PRO_CAPACITY_UNAVAILABLE`。注：主人 2026-12-21 已澄清官方 Instance Pro API 允许使用（用于关机/释放等运维动作，见 [OPERATIONS.md](OPERATIONS.md) §2.5.1）；当前 `POST /v1/pro/instances` 创建实现仍为纯控制台网页。
 - 返回 `201`：`instanceId`、`instanceName`、`regionSign`、`regionName`、`gpuType`、`gpuModelLabel`、`specName`、`vcpuRange`、`memoryRange`、`priceYuanPerHour`、`normalPriceYuanPerHour`、`systemDiskSizeGb`、`dailyFeeYuan`、`imageName`、`imageUuid`、`cudaVersion`、`status`、`statusRaw`、`noGpuMode`、`startMode`、`createdAt`、`consideredCandidates`、`recordPath`。provider 返回实例后即写创建记录 `<状态目录>/pro/records/<instanceId>/create.json`，后续等待/开关机失败仍保留；若创建请求在 provider 返回前（列表轮询/区域校验）失败，请到控制台核对是否已创建。
 - **平台机制**：Pro 创建按钮为「创建并开机」，创建后默认有卡运行。`waitForNoGpu: true` 会等创建后的有卡启动进入 `running`（最多约 5 分钟）再关机确认，随后通过网页「更多」→「无卡模式开机」→确认；`waitForRunning: true` 只等到 `running` 不切无卡；也可分开调用 `POST /v1/instances/:id/power`。`pro-` 前缀实例的开关机、probe、exec、addresses、credentials 走 Pro 控制台通道（开关机与状态读取均为网页点击/列表 DOM）。
 - 创建后地区不是 `westDC3` 会报 `PRO_REGION_MISMATCH`（实例保留，不自动销毁）。

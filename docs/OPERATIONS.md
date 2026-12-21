@@ -217,7 +217,9 @@ curl -sS -X POST http://127.0.0.1:8787/v1/instances/<instanceId>/exec \
 
 ### 2.5.1 私有镜像与容器实例Pro（2026-12-18 增加，纯控制台网页自动化）
 
-所有镜像与 Pro 操作只走 AutoDL 控制台网页真实点击/表单/DOM 读取，**不调用任何 AutoDL 公开 API、控制台内部 JSON API 或页面内 localStorage token fetch**。deploydeck 自身 REST 入口保持不变并已纯网页化。
+当前镜像与 Pro 操作实现只走 AutoDL 控制台网页真实点击/表单/DOM 读取，**不调用非官方/内部接口**（控制台内部 JSON API、页面内 localStorage token fetch、抓包/页面内 fetch）。deploydeck 自身 REST 入口保持不变并已纯网页化。
+
+> **平台操作口径（2026-12-21 主人澄清）**：禁止的是非官方或内部接口；主人明确给出的官方 **Instance Pro API**（https://www.autodl.com/docs/instance_pro_api/）**允许使用**，2026-12-21 已用该官方 API 执行 Pro 实例关机与释放。日常镜像/Pro 创建与开关机仍优先控制台网页；使用官方 API 时保留 deploydeck 自身 REST 入口，不删除自身接口。
 
 - `GET /v1/images`：打开 `/console/image` 读取「我的镜像」表格 DOM（UUID、名称、大小、状态、基础镜像、创建时间、缓存地区）；状态中文归一为 `finished/saving/failed/unknown`。
 - `GET /v1/images/:imageUuid`：同上列表查找；不存在 404 `IMAGE_NOT_FOUND`。
@@ -859,7 +861,7 @@ deploydeck 靠页面结构定位。页面改版会让全部控制面动作失效
 **处理建议**（详见 `docs/refs/autodl/facts.md` 第 13 节）：
 1. 不要销毁、不要释放，不要立刻判定实例坏了。
 2. 等待约 5 秒后在控制台网页重试开机；无卡模式开机（目标行「更多」→「无卡模式开机」→确认框「确定」）可成功。可多试几次（例如最多 10 次），每次记录时间、状态格原文与页面截图；每次失败后等待约 5 秒再下一次，不连续叠加点击。成功后保持运行中，不再额外关机。
-3. 继续只走 AutoDL 控制台网页真实点击/表单/DOM：禁用 AutoDL 公开 API、控制台内部 JSON API 与页面内 localStorage token fetch；保留 deploydeck 自身 REST 入口；无系统级鼠标/键盘控制；不要加慢速拟人停顿（已回退高速版 `f2e492d`）。
+3. 继续只走 AutoDL 控制台网页真实点击/表单/DOM：禁用非官方/内部接口（控制台内部 JSON API、页面内 localStorage token fetch、页面内 fetch/抓包）；主人明确给出的官方 Instance Pro API 按 §2.5.1 允许使用；保留 deploydeck 自身 REST 入口；无系统级鼠标/键盘控制；不要加慢速拟人停顿（已回退高速版 `f2e492d`）。
 4. 不操作其他实例、不新建对照；若网页入口找不到或能力不足，停下如实报告。
 
 **教训**：不要把平台暂时性「开机异常」归因成自己的操作或表单速度，不要因此反复改操作方式/加拟人停顿；先确认平台侧的可重试性。相关实测证据见 `/home/zqh/.local/state/deploydeck/evidence/autodl-image-pro-20261218/web-fast-cycle-0925/` 与 `web-human-0853/`。
