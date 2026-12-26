@@ -60,6 +60,16 @@ export type DeploydeckErrorCode =
   | 'PRO_CAPACITY_UNAVAILABLE'
   | 'PRO_CREATE_FAILED'
   | 'PRO_REGION_MISMATCH'
+  | 'COLAB_LOGIN_REQUIRED'
+  | 'COLAB_CLI_UNAVAILABLE'
+  | 'COLAB_ACQUIRE_CONFLICT'
+  | 'COLAB_ACQUIRE_EXHAUSTED'
+  | 'COLAB_TEARDOWN_ESCALATED'
+  | 'COLAB_TUNNEL_ERROR'
+  | 'INVALID_INPUT'
+  | 'COLAB_SESSION_NOT_FOUND'
+  | 'COLAB_FILE_NOT_FOUND'
+  | 'COLAB_FILES_PROXY_ERROR'
 
 export const EXIT_OK: ExitCode = 0
 export const EXIT_BUSINESS_FAILURE: ExitCode = 1
@@ -786,5 +796,114 @@ export class ProRegionMismatchError extends DeploydeckError {
   constructor(message: string) {
     super('PRO_REGION_MISMATCH', message, EXIT_HUMAN_REQUIRED)
     this.name = 'ProRegionMismatchError'
+  }
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Colab 子系统错误（Item 139）                                         */
+/* ------------------------------------------------------------------ */
+
+/** Colab 网页端未登录 Google 账号。不自动弹可见窗口。 */
+export class ColabLoginRequiredError extends DeploydeckError {
+  constructor(message: string) {
+    super('COLAB_LOGIN_REQUIRED', message, EXIT_HUMAN_REQUIRED)
+    this.name = 'ColabLoginRequiredError'
+  }
+}
+
+/** 官方 colab-cli 不可用：找不到、非零退出或超时。 */
+export class ColabCliUnavailableError extends DeploydeckError {
+  constructor(message: string, options?: { readonly cause?: unknown }) {
+    super('COLAB_CLI_UNAVAILABLE', message, EXIT_HUMAN_REQUIRED)
+    this.name = 'ColabCliUnavailableError'
+    if (options?.cause !== undefined) {
+      this.cause = options.cause
+    }
+  }
+}
+
+/** 已有 Colab 分卡任务在执行，拒绝并发 acquire。 */
+export class ColabAcquireConflictError extends DeploydeckError {
+  constructor(jobId: string) {
+    super(
+      'COLAB_ACQUIRE_CONFLICT',
+      `已有 Colab 分卡任务正在执行（jobId=${jobId}）。同一时刻只允许一个分卡任务，先查询或取消它。`,
+      EXIT_BUSINESS_FAILURE,
+    )
+    this.name = 'ColabAcquireConflictError'
+  }
+}
+
+/** 分卡尝试次数用尽，未取得白名单内的加速器。 */
+export class ColabAcquireExhaustedError extends DeploydeckError {
+  constructor(attempts: number, lastAssigned: string | null) {
+    super(
+      'COLAB_ACQUIRE_EXHAUSTED',
+      `Colab 分卡已尝试 ${String(attempts)} 次，未取得允许的加速器` +
+        `${lastAssigned === null ? '' : `（最后一次实际分配：${lastAssigned}）`}。` +
+        '请检查账号权益、额度与 Colab 页面状态后重试。',
+      EXIT_HUMAN_REQUIRED,
+    )
+    this.name = 'ColabAcquireExhaustedError'
+  }
+}
+
+/**
+ * 停机兜底后仍有活跃分配或费率非零：计费风险未解除。
+ *
+ * 判据同 `INSTANCE_NOT_GONE`：钱可能还在烧，必须交人工确认，不得当普通失败。
+ */
+export class ColabTeardownEscalatedError extends DeploydeckError {
+  constructor(message: string) {
+    super('COLAB_TEARDOWN_ESCALATED', message, EXIT_HUMAN_REQUIRED)
+    this.name = 'ColabTeardownEscalatedError'
+  }
+}
+
+/** Colab SSH 隧道、端口转发或只读探活失败。 */
+export class ColabTunnelError extends DeploydeckError {
+  constructor(message: string, options?: { readonly cause?: unknown }) {
+    super('COLAB_TUNNEL_ERROR', message, EXIT_BUSINESS_FAILURE)
+    this.name = 'ColabTunnelError'
+    if (options?.cause !== undefined) {
+      this.cause = options.cause
+    }
+  }
+}
+
+/** 请求参数非法（Colab 文件通道专用输入边界）。 */
+export class InvalidInputError extends DeploydeckError {
+  constructor(message: string) {
+    super('INVALID_INPUT', message, EXIT_BUSINESS_FAILURE)
+    this.name = 'InvalidInputError'
+  }
+}
+
+/** 官方 assignments 中没有指定 endpoint 的活跃会话。 */
+export class ColabSessionNotFoundError extends DeploydeckError {
+  constructor(session: string) {
+    super(
+      'COLAB_SESSION_NOT_FOUND',
+      `未找到活跃的 Colab 会话：${session}。`,
+      EXIT_BUSINESS_FAILURE,
+    )
+    this.name = 'ColabSessionNotFoundError'
+  }
+}
+
+/** 官方 runtime proxy 报告目标文件不存在。 */
+export class ColabFileNotFoundError extends DeploydeckError {
+  constructor(remotePath: string) {
+    super('COLAB_FILE_NOT_FOUND', `Colab 文件不存在：${remotePath}。`, EXIT_BUSINESS_FAILURE)
+    this.name = 'ColabFileNotFoundError'
+  }
+}
+
+/** Colab 原生 /files/ 通道或官方凭据解析失败。 */
+export class ColabFilesProxyError extends DeploydeckError {
+  constructor(message: string) {
+    super('COLAB_FILES_PROXY_ERROR', message, EXIT_BUSINESS_FAILURE)
+    this.name = 'ColabFilesProxyError'
   }
 }

@@ -37,10 +37,13 @@ export function errorPayload(error: HttpError): ErrorPayload {
 export function statusForDeploydeckError(error: DeploydeckError): number {
   switch (error.code) {
     case 'CONFIG_INVALID':
+    case 'INVALID_INPUT':
       return 400
     case 'STATE_FILE_MISSING':
     case 'INSTANCE_NOT_FOUND':
     case 'IMAGE_NOT_FOUND':
+    case 'COLAB_SESSION_NOT_FOUND':
+    case 'COLAB_FILE_NOT_FOUND':
       return 404
     case 'PLAN_INVALID':
       return error.message.startsWith('计划不存在') ? 404 : 409
@@ -53,6 +56,7 @@ export function statusForDeploydeckError(error: DeploydeckError): number {
     case 'SSH_AUTH_FAILED':
     case 'SSH_CONNECT_FAILED':
     case 'SSH_COMMAND_TIMEOUT':
+    case 'COLAB_FILES_PROXY_ERROR':
     case 'BROWSER_CHANNEL_FAILED':
     case 'PROBE_FAILED':
     case 'ADDRESSES_UNAVAILABLE':
@@ -60,10 +64,17 @@ export function statusForDeploydeckError(error: DeploydeckError): number {
       return 502
     case 'PLATFORM_MAINTENANCE':
     case 'LOGIN_REQUIRED':
+    case 'COLAB_LOGIN_REQUIRED':
+    case 'COLAB_CLI_UNAVAILABLE':
+    case 'COLAB_TUNNEL_ERROR':
     case 'CHROME_LAUNCH_FAILED':
     case 'CHROME_BACKGROUND_LAUNCH_UNAVAILABLE':
     case 'SERVICE_UNAVAILABLE':
       return 503
+    case 'COLAB_ACQUIRE_CONFLICT':
+    case 'COLAB_ACQUIRE_EXHAUSTED':
+    case 'COLAB_TEARDOWN_ESCALATED':
+      return 409
     default:
       return 409
   }

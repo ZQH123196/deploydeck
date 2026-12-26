@@ -7,6 +7,7 @@ import { buildClipboardIsolationScript } from './clipboard-isolation.js'
 import { isSameConsoleUrl } from './console-url.js'
 import { pollUntil } from '../util/poll.js'
 import {
+  DEEP_QUERY_HELPER_JS,
   buildHasElementScript,
   buildNoAnimationScript,
   buildReadGeometryScript,
@@ -226,7 +227,8 @@ class PlaywrightConsoleChannel implements PlaywrightChannel {
   /** 数可见元素。`getBoundingClientRect` 为 0 的元素不算可见。 */
   async countVisible(selector: string): Promise<number> {
     return await this.evaluate<number>(`(() => {
-  const elements = [...document.querySelectorAll(${JSON.stringify(selector)})]
+${DEEP_QUERY_HELPER_JS}
+  const elements = __deepQueryAll(${JSON.stringify(selector)})
   return elements.filter((element) => {
     const rect = element.getBoundingClientRect()
     return rect.width > 0 && rect.height > 0

@@ -74,10 +74,10 @@ export async function pollUntil<Result>(options: PollOptions<Result>): Promise<P
   for (;;) {
     signal?.throwIfAborted()
     const value = await probe()
+    signal?.throwIfAborted()
     if (value !== undefined) {
       return { status: 'matched', value }
     }
-    signal?.throwIfAborted()
     if (now() >= deadline) {
       return { status: 'timeout' }
     }

@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { ConsoleChannel } from './ports.js'
 import {
+  buildHasElementScript,
+  buildReadGeometryScript,
+  buildReadInputValueScript,
   describeGeometry,
   isClickableGeometry,
   isSameElementRect,
@@ -130,5 +133,67 @@ describe('端口形状', () => {
       'close',
     ] as const satisfies readonly (keyof ConsoleChannel)[]
     expect(names).toHaveLength(11)
+  })
+})
+
+
+describe('开放 shadow DOM 深查询脚本', () => {
+  type FakeElement = {
+    children: FakeElement[]
+    matches: (selector: string) => boolean
+    shadowRoot?: FakeRoot
+    scrollIntoView?: () => void
+    getBoundingClientRect?: () => typeof rect
+    value?: string
+  }
+  type FakeRoot = {
+    children: FakeElement[]
+  }
+
+  function makeShadowDocument() {
+    const light: FakeElement = {
+      children: [],
+      matches: (selector) => selector === '#light',
+      value: 'light-value',
+    }
+    const target: FakeElement = {
+      children: [],
+      matches: (selector) => selector === '#target',
+      getBoundingClientRect: () => rect,
+      scrollIntoView: () => undefined,
+      value: 'shadow-value',
+    }
+    const shadowRoot: FakeRoot = { children: [target] }
+    const host: FakeElement = {
+      children: [],
+      matches: () => false,
+      shadowRoot,
+    }
+    const document: FakeElement = { children: [light, host], matches: () => false }
+    const window = { innerWidth: viewport.width, innerHeight: viewport.height }
+    return { target, document, window }
+  }
+
+  it('元素存在性、几何读取和输入值都能穿过开放 shadowRoot', () => {
+    const dom = makeShadowDocument()
+    const exists = new Function('document', 'return ' + buildHasElementScript('#target'))(dom.document)
+    expect(exists).toBe(true)
+    const raw = new Function(
+      'document',
+      'window',
+      'return ' + buildReadGeometryScript('#target', true),
+    )(dom.document, dom.window)
+    expect(parsePageGeometry(raw)).toEqual({ rect, viewport })
+    const value = new Function(
+      'document',
+      'return ' + buildReadInputValueScript('#target'),
+    )(dom.document)
+    expect(value).toBe('shadow-value')
+    expect(
+      new Function('document', 'return ' + buildHasElementScript('#missing'))(dom.document),
+    ).toBe(false)
+    expect(
+      new Function('document', 'return ' + buildReadInputValueScript('#light'))(dom.document),
+    ).toBe('light-value')
   })
 })

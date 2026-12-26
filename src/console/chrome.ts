@@ -80,6 +80,8 @@ export interface ChromeLaunchArgsInput {
   readonly targetUrl: string
   /** 是否由 WSL 启动 Windows Chrome。默认 false。 */
   readonly wsl?: boolean
+  /** 可选的每浏览器代理地址（http/https URL）。不传时输出与既有路径完全一致。 */
+  readonly proxyServer?: string
 }
 
 /**
@@ -97,6 +99,23 @@ export function buildChromeLaunchArgs(input: ChromeLaunchArgsInput): readonly st
   if (input.targetUrl.length === 0) {
     throw new ConfigError('Chrome 的目标 URL 不能为空')
   }
+  let proxyArgs: readonly string[] = []
+  if (input.proxyServer !== undefined) {
+    const proxy = input.proxyServer.trim()
+    if (proxy.length === 0) {
+      throw new ConfigError('Chrome 的 proxyServer 不能为空字符串')
+    }
+    let parsed: URL
+    try {
+      parsed = new URL(proxy)
+    } catch {
+      throw new ConfigError(`Chrome 的 proxyServer 不是合法 URL：${proxy}`)
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new ConfigError(`Chrome 的 proxyServer 必须是 http 或 https 地址：${proxy}`)
+    }
+    proxyArgs = [`--proxy-server=${proxy}`]
+  }
   return [
     `--remote-debugging-port=${String(input.port)}`,
     // CDP 没有认证。只监听回环地址，不要把浏览器暴露到局域网。
@@ -104,6 +123,7 @@ export function buildChromeLaunchArgs(input: ChromeLaunchArgsInput): readonly st
     `--user-data-dir=${input.profileDir}`,
     ...STABLE_CHROME_FLAGS,
     ...ANTI_THROTTLING_CHROME_FLAGS,
+    ...proxyArgs,
     input.targetUrl,
   ]
 }
@@ -701,6 +721,8 @@ export interface EnsureChromeOptions {
   readonly wsl?: boolean
   /** 启动时不抢前台。默认 false。 */
   readonly background?: boolean
+  /** 可选的每浏览器代理地址。不传时启动参数与既有路径逐字节一致。 */
+  readonly proxyServer?: string
   readonly environment?: ChromeEnvironment
   readonly logger?: Logger
 }
@@ -786,6 +808,7 @@ export async function ensureChromeRunning(options: EnsureChromeOptions): Promise
     port: options.port,
     targetUrl: options.targetUrl,
     wsl,
+    ...(options.proxyServer === undefined ? {} : { proxyServer: options.proxyServer }),
   })
   const command = [executablePath, ...launchArgs].join(' ')
   // 命令类操作在执行前记录完整命令。失败时这条日志就是现场。

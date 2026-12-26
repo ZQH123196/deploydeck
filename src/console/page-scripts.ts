@@ -71,12 +71,58 @@ export function buildNoAnimationScript(): string {
  *
  * 不用 smooth 滚动：后台标签的平滑滚动同样不推进，会把坐标读在半路。
  */
+/**
+ * 穿透开放 shadow root 的查询辅助脚本。
+ *
+ * 新版 Colab 页面大量使用 Web Components（material 控件与自定义元素），
+ * 交互元素位于开放 shadow root 内；普通 document.querySelector 找不到。
+ * 仍按文档顺序返回，旧页面行为不变。
+ */
+export const DEEP_QUERY_HELPER_JS = `  const __deepWalk = (root, onElement) => {
+    for (const element of root.children ?? []) {
+      if (onElement(element) === true) return true
+      if (element.shadowRoot !== null && element.shadowRoot !== undefined) {
+        if (__deepWalk(element.shadowRoot, onElement) === true) return true
+      }
+      if (__deepWalk(element, onElement) === true) return true
+    }
+    return false
+  }
+  const __validateSelector = (selector) => {
+    if (document.documentElement && typeof document.documentElement.matches === 'function') {
+      document.documentElement.matches(selector)
+    }
+  }
+  const __deepQueryAll = (selector) => {
+    __validateSelector(selector)
+    const results = []
+    __deepWalk(document, (element) => {
+      if (element.matches(selector)) results.push(element)
+      return false
+    })
+    return results
+  }
+  const __deepQuery = (selector) => {
+    __validateSelector(selector)
+    let found = null
+    __deepWalk(document, (element) => {
+      if (element.matches(selector)) {
+        found = element
+        return true
+      }
+      return false
+    })
+    return found
+  }
+`
+
 export function buildReadGeometryScript(selector: string, scrollIntoView: boolean): string {
   const scrollStatement = scrollIntoView
     ? `  element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })\n`
     : ''
   return `(() => {
-  const element = document.querySelector(${jsString(selector)})
+${DEEP_QUERY_HELPER_JS}
+  const element = __deepQuery(${jsString(selector)})
   if (element === null) return null
 ${scrollStatement}  const rect = element.getBoundingClientRect()
   return {
@@ -88,13 +134,17 @@ ${scrollStatement}  const rect = element.getBoundingClientRect()
 
 /** 元素是否存在。`waitFor` / `waitForGone` 用它。 */
 export function buildHasElementScript(selector: string): string {
-  return `document.querySelector(${jsString(selector)}) !== null`
+  return `(() => {
+${DEEP_QUERY_HELPER_JS}
+  return __deepQuery(${jsString(selector)}) !== null
+})()`
 }
 
 /** 读输入框当前值。`type` 用它校验写入是否生效。 */
 export function buildReadInputValueScript(selector: string): string {
   return `(() => {
-  const element = document.querySelector(${jsString(selector)})
+${DEEP_QUERY_HELPER_JS}
+  const element = __deepQuery(${jsString(selector)})
   if (element === null) return null
   const value = element.value
   return typeof value === 'string' ? value : null

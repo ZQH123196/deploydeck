@@ -31,7 +31,7 @@ function validationError(error: z.ZodError): HttpError {
   })
 }
 
-function parseJsonBody<Schema extends z.ZodType>(
+export function parseJsonBody<Schema extends z.ZodType>(
   request: FastifyRequest,
   schema: Schema,
 ): z.infer<Schema> {
@@ -53,7 +53,7 @@ function parseJsonBody<Schema extends z.ZodType>(
   return result.data
 }
 
-function parseEmptyBody(request: FastifyRequest): void {
+export function parseEmptyBody(request: FastifyRequest): void {
   const text = bodyTextOf(request)
   if (text.trim().length === 0) return
   requireJsonContentType(request)
@@ -68,7 +68,7 @@ function parseEmptyBody(request: FastifyRequest): void {
   }
 }
 
-function parseOptionalJsonBody<Schema extends z.ZodType>(
+export function parseOptionalJsonBody<Schema extends z.ZodType>(
   request: FastifyRequest,
   schema: Schema,
 ): z.infer<Schema> {
@@ -94,7 +94,7 @@ function parseQuery<Schema extends z.ZodType>(
   return result.data
 }
 
-function parseParams<Schema extends z.ZodType>(
+export function parseParams<Schema extends z.ZodType>(
   request: FastifyRequest,
   schema: Schema,
 ): z.infer<Schema> {

@@ -49,6 +49,9 @@ Web PTY 会话只登记在服务进程内存中，不写入状态目录；服务
 ├── console/
 │   ├── service-page.json      服务持有的控制台页面 id（重启后复用，见 2.4）
 │   └── session/               其它服务级控制台会话的证据与 traces/（见 2.3）
+├── colab/                     Colab 独立子系统受管状态
+│   ├── tunnels/<tunnelId>.sock  OpenSSH ControlMaster socket（仅回环）
+│   └── chrome-profile/        非 WSL 时 Colab 专用 Chrome user-data-dir（WSL 落 Windows 本地磁盘）
 ├── mcp/session/               MCP 会话的调用日志与 traces/（DEPLOYDECK_MCP=1）
 ├── plan-guard/console/        无绑定 run 时的 plan-guard 证据与 traces/（见 2.3）
 ├── ledger.jsonl               账本，一行一个实例生命周期，只追加
@@ -81,6 +84,9 @@ Web PTY 会话只登记在服务进程内存中，不写入状态目录；服务
 | `login/session/` | 登录会话的控制台证据目录 | 登录用例 |
 | `console/service-page.json` | 服务持有的控制台页面 id 与写入时刻（`{ servicePageId, updatedAt }`）；重启/崩溃后据此复用页面（见 2.4） | 服务进程 |
 | `console/session/` | 其它服务级控制台会话（未特别命名时）的证据目录 | 控制台会话装配 |
+| `colab/` | Colab 独立子系统受管状态根：默认为 `<状态目录>/colab`；Colab 状态不落系统 `/tmp/` | Colab 子系统 |
+| `colab/tunnels/<tunnelId>.sock` | OpenSSH ControlMaster 控制 socket；只允许受管状态目录，服务退出时清理 | Colab 隧道管理器 |
+| `colab/chrome-profile/` | 非 WSL 时 Colab 专用 Chrome 的 user-data-dir；与 AutoDL `chrome-profile/` 分开（WSL 默认落 Windows `C:\Users\ZQH12\AppData\Local\colab-web\chrome-profile`） | Colab 专用 Chrome 进程 |
 | `mcp/session/` | MCP 会话的 `mcp/calls.jsonl` 与 `traces/`（`DEPLOYDECK_MCP=1`） | MCP 入口 / trace 录制器 |
 | `plan-guard/console/` | plan-guard 没有绑定 run 目录时的证据目录；不再落 `runs/` 根 | plan-guard |
 | `ledger.jsonl` | 账本 | 账本存储（工单 11） |

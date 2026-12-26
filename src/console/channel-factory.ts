@@ -43,6 +43,8 @@ export interface ConsoleSessionOptions {
   readonly backgroundLaunch?: boolean
   /** 是否由 WSL 启动 Windows Chrome。与 `environment` 同源；缺省按运行环境探测。 */
   readonly wsl?: boolean
+  /** 可选的每浏览器代理地址（Colab 专用 Chrome 用）。 */
+  readonly proxyServer?: string
   readonly navigationTimeoutMs?: number
   /** 外部边界。只给测试与特殊环境注入，正常运行不用传。 */
   readonly environment?: ChromeEnvironment
@@ -216,6 +218,7 @@ export async function openConsoleSession(options: ConsoleSessionOptions): Promis
     ...(options.startupTimeoutMs === undefined
       ? {}
       : { startupTimeoutMs: options.startupTimeoutMs }),
+    ...(options.proxyServer === undefined ? {} : { proxyServer: options.proxyServer }),
     ...(options.environment === undefined ? {} : { environment: options.environment }),
     ...(options.logger === undefined ? {} : { logger: options.logger }),
   })

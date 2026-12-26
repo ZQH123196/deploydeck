@@ -319,6 +319,23 @@ curl -sS http://127.0.0.1:8787/v1/login/<loginId>
 3. 登录态保存在专用 Chrome 中。需要重新登录时再调用一次 `POST /v1/login`。
 4. 未登录时其它需要控制台的动作返回 503 `LOGIN_REQUIRED`，不点任何按钮、不动任何实例。
 
+### 4.1.1 Colab 子系统
+
+Google Colab 使用独立的专用 Chrome（CDP `9358`、独立 profile、代理 `http://127.0.0.1:10808`）、官方 `google-colab-cli` 与官方 `/colab/ssh` 桥接实现；与 AutoDL 的 `9222` 页面协调器和 Plan/Run/账本分开。桥接脚本按 endpoint 读取官方 `list_assignments()` 的最新 proxy token，不调用会触发自动创建运行时的 `colab ssh -s` 分支。完整前置、REST 分卡、排队代理、海外机部署与两重验证停机见 [Google Colab 工作流手册](colab-workflow.md)。
+
+```bash
+curl -sS http://127.0.0.1:8787/v1/colab/usage
+curl -sS http://127.0.0.1:8787/v1/colab/status
+```
+
+判据：
+
+1. 启动期校验全部 Colab 环境变量；非法值抛 `ConfigError`，不静默回退。
+2. Colab 状态只落 `<状态目录>/colab/`，SSH ControlMaster socket 落 `<状态目录>/colab/tunnels/`，禁止系统 `/tmp/`。
+3. 服务退出时自动关闭 Colab 隧道、本地排队代理与活跃分卡任务；活跃任务取消或关闭时立即中止连接轮询并关闭驱动。
+4. 只使用官方 CLI 与官方 SSH 通道，不引入第三方公网隧道。
+5. 停机前先探测 CDP `9358`，离线时不启动 Chrome；每个验证轮次都重试未归零 endpoint 的官方 `colab stop`。
+
 ### 4.2 环境变量
 
 | 变量 | 默认值 | 用途 |
@@ -342,6 +359,12 @@ curl -sS http://127.0.0.1:8787/v1/login/<loginId>
 | `DEPLOYDECK_DEPLOY_DIR` | 未设置 | 部署目录与本轮本机证据目录；设置后 trace 归档到 `<部署目录>/traces/`（`index.jsonl` 与 `raw/*.zip`），teardown 前归档门禁在 `<部署目录>` 校验 sglang Decode 日志与采样 JSONL；未设置时 trace 落状态目录证据目录兜底布局（teardown 归档门禁因无法核验而默认阻断） |
 | `DEPLOYDECK_TRACE_STORAGE_WARN_BYTES` | `1073741824`（1 GiB） | trace 目录占用告警阈值，字节。超过只提示清理，不自动删除 |
 | `DEPLOYDECK_CONSOLE_INSTANCE_LIST_URL` | AutoDL 控制台实例列表默认地址 | 可选覆盖控制台实例列表页（Pro/容器实例两产品线不同） |
+| `DEPLOYDECK_COLAB_CDP_PORT` | `9358` | Colab 独立专用 Chrome 的 CDP 端口（与 AutoDL `9222` 分开） |
+| `DEPLOYDECK_COLAB_CHROME_PROFILE` | WSL 下 `C:\Users\ZQH12\AppData\Local\colab-web\chrome-profile`，其余 `<状态目录>/colab/chrome-profile` | Colab 专用 Chrome user-data-dir；WSL 下必须落 Windows 本地磁盘 |
+| `DEPLOYDECK_COLAB_PROXY_URL` | `http://127.0.0.1:10808` | Colab 专用 Chrome 与本机官方 CLI 的代理地址（`http:`/`https:` URL） |
+| `DEPLOYDECK_COLAB_CLI_BIN` | 存在时为 `/home/zqh/.local/bin/colab`，否则 PATH 中 `colab` | 官方 `google-colab-cli` 可执行文件路径 |
+| `DEPLOYDECK_COLAB_URL` | `https://colab.research.google.com/` | Colab 网页端地址 |
+| `DEPLOYDECK_COLAB_CLI_TIMEOUT_MS` | `60000` | 单次官方 `colab-cli` 命令超时（毫秒，正整数） |
 
 判据：`DEPLOYDECK_BALANCE_WARN_BELOW_YUAN` 没有默认值。不配置时 plan-guard 启动即报错（`CONFIG_INVALID`，服务启动失败）。
 
@@ -669,6 +692,10 @@ curl -sS -X POST http://127.0.0.1:8787/v1/instances/<instanceId>/credentials \
 | `GET/POST/DELETE` | `/mcp`、`GET /v1/mcp/status` | MCP Streamable HTTP（默认关闭） | 是 |
 | `GET/POST` | `/v1/pages`、`POST /v1/pages/cleanup`、`POST /v1/kill` | 页面清单 / 安全回收重复控制台页（`dryRun`）/ 中止当前占用者 | 是 |
 | `GET/POST` | `/v1/access/status`、`/v1/access/permit` | 访问额度查询 / 固定追加 1000 | 否 |
+| `GET` | `/v1/colab/usage`、`/v1/colab/status` | Colab 只读用量 / 9358 专用 Chrome 连通与登录状态（含 `loginCommand`） | 否（status 仅在 9358 可达时读取页面） |
+| `POST` | `/v1/colab/probe` | 官方 `/colab/ssh` 只读 GPU/显存与 `/content` 剩余空间探活 | 否（官方 CLI/SSH） |
+| `POST/GET` | `/v1/colab/tunnels`、`/v1/colab/tunnels/:id/stop` | Colab 回环 SSH 隧道与本地 HTTP 下载排队代理 | 否（官方 CLI/SSH） |
+| `POST/GET` | `/v1/colab/runtime/acquire`、`/v1/colab/runtime/jobs/:jobId`、`POST .../cancel`、`POST /v1/colab/runtime/stop` | Colab 防降级分卡、取消与两重验证停机归零 | 是 |
 
 `ledger` 完整读取与 `plan extend` 原本就是未实现占位，不提供独立端点；账本摘要见 `GET /v1/status`。
 
@@ -797,6 +824,7 @@ curl -fsS -X POST "$BASE/v1/plans/$plan_id/teardown"
 ├── console/service-page.json        服务持有的控制台页面 id（重启后复用）
 ├── console/session/                 其它服务级控制台会话证据
 ├── mcp/session/                     MCP 会话的调用日志与 traces
+├── colab/                          Colab 受管状态（tunnels/<tunnelId>.sock、非 WSL 的 chrome-profile/）
 ├── plan-guard/console/              plan-guard 无常驻 run 目录时的证据
 ├── <证据目录>/traces/               trace 兜底布局（未配置部署目录时）：zip 与 index.jsonl
 ├── <部署目录>/traces/index.jsonl    配置 DEPLOYDECK_DEPLOY_DIR 时：轻量步骤索引（可提交）

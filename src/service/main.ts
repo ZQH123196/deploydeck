@@ -29,6 +29,7 @@ import { beijingNowIso } from '../util/time.js'
 import { startDaemonLoops, type DaemonHandle } from './daemons.js'
 import { acquirePageLeaseWithRetry, createPageCoordinator } from './page-coordinator.js'
 import { recoverServicePagesOnStartup } from './page-cleanup.js'
+import { createRealColabService } from '../colab/service.js'
 import { createRestApi } from './rest-api.js'
 import { HttpError } from './http-errors.js'
 import { createMcpHttpService } from './mcp-http.js'
@@ -130,6 +131,7 @@ const pageBusyRetry = {
     serviceLogger.warn('console.page_busy.retry', info)
   },
 }
+const colabService = createRealColabService(serviceLogger)
 const restApi = createRestApi({
   createDeps: serviceDepsFactory,
   pageCoordinator,
@@ -331,6 +333,7 @@ const handle = await startHttpService({
     ...(ptyAllowedOrigins === undefined ? {} : { allowedOrigins: ptyAllowedOrigins }),
   },
   api: restApi,
+  colab: colabService,
   mcp: mcpService,
 }).catch((error: unknown) => {
   if (error instanceof DeploydeckError) {

@@ -15,7 +15,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "node -e \"const fs=require('node:fs'); fs.rmSync('dist',{recursive:true,force:true});\" && tsc -p tsconfig.build.json && node -e \"const fs=require('node:fs'); fs.cpSync('src/console/scripts','dist/console/scripts',{recursive:true}); fs.cpSync('src/service/web','dist/service/web',{recursive:true});\"",
+    "build": "node -e \"const fs=require('node:fs'); fs.rmSync('dist',{recursive:true,force:true});\" && tsc -p tsconfig.build.json && node -e \"const fs=require('node:fs'); fs.cpSync('src/console/scripts','dist/console/scripts',{recursive:true}); fs.cpSync('src/service/web','dist/service/web',{recursive:true}); fs.cpSync('src/colab/scripts','dist/colab/scripts',{recursive:true});\"",
     "dev": "tsx src/service/main.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",

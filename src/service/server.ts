@@ -15,7 +15,9 @@ import type { PageOccupant } from './page-coordinator.js'
 import { HttpError, errorPayload, toHttpError } from './http-errors.js'
 import { createPtyManager, type PtyManager } from './pty-manager.js'
 import { MAX_PTY_WS_PAYLOAD_BYTES } from './pty-protocol.js'
+import { registerColabRoutes } from './colab-routes.js'
 import { registerRestRoutes } from './rest-routes.js'
+import type { ColabApi } from '../colab/service.js'
 import type { RestApi } from './rest-api.js'
 import { registerMcpRoutes, type McpHttpService } from './mcp-http.js'
 
@@ -70,6 +72,8 @@ export interface StartServiceOptions {
   readonly pty?: PtyServiceOptions
   /** 资源型 REST API。缺省时不注册 `/v1/profiles` 等新入口。 */
   readonly api?: RestApi
+  /** Colab 独立子系统 REST API（`/v1/colab/*`）。缺省时不注册。 */
+  readonly colab?: ColabApi
   /** MCP Streamable HTTP 入口（/mcp、/v1/mcp/status）。 */
   readonly mcp?: McpHttpService
 }
@@ -297,6 +301,9 @@ export async function startHttpService(options: StartServiceOptions): Promise<Se
   if (options.api !== undefined) {
     registerRestRoutes(app, options.api)
   }
+  if (options.colab !== undefined) {
+    registerColabRoutes(app, options.colab)
+  }
   if (options.mcp !== undefined) {
     registerMcpRoutes(app, options.mcp, allowedOrigins)
   }
@@ -332,6 +339,9 @@ export async function startHttpService(options: StartServiceOptions): Promise<Se
       }
       if (options.api !== undefined) {
         await options.api.close()
+      }
+      if (options.colab !== undefined) {
+        await options.colab.close()
       }
       if (options.mcp !== undefined) {
         await options.mcp.close()

@@ -20,17 +20,17 @@
 
 | HTTP | code | 含义 |
 |---|---|---|
-| 400 | `CONFIG_INVALID` | JSON/字段/查询参数/尺寸等校验失败 |
+| 400 | `CONFIG_INVALID`、`INVALID_INPUT` | JSON/字段/查询参数/尺寸/文件路径边界等校验失败 |
 | 403 | `FORBIDDEN_ORIGIN` | 写请求的 `Origin` 不在白名单 |
-| 404 | `INSTANCE_NOT_FOUND`、`IMAGE_NOT_FOUND`、`STATE_FILE_MISSING`、`PLAN_INVALID`（计划不存在）、`RUN_NOT_FOUND`、`LOGIN_NOT_FOUND`、`TUNNEL_NOT_FOUND` | 资源不存在 |
-| 409 | `PLAN_INVALID`（过期/关闭/状态不符）、`CONSOLE_PAGE_BUSY`、`INSTANCE_NOT_RUNNING`、`INSTANCE_FORM_MISMATCH`、`COMMAND_ABORTED`、`HOST_KEY_CHANGED`、`STATE_LOCK_TIMEOUT`、`POWER_ON_FAILED`、`POWER_OFF_FAILED`、`POWER_OFF_TIMEOUT`、`SHELL_FAILED`、`HUMAN_REQUIRED`、`HEALTH_CHECK_FAILED`、`EVIDENCE_MISSING` 等业务冲突 | 当前状态不允许/业务失败或部署门禁阻断；默认业务错误归 409，错误码保持原样 |
+| 404 | `INSTANCE_NOT_FOUND`、`IMAGE_NOT_FOUND`、`STATE_FILE_MISSING`、`PLAN_INVALID`（计划不存在）、`RUN_NOT_FOUND`、`LOGIN_NOT_FOUND`、`TUNNEL_NOT_FOUND`、`COLAB_TUNNEL_NOT_FOUND`、`COLAB_ACQUIRE_NOT_FOUND`、`COLAB_SESSION_NOT_FOUND`、`COLAB_FILE_NOT_FOUND` | 资源不存在 |
+| 409 | `PLAN_INVALID`（过期/关闭/状态不符）、`CONSOLE_PAGE_BUSY`、`INSTANCE_NOT_RUNNING`、`INSTANCE_FORM_MISMATCH`、`COMMAND_ABORTED`、`HOST_KEY_CHANGED`、`STATE_LOCK_TIMEOUT`、`POWER_ON_FAILED`、`POWER_OFF_FAILED`、`POWER_OFF_TIMEOUT`、`SHELL_FAILED`、`HUMAN_REQUIRED`、`HEALTH_CHECK_FAILED`、`EVIDENCE_MISSING`、`COLAB_ACQUIRE_CONFLICT`、`COLAB_ACQUIRE_EXHAUSTED`、`COLAB_TEARDOWN_ESCALATED` 等业务冲突 | 当前状态不允许/业务失败或部署门禁阻断；默认业务错误归 409，错误码保持原样 |
 | 409 | `RUN_NOT_CANCELLABLE` | 执行已结束，取消请求被拒绝 |
 | 415 | `UNSUPPORTED_MEDIA_TYPE` | 需要 JSON 请求体的端点收到非 `application/json` |
 | 429 | `CONSOLE_ACCESS_BLOCKED` | 控制台访问额度硬停 |
 | 504 | `IMAGE_SAVE_TIMEOUT` | 等待镜像保存完成超时；镜像可能仍在保存，可稍后查询 |
 | 501 | `NOT_IMPLEMENTED` | 未实现能力 |
-| 502 | `SSH_AUTH_FAILED`、`SSH_CONNECT_FAILED`、`SSH_COMMAND_TIMEOUT`、`BROWSER_CHANNEL_FAILED`、`PROBE_FAILED`、`ADDRESSES_UNAVAILABLE`、`CONSOLE_PARSE_FAILED` | 远端/浏览器通道失败 |
-| 503 | `LOGIN_REQUIRED`、`PLATFORM_MAINTENANCE`、`CHROME_LAUNCH_FAILED`、`CHROME_BACKGROUND_LAUNCH_UNAVAILABLE`、`SERVICE_UNAVAILABLE`、`MCP_DISABLED` | 需要人工介入或服务不可用 |
+| 502 | `SSH_AUTH_FAILED`、`SSH_CONNECT_FAILED`、`SSH_COMMAND_TIMEOUT`、`BROWSER_CHANNEL_FAILED`、`PROBE_FAILED`、`ADDRESSES_UNAVAILABLE`、`CONSOLE_PARSE_FAILED`、`COLAB_FILES_PROXY_ERROR` | 远端/浏览器/Colab runtime proxy 通道失败 |
+| 503 | `LOGIN_REQUIRED`、`PLATFORM_MAINTENANCE`、`CHROME_LAUNCH_FAILED`、`CHROME_BACKGROUND_LAUNCH_UNAVAILABLE`、`SERVICE_UNAVAILABLE`、`MCP_DISABLED`、`COLAB_LOGIN_REQUIRED`、`COLAB_CLI_UNAVAILABLE`、`COLAB_TUNNEL_ERROR` | 需要人工介入或服务不可用 |
 | 500 | `UNEXPECTED` | 未包装的内部异常 |
 
 非 `GET/HEAD/OPTIONS` 请求若带 `Origin` 头，必须精确命中 Origin 白名单（与 Web PTY 一致；缺省为实际监听端口的回环 Origin，可用 `DEPLOYDECK_SERVICE_ALLOWED_ORIGINS` 覆盖），否则 403。非浏览器本机客户端不带 `Origin` 时放行；带请求体的新端点要求 `Content-Type: application/json`（否则 415）。全局请求体上限仍为 1 MiB。服务默认只绑定 `127.0.0.1`；凭据/login/tunnel 边界见第 7 节与 ADR-0008，生产对外暴露前仍需完整用户鉴权。
@@ -514,6 +514,168 @@
   - FA 机内部只读 HTTP 探测：在 FA 实例内用 curl GET `<ttsPublicOrigin>/openapi.json`，超时 10 秒且不跟随重定向（3xx 按非 200 处理）；HTTP 非 200、超时、连接失败或 curl 非零退出返回 409 `HEALTH_CHECK_FAILED`，消息含探测 URL 与观测状态。`.env` 核对失败时不执行探测。
   - 证据日志：FA 检查输出落 `<状态目录>/gates/<faInstanceId>/dispatch-evidence-fa.log`，其中只含 `DEPLOYDECK_FA` 脱敏状态标记，不写 `.env` 明文或密钥。
   - 成功 `200` 在保留既有字段的同时附带脱敏的 `faCheck`：`{ instanceId, ttsPublicOrigin, alignEnvPath, allowedOriginsMatched, allowPrivateIpsRequired, allowPrivateIps, probeUrl, probeStatus }`；`allowPrivateIps` 为 `true`/`false`，键缺失、为空或非法时为 `null`。
+
+### 7.8 Colab 独立子系统（`/v1/colab/*`）
+
+Colab 子系统使用独立配置与专用 Chrome（CDP 9358、独立 profile、代理），与 AutoDL 的 `9222` 页面协调器、Plan/Run 和账本分离。完整端到端流程、实测锚点与环境变量见 [Google Colab 工作流手册](colab-workflow.md)；所有写请求仍沿用全局 Origin 白名单与 `application/json` 校验。
+
+#### 只读查询与探活
+
+- `GET /v1/colab/usage`：只读官方 `colab usage`，不启动或读取浏览器。`200` 返回 `{ "balanceCu": 984.65, "usageRatePerHr": 13.1, "activeAssignments": 1 }`；CLI 不可用或输出格式不符返回 503 `COLAB_CLI_UNAVAILABLE`，未登录返回 503 `COLAB_LOGIN_REQUIRED`。
+- `GET /v1/colab/status`：对 `127.0.0.1:9358/json/version` 做短超时连通探测。不可达时不启动浏览器，返回 `{ "cdpPort": 9358, "cdpReachable": false, "signedIn": false, "loginRequired": true, "colabUrl": "...", "proxyUrl": "...", "chromeProfileDir": "...", "loginCommand": "..." }`。可达时打开独立页面判断登录态并关闭驱动；已登录时 `loginRequired:false`、`loginCommand:null`。
+- `POST /v1/colab/probe`：请求体可空（无活跃会话时返回 503 `COLAB_TUNNEL_ERROR`）或严格 `{ "session": "<endpoint>" }`。经官方 `/colab/ssh` 只读执行 GPU 与磁盘探测，`200` 返回 `{ "session", "reachable": true, "gpuModel": "NVIDIA A100-SXM4-80GB" | null, "vramMiB": 81920 | null, "contentFreeBytes": 123456 | null, "durationMs": 12 }`；SSH/超时/解析失败返回 503 `COLAB_TUNNEL_ERROR`。
+
+#### A1 原生 `/files/` 文件下载（`GET/HEAD /v1/colab/files`）
+
+- `GET /v1/colab/files?session=<endpoint>&path=<remotePath>` 与 `HEAD /v1/colab/files?...`：受管只读文件下载入口。查询参数严格只接受 `session` 与 `path`；`path` 必须是 `/content` 下的规范文件路径（例如 `/content/asyncProxyServer/artifacts/task_1.opus`），拒绝 `..`、`.` 段、反斜杠、控制字符、`?`/`#`、`%` 编码与空段；违规返回 400 `INVALID_INPUT`。
+- 服务按 `session`（官方 endpoint）从本机官方 `colab_cli` 的 `list_assignments()` 解析最新 `runtime_proxy_info.url` 与 `token`（凭据解析子进程同样注入配置的 `colab.proxyUrl` 代理环境：`http_proxy`/`https_proxy`/`HTTP_PROXY`/`HTTPS_PROXY`/`no_proxy`/`NO_PROXY`），仅内存短时缓存（默认 5 分钟，不落盘、不进日志与错误消息）。原生 HTTPS 请求经配置的 `colab.proxyUrl`（默认 `http://127.0.0.1:10808`，HTTP CONNECT）发往 `{runtimeUrl}/files/content/...`，携带 `X-Colab-Runtime-Proxy-Token` 与 `X-Colab-Client-Agent: colab-cli`。绝不调用会触发建机的 `colab ssh -s`。
+- 请求头透传 `Range`、`If-Range`、`If-None-Match`；响应纯流式转发，不整文件缓冲，透传状态码 `200`、`206`、`304`、`416` 与关键响应头 `Content-Type`、`Content-Length`、`Content-Range`、`Accept-Ranges`、`ETag`、`Last-Modified`（`404` 映射为 404 `COLAB_FILE_NOT_FOUND`）。
+- 上游 `401`/`403`，或命中缓存 token 首次 `404` 时，强制刷新官方凭据并重试 1 次；最多重试 1 次，不循环。最终认证失败映射为 502 `COLAB_FILES_PROXY_ERROR`。无活跃 assignment 返回 404 `COLAB_SESSION_NOT_FOUND`。
+- 内置 FIFO 并发限制器（默认 `3`，范围 `1..16`）；客户端提前断开或服务退出时中止排队/等待响应头的请求并销毁上游流，释放槽位。所有错误只返回稳定错误码与脱敏消息，不含官方 proxy token 或 `ECONNREFUSED`/`ENOENT` 等系统码。
+
+示例：
+
+```bash
+curl -sS -D - -o task_1.opus \
+  'http://127.0.0.1:8787/v1/colab/files?session=<endpoint>&path=/content/asyncProxyServer/artifacts/task_1.opus'
+curl -sS -I 'http://127.0.0.1:8787/v1/colab/files?session=<endpoint>&path=/content/asyncProxyServer/artifacts/task_1.opus'
+curl -sS -H 'Range: bytes=0-1048575' -o part.bin \
+  'http://127.0.0.1:8787/v1/colab/files?session=<endpoint>&path=/content/asyncProxyServer/artifacts/bundle.bin'
+```
+
+#### 隧道与本地下载排队代理
+
+- `POST /v1/colab/tunnels`：严格请求体：
+
+```json
+{
+  "session": "<endpoint>",
+  "forwards": [
+    {
+      "remotePort": 6006,
+      "localPort": 26006,
+      "queueHttp": true,
+      "directFilesRoutes": [
+        {
+          "urlPrefix": "/download/",
+          "remoteBaseDir": "/content/asyncProxyServer/artifacts",
+          "maxConcurrency": 3
+        }
+      ]
+    },
+    { "remotePort": 6008, "localPort": 26008 }
+  ],
+  "maxHttpConcurrency": 3
+}
+```
+
+  `session` 非空；`forwards` 至少一项，`remotePort`/`localPort` 为 1–65535 整数，`queueHttp` 可选布尔；`maxHttpConcurrency` 可选整数 `1..16`，缺省 `3`。`directFilesRoutes` 完全可选：`urlPrefix` 必须以 `/` 开头且不得含 `..`、查询串、反斜杠、`%` 编码或控制字符；`remoteBaseDir` 必须在 `/content` 下且无 `..`；`maxConcurrency` 可选整数 `1..16`，缺省沿用 `3`；非法配置返回 400 `CONFIG_INVALID`。官方 `/colab/ssh` 桥接按 `session` 的 endpoint 从本机 `colab_cli` 的 `list_assignments()` 取最新 proxy token 并调用官方桥接实现；不进入 `colab ssh -s` 的自动创建分支，未找到 endpoint 时返回 `COLAB_TUNNEL_ERROR`。成功 `201` + `Location: /v1/colab/tunnels/<tunnelId>`，返回 TunnelView：
+
+```json
+{
+  "tunnelId": "colab-tunnel-...",
+  "session": "<endpoint>",
+  "state": "open | closed | failed",
+  "openedAt": "...",
+  "closedAt": null,
+  "closeReason": null,
+  "error": null,
+  "forwards": [
+    {
+      "remotePort": 6006,
+      "localPort": 26006,
+      "queueHttp": true,
+      "internalPort": 41001,
+      "stats": {
+        "activeWs": 0,
+        "activeHttp": 0,
+        "queued": 0,
+        "totalHttp": 0,
+        "totalDownload": 0,
+        "directFilesActive": 0,
+        "directFilesQueued": 0,
+        "directFilesTotal": 0,
+        "directFilesBytes": 0,
+        "directFilesErrors": 0
+      },
+      "directFilesRoutes": [
+        {
+          "urlPrefix": "/download/",
+          "remoteBaseDir": "/content/asyncProxyServer/artifacts",
+          "maxConcurrency": 3
+        }
+      ]
+    }
+  ],
+  "controlSocketPath": "<状态目录>/colab/tunnels/<tunnelId>.sock",
+  "links": {
+    "self": "/v1/colab/tunnels/<tunnelId>",
+    "stop": "/v1/colab/tunnels/<tunnelId>/stop"
+  }
+}
+```
+
+  队列代理只绑回环，普通 HTTP 请求 FIFO 限并发并显式 `Connection: close`；WebSocket 升级连接直接透传 TCP，不进入 HTTP 队列。配置 `directFilesRoutes` 时，即使 `queueHttp` 未显式设 `true`，该转发也会由本地代理承接：命中前缀的 `GET`/`HEAD` 请求提取相对路径并做严格防穿越/防编码逃逸校验后，经 A1 原生 `/files/` 通道流式下载，完全绕开 `/colab/ssh` 隧道；相对路径非法直接返回 400 `INVALID_INPUT`，绝不回落到隧道。其余请求（`POST`、`DELETE`、未命中前缀的 `GET`、`/health`、WebSocket 升级等）100% 保持原样走 `/colab/ssh` 隧道。`queueHttp` 未启用且无 `directFilesRoutes` 时 `internalPort` 与 `stats` 为 `null`；`directFilesRoutes` 未配置时为空数组。`stats` 中 `directFilesTotal` 为命中前缀的请求总数，`directFilesBytes` 为转发响应体字节数，`directFilesErrors` 为失败、非法或非成功状态请求数，`directFilesActive`/`directFilesQueued` 为当前执行与排队数；停隧道或服务退出时中止执行中的 A1 请求并回收代理与统计状态。控制 socket 只允许落受管状态目录，拒绝 `/tmp` 与 `/var/tmp`；服务退出时自动清理全部隧道与代理。隧道转发异常、探活或官方桥接失败只返回稳定错误码 `COLAB_TUNNEL_ERROR`，系统错误码不写入响应 `error.code`。
+- `GET /v1/colab/tunnels`：`200` 返回 `{ "tunnels": [TunnelView, ...] }`。
+- `POST /v1/colab/tunnels/:tunnelId/stop`：请求体为空或 `{}`；停止隧道并返回关闭后的 TunnelView（200）。未知 `tunnelId` 返回 404 `COLAB_TUNNEL_NOT_FOUND`。隧道异常或探活/转发失败返回 503 `COLAB_TUNNEL_ERROR`。
+
+#### 防降级分卡与两重验证停机
+
+- `POST /v1/colab/runtime/acquire`：严格请求体：
+
+```json
+{
+  "preferredGpus": ["A100"],
+  "allowedGpus": ["A100"],
+  "highRam": true,
+  "maxAttempts": 6,
+  "retryDelayRangeSec": [180, 300]
+}
+```
+
+  `preferredGpus`/`allowedGpus` 为非空字符串数组；`highRam` 可选布尔，缺省 `true`；`maxAttempts` 可选整数 `1..12`，缺省 `6`；`retryDelayRangeSec` 可选 `[最小秒, 最大秒]` 非负整数且最小不大于最大，缺省 `[180, 300]`。同一时刻只允许一个未结束的 acquire 任务，冲突返回 409 `COLAB_ACQUIRE_CONFLICT`。成功 `202` + `Location: /v1/colab/runtime/jobs/<jobId>`，返回 ColabAcquireJobView：
+
+```json
+{
+  "jobId": "colab-acquire-...",
+  "state": "pending | running | waiting | succeeded | failed | cancelled",
+  "startedAt": "...",
+  "finishedAt": null,
+  "preferredGpus": ["A100"],
+  "allowedGpus": ["A100"],
+  "highRam": true,
+  "maxAttempts": 6,
+  "attempts": 0,
+  "retryDelayRangeSec": [180, 300],
+  "nextRetryAt": null,
+  "selectedGpu": null,
+  "assignedGpu": null,
+  "session": null,
+  "cancelRequestedAt": null,
+  "error": null,
+  "links": {
+    "self": "/v1/colab/runtime/jobs/<jobId>",
+    "cancel": "/v1/colab/runtime/jobs/<jobId>/cancel"
+  }
+}
+```
+
+  作业后台执行：未登录快速失败为 503 `COLAB_LOGIN_REQUIRED`；连接后立刻以官方 `colab sessions` 校验实际硬件是否命中 `allowedGpus`，静默降级时执行停机归零并按区间随机等待后重试；次数耗尽终态 `failed`、错误码 `COLAB_ACQUIRE_EXHAUSTED`（409）。连接判定要求页面 `pageConnected: true` 且出现获取前 baseline `colab sessions` 之外的新 endpoint；获取前已有会话不算成功。 硬件名称比对大小写不敏感，空值/`NONE` 归为 `CPU`，兼容新版页面的 `GPU,A100`、`A100 GPU`、`v6e-1 TPU` 等写法。未分类错误只返回稳定错误码 `UNEXPECTED`，系统错误码不透出。`GET /v1/colab/runtime/jobs/:jobId` 查询任务，未知返回 404 `COLAB_ACQUIRE_NOT_FOUND`。
+- `POST /v1/colab/runtime/jobs/:jobId/cancel`：请求体为空或 `{}`，立即中止等待循环并置 `cancelled`，`202` 返回当前 ColabAcquireJobView；已结束任务幂等返回当前视图；未知返回 404 `COLAB_ACQUIRE_NOT_FOUND`。若任务正在连接等待，取消会立即停止后续 `colab sessions` 轮询并关闭当前驱动，不等待连接超时。
+- `POST /v1/colab/runtime/stop`：请求体为空或 `{}`。顺序执行：停全部 Colab 隧道/代理 → 探测 `127.0.0.1:9358` CDP，离线时不启动 Chrome 并记 `webDisconnect.reason: "cdp_unreachable"`，在线时尝试网页断开删除 → 官方 `colab sessions`/`colab usage` 检查并对仍有活跃 assignment 的每个 endpoint 补发官方 `colab stop --session` → 轮询复核，每轮发现活跃会话都会重试 `stop`。`webDisconnect.reason` 可为 `null`、`cdp_unreachable`、`menu_disabled`、`menu_unavailable`、`confirm_unavailable`、`no_driver` 或具体错误消息。`200` 返回：
+
+```json
+{
+  "verified": true,
+  "sessions": [],
+  "usage": { "balanceCu": 984.65, "usageRatePerHr": 0, "activeAssignments": 0 },
+  "webDisconnect": { "attempted": true, "disconnected": false, "reason": "menu_disabled" },
+  "fallbackStoppedEndpoints": ["<endpoint>"],
+  "verifiedAt": "2026-12-24T08:05:00.000+08:00"
+}
+```
+
+  复核后仍非零（`sessions` 非空、`usageRatePerHr !== 0` 或 `activeAssignments !== 0`）返回 409 `COLAB_TEARDOWN_ESCALATED`，必须人工介入。`COLAB_TEARDOWN_ESCALATED`、`COLAB_ACQUIRE_CONFLICT`、`COLAB_ACQUIRE_EXHAUSTED` 为 409；`COLAB_LOGIN_REQUIRED`、`COLAB_CLI_UNAVAILABLE`、`COLAB_TUNNEL_ERROR` 为 503；文件下载边界错误 `INVALID_INPUT` 为 400，`COLAB_SESSION_NOT_FOUND`/`COLAB_FILE_NOT_FOUND` 为 404，`COLAB_FILES_PROXY_ERROR` 为 502。作业未分类失败返回 `UNEXPECTED`；两类错误都只返回 Deploydeck 稳定错误码，不透出 `ECONNREFUSED`、`ENOENT` 等系统码。
 
 ## 8. CLI 能力审计与替代（阶段 4 完成）
 

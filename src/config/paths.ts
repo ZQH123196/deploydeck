@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -516,4 +517,171 @@ export function resolveBalanceWarnBelowYuan(env: NodeJS.ProcessEnv = process.env
     )
   }
   return value
+}
+
+/* ------------------------------------------------------------------ */
+/* Colab 独立配置（Item 139）                                            */
+/* ------------------------------------------------------------------ */
+
+/** Colab 子系统配置。与 AutoDL 的控制台与 Chrome 完全隔离。 */
+export interface ColabConfig {
+  /** Colab 专用 Chrome CDP 端口。默认 9358。 */
+  readonly cdpPort: number
+  /** Colab 专用 Chrome 的 user-data-dir。WSL 下默认落 Windows 本地磁盘。 */
+  readonly chromeProfileDir: string
+  /** 本机代理地址。默认 `http://127.0.0.1:10808`。 */
+  readonly proxyUrl: string
+  /** 官方 google-colab-cli 可执行路径。 */
+  readonly cliBin: string
+  /** Colab 网页端地址。 */
+  readonly colabUrl: string
+  /** Colab 受管状态目录，位于 deploydeck 状态根下。 */
+  readonly stateDir: string
+  /** Colab SSH 隧道控制 socket 与受管证据目录。 */
+  readonly tunnelStateDir: string
+  /** 单次 colab-cli 命令超时，毫秒。 */
+  readonly cliTimeoutMs: number
+}
+
+/** 默认 Colab CDP 端口。与 AutoDL 的 9222 分开。 */
+export const DEFAULT_COLAB_CDP_PORT = 9358
+
+/** 默认本机代理地址。 */
+export const DEFAULT_COLAB_PROXY_URL = 'http://127.0.0.1:10808'
+
+/** 默认 Colab 网页地址。 */
+export const DEFAULT_COLAB_URL = 'https://colab.research.google.com/'
+
+/**
+ * WSL 下 Colab 专用 Chrome profile 的默认 Windows 目录。
+ *
+ * 判据：与 AutoDL 的 `deploydeck` profile 完全分开，且必须落 Windows 本地磁盘，
+ * 不能落 `\\wsl.localhost\...`（Chrome 无法在 9p 上给 LevelDB 加锁）。
+ */
+const DEFAULT_COLAB_WINDOWS_PROFILE_DIR =
+  'C:\\Users\\ZQH12\\AppData\\Local\\colab-web\\chrome-profile'
+
+/** WSL 调 Windows 时默认的官方 colab 可执行路径。存在才用，否则退回 PATH 中的 `colab`。 */
+const DEFAULT_COLAB_CLI_BIN = '/home/zqh/.local/bin/colab'
+
+function isWslEnvironment(env: NodeJS.ProcessEnv): boolean {
+  if (process.platform !== 'linux') {
+    return false
+  }
+  if ((env['WSL_DISTRO_NAME'] ?? '').trim().length > 0) {
+    return true
+  }
+  try {
+    return readFileSync('/proc/sys/kernel/osrelease', 'utf8')
+      .toLowerCase()
+      .includes('microsoft')
+  } catch {
+    return false
+  }
+}
+
+function resolveColabPort(env: NodeJS.ProcessEnv): number {
+  const raw = (env['DEPLOYDECK_COLAB_CDP_PORT'] ?? '').trim()
+  if (raw.length === 0) {
+    return DEFAULT_COLAB_CDP_PORT
+  }
+  if (!/^\d+$/.test(raw)) {
+    throw new ConfigError(`DEPLOYDECK_COLAB_CDP_PORT 必须是整数端口号，当前值：${raw}`)
+  }
+  const port = Number(raw)
+  if (port < 1 || port > 65535) {
+    throw new ConfigError(`DEPLOYDECK_COLAB_CDP_PORT 超出 1-65535 范围，当前值：${raw}`)
+  }
+  return port
+}
+
+function resolveColabProxyUrl(env: NodeJS.ProcessEnv): string {
+  const raw = (env['DEPLOYDECK_COLAB_PROXY_URL'] ?? '').trim()
+  const value = raw.length > 0 ? raw : DEFAULT_COLAB_PROXY_URL
+  let parsed: URL
+  try {
+    parsed = new URL(value)
+  } catch {
+    throw new ConfigError(`DEPLOYDECK_COLAB_PROXY_URL 不是合法 URL：${value}`)
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new ConfigError(
+      `DEPLOYDECK_COLAB_PROXY_URL 必须是 http 或 https 地址，当前值：${value}`,
+    )
+  }
+  return value
+}
+
+function resolveColabUrl(env: NodeJS.ProcessEnv): string {
+  const raw = (env['DEPLOYDECK_COLAB_URL'] ?? '').trim()
+  const value = raw.length > 0 ? raw : DEFAULT_COLAB_URL
+  let parsed: URL
+  try {
+    parsed = new URL(value)
+  } catch {
+    throw new ConfigError(`DEPLOYDECK_COLAB_URL 不是合法 URL：${value}`)
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new ConfigError(
+      `DEPLOYDECK_COLAB_URL 必须是 http 或 https 地址，当前值：${value}`,
+    )
+  }
+  return value
+}
+
+function resolveColabCliBin(env: NodeJS.ProcessEnv): string {
+  const raw = (env['DEPLOYDECK_COLAB_CLI_BIN'] ?? '').trim()
+  if (raw.length > 0) {
+    return raw
+  }
+  try {
+    if (existsSync(DEFAULT_COLAB_CLI_BIN)) {
+      return DEFAULT_COLAB_CLI_BIN
+    }
+  } catch {
+    // 探测失败时退回 PATH 查找。
+  }
+  return 'colab'
+}
+
+function resolveColabCliTimeoutMs(env: NodeJS.ProcessEnv): number {
+  const raw = (env['DEPLOYDECK_COLAB_CLI_TIMEOUT_MS'] ?? '').trim()
+  if (raw.length === 0) {
+    return 60_000
+  }
+  if (!/^\d+$/.test(raw)) {
+    throw new ConfigError(`DEPLOYDECK_COLAB_CLI_TIMEOUT_MS 必须是正整数，当前值：${raw}`)
+  }
+  const value = Number(raw)
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new ConfigError(`DEPLOYDECK_COLAB_CLI_TIMEOUT_MS 必须是正整数，当前值：${raw}`)
+  }
+  return value
+}
+
+/**
+ * 解析 Colab 子系统配置。
+ *
+ * 判据：所有 Colab 环境变量只在这里读取；非法值启动期抛 `ConfigError`，不悄悄回退。
+ * Colab 状态一律落 deploydeck 状态根下的 `colab/`，不写系统临时目录。
+ */
+export function resolveColabConfig(env: NodeJS.ProcessEnv = process.env): ColabConfig {
+  const stateDir = join(resolveStateDir(env), 'colab')
+  const chromeProfileOverride = (env['DEPLOYDECK_COLAB_CHROME_PROFILE'] ?? '').trim()
+  const chromeProfileDir =
+    chromeProfileOverride.length > 0
+      ? chromeProfileOverride
+      : isWslEnvironment(env)
+        ? DEFAULT_COLAB_WINDOWS_PROFILE_DIR
+        : join(stateDir, 'chrome-profile')
+  return {
+    cdpPort: resolveColabPort(env),
+    chromeProfileDir,
+    proxyUrl: resolveColabProxyUrl(env),
+    cliBin: resolveColabCliBin(env),
+    colabUrl: resolveColabUrl(env),
+    stateDir,
+    tunnelStateDir: join(stateDir, 'tunnels'),
+    cliTimeoutMs: resolveColabCliTimeoutMs(env),
+  }
 }

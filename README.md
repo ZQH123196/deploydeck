@@ -61,6 +61,9 @@ deploydeck 把这些收敛成一条链路：
 | 连通性探测 / 入口地址 | `POST /v1/instances/:id/probe`、`GET /v1/instances/:id/addresses` | 可用 |
 | SSH 凭据显式读取（confirm + no-store） | `POST /v1/instances/:id/credentials` | 可用 |
 | 本地端口转发 | `POST/GET /v1/tunnels`、`GET /v1/tunnels/:id`、`POST /v1/tunnels/:id/stop` | 可用 |
+| Google Colab 只读用量/状态/探活（独立 9358 专用 Chrome 与官方 CLI） | `GET /v1/colab/usage`、`GET /v1/colab/status`、`POST /v1/colab/probe` | 可用（见 [docs/colab-workflow.md](docs/colab-workflow.md)） |
+| Colab 防降级分卡与两重验证停机归零（取消立即中止轮询并关闭驱动） | `POST /v1/colab/runtime/acquire`、`GET /v1/colab/runtime/jobs/:jobId`、`POST .../cancel`、`POST /v1/colab/runtime/stop` | 可用 |
+| Colab 官方 `/colab/ssh` 隧道与本地 HTTP 下载排队代理（按 endpoint 解析官方 assignments） | `POST/GET /v1/colab/tunnels`、`POST /v1/colab/tunnels/:id/stop` | 可用 |
 | guard 状态与单轮排障 | `GET /v1/guards`、`POST /v1/guards/{plan-guard,idle-guard}/run` | 可用 |
 | 计划层守护（过期销毁、预算熔断、余额告警） | 服务内循环，默认关 | 随服务运行 |
 | 有卡机闲置停机 | 服务内循环，按项目配置常开 | 随服务运行 |
@@ -128,6 +131,7 @@ curl -sS http://127.0.0.1:8787/v1/health   # 在不在、pid、版本、启动�
 | `GET/POST` | `/v1/images`、`GET /v1/images/:id`、`POST /v1/images/:id/wait`、`POST /v1/pro/instances` | 私有镜像与容器实例Pro 创建 |
 | `POST/GET` | `/v1/login`、`/v1/login/:id` | 异步登录流程与状态查询 |
 | `POST/GET` | `/v1/tunnels`、`/v1/tunnels/:id`、`/v1/tunnels/:id/stop` | 服务端本地端口转发生命周期 |
+| `GET/POST` | `/v1/colab/{usage,status,probe}`、`/v1/colab/runtime/{acquire,stop}`、`/v1/colab/runtime/jobs/:jobId`、`POST .../cancel`、`/v1/colab/tunnels`、`/v1/colab/tunnels/:id/stop` | Colab 独立子系统（官方 CLI/SSH、按 endpoint 解析官方 assignments、防降级分卡、取消立即中止轮询、两重验证停机、回环隧道与下载排队代理）；手册见 [docs/colab-workflow.md](docs/colab-workflow.md) |
 | `GET/POST` | `/v1/guards`、`/v1/guards/plan-guard/run`、`/v1/guards/idle-guard/run`、`GET /v1/mcp/status`、`/mcp` | guard 状态/单轮排障、MCP Streamable HTTP（默认关闭） |
 
 旧 `POST /v1/exec`（argv 透传 NDJSON）已删除并返回 404。
@@ -178,6 +182,12 @@ curl -sS -X POST http://127.0.0.1:8787/v1/plans/<planId>/teardown
 | `DEPLOYDECK_DEPLOY_DIR` | 未设置 | 部署目录与本轮本机证据目录；设置后 trace 归档到 `<部署目录>/traces/`（`index.jsonl` 可提交，`raw/*.zip` 进 .gitignore），teardown 前归档门禁也在该目录校验 sglang Decode 日志与采样 JSONL |
 | `DEPLOYDECK_TRACE_STORAGE_WARN_BYTES` | `1073741824`（1 GiB） | trace 目录占用告警阈值（字节）；超过只打 warning 并经 `/v1/health` 返回 `traceStorageWarning`，不自动删除 |
 | `DEPLOYDECK_CONSOLE_INSTANCE_LIST_URL` | AutoDL 控制台实例列表默认地址 | 可选覆盖控制台实例列表页（Pro/容器实例两产品线不同） |
+| `DEPLOYDECK_COLAB_CDP_PORT` | `9358` | Colab 独立专用 Chrome CDP 端口 |
+| `DEPLOYDECK_COLAB_CHROME_PROFILE` | WSL 下 `C:\Users\ZQH12\AppData\Local\colab-web\chrome-profile`，其余 `<状态目录>/colab/chrome-profile` | Colab 专用 Chrome profile（与 AutoDL 分开） |
+| `DEPLOYDECK_COLAB_PROXY_URL` | `http://127.0.0.1:10808` | Colab 专用代理 |
+| `DEPLOYDECK_COLAB_CLI_BIN` | 存在时 `/home/zqh/.local/bin/colab`，否则 `colab` | 官方 `google-colab-cli` 路径 |
+| `DEPLOYDECK_COLAB_URL` | `https://colab.research.google.com/` | Colab 网页端地址 |
+| `DEPLOYDECK_COLAB_CLI_TIMEOUT_MS` | `60000` | 单次 `colab-cli` 命令超时（毫秒） |
 
 服务页面 id 持久化在 `<状态目录>/console/service-page.json`，重启后优先认领已有控制台页而不是新建。
 **所有控制台动作统一经该常驻服务执行，不要绕开服务另起会话/脚本打开标签页。**
