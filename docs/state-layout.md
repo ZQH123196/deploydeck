@@ -39,6 +39,10 @@ Web PTY 会话只登记在服务进程内存中，不写入状态目录；服务
 ├── addresses/                 读入口地址的证据（见 2.2）
 │   └── <instanceId>/
 │       └── addresses.log      读命令的完整输出
+├── gates/                     派发前门禁的证据
+│   └── <instanceId>/
+│       ├── dispatch-evidence.log     采样器与 sglang 日志可读性检查命令的完整输出
+│       └── dispatch-evidence-fa.log  FA 机 alignServer 白名单核对与内部探活的脱敏状态标记
 ├── status/console/            状态查询的控制台证据与 traces/（见 2.3）
 ├── balance/console/           余额读取的控制台证据与 traces/（见 2.3）
 ├── login/session/             登录会话的控制台证据与 traces/（见 2.3）
@@ -70,6 +74,8 @@ Web PTY 会话只登记在服务进程内存中，不写入状态目录；服务
 | `shell/<instanceId>/command.log` | `POST .../exec` 非交互命令的完整输出 | REST exec 用例 |
 | `probe/<instanceId>/` | 探测的证据目录。探测命令 `true` 没有输出，目录里没有产物 | probe 动作 |
 | `addresses/<instanceId>/addresses.log` | 读入口地址命令的完整输出 | addresses 动作 |
+| `gates/<instanceId>/dispatch-evidence.log` | 派发前采样器与 sglang 日志可读性门禁的远端检查输出 | 派发前门禁 |
+| `gates/<faInstanceId>/dispatch-evidence-fa.log` | FA→TTS 跨机门禁的 `.env` 核对与内部探活输出；只含脱敏状态标记，不写 `.env` 明文/密钥 | 派发前门禁 |
 | `status/console/` | 状态查询读实例列表的控制台证据目录 | 状态用例 |
 | `balance/console/` | 余额读取的控制台证据目录 | 余额用例 |
 | `login/session/` | 登录会话的控制台证据目录 | 登录用例 |

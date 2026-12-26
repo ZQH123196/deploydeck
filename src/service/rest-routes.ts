@@ -217,6 +217,7 @@ const CreateProInstanceBodySchema = z.strictObject({
   waitForRunning: z.boolean().optional(),
   systemDiskSizeGb: z.number().int().min(30).max(530).optional(),
   machineCudaV: z.number().int().min(100).max(999).optional(),
+  preferredGpuModels: z.array(z.string().min(1)).min(1).optional(),
 })
 
 const EmptyQuerySchema = z.strictObject({})
@@ -236,6 +237,64 @@ const CreateTunnelBodySchema = z.strictObject({
 
 const ListTunnelsQuerySchema = z.strictObject({
   state: z.enum(['open', 'closed', 'failed', 'all']).optional(),
+})
+
+const ReleaseArchiveBodySchema = z.strictObject({
+  sglangDecodeLogPaths: z.array(z.string().min(1)).min(1),
+  samplerJsonlPaths: z.array(z.string().min(1)).min(1),
+})
+
+const TeardownBodySchema = z.strictObject({
+  confirmReleaseWithoutArchive: z.boolean().optional(),
+  archive: ReleaseArchiveBodySchema.optional(),
+})
+
+const LocalHealthGateBodySchema = z.strictObject({
+  baseUrl: z.string().min(1),
+  preset: z.string().min(1).optional(),
+})
+
+const ServiceAddressBodySchema = z.strictObject({
+  port: z.number().int().min(1).max(65535),
+  url: z.string().min(1),
+  variable: z.string().optional(),
+})
+
+const PublicOpenApiGateBodySchema = z.strictObject({
+  services: z.array(ServiceAddressBodySchema).min(1),
+  ttsPort: z.number().int().min(1).max(65535).optional(),
+  faPort: z.number().int().min(1).max(65535).optional(),
+})
+
+const DispatchEvidenceGateBodySchema = z.strictObject({
+  instanceId: z.string().min(1),
+  samplerJsonlPaths: z.array(z.string().min(1)).min(1),
+  sglangLogPaths: z.array(z.string().min(1)).min(1),
+  faInstanceId: z.string().min(1).optional(),
+  ttsPublicOrigin: z.string().min(1).optional(),
+  faAlignEnvPath: z.string().min(1).optional(),
+  requireAllowPrivateIps: z.boolean().optional(),
+}).superRefine((value, context) => {
+  const anyFaField =
+    value.faInstanceId !== undefined ||
+    value.ttsPublicOrigin !== undefined ||
+    value.faAlignEnvPath !== undefined ||
+    value.requireAllowPrivateIps !== undefined
+  if (!anyFaField) return
+  if (value.faInstanceId === undefined) {
+    context.addIssue({
+      code: 'custom',
+      path: ['faInstanceId'],
+      message: '传入 FA 校验参数时必须同时给出 faInstanceId。',
+    })
+  }
+  if (value.ttsPublicOrigin === undefined) {
+    context.addIssue({
+      code: 'custom',
+      path: ['ttsPublicOrigin'],
+      message: '传入 FA 校验参数时必须同时给出 ttsPublicOrigin。',
+    })
+  }
 })
 
 export function registerRestRoutes(app: FastifyInstance, api: RestApi): void {
@@ -267,13 +326,56 @@ export function registerRestRoutes(app: FastifyInstance, api: RestApi): void {
 
   app.post('/v1/plans/:planId/teardown', async (request) => {
     const { planId } = parseParams(request, PlanParamsSchema)
-    parseEmptyBody(request)
-    return await api.teardownPlan(planId)
+    const body = parseOptionalJsonBody(request, TeardownBodySchema)
+    if (body.confirmReleaseWithoutArchive === undefined && body.archive === undefined) {
+      return await api.teardownPlan(planId)
+    }
+    return await api.teardownPlan(planId, {
+      ...(body.confirmReleaseWithoutArchive === undefined
+        ? {}
+        : { confirmReleaseWithoutArchive: body.confirmReleaseWithoutArchive }),
+      ...(body.archive === undefined ? {} : { archive: body.archive }),
+    })
   })
 
   app.get('/v1/account/balance', async () => await api.getBalance())
 
   app.get('/v1/status', async () => await api.getStatus())
+
+  app.post('/v1/gates/local-health', async (request) => {
+    const body = parseJsonBody(request, LocalHealthGateBodySchema)
+    return await api.checkLocalHealth({
+      baseUrl: body.baseUrl,
+      ...(body.preset === undefined ? {} : { preset: body.preset }),
+    })
+  })
+
+  app.post('/v1/gates/public-openapi', async (request) => {
+    const body = parseJsonBody(request, PublicOpenApiGateBodySchema)
+    return await api.checkPublicOpenApi({
+      services: body.services.map((service) => ({
+        port: service.port,
+        url: service.url,
+      })),
+      ...(body.ttsPort === undefined ? {} : { ttsPort: body.ttsPort }),
+      ...(body.faPort === undefined ? {} : { faPort: body.faPort }),
+    })
+  })
+
+  app.post('/v1/gates/dispatch-evidence', async (request) => {
+    const body = parseJsonBody(request, DispatchEvidenceGateBodySchema)
+    return await api.checkDispatchEvidence({
+      instanceId: body.instanceId,
+      samplerJsonlPaths: body.samplerJsonlPaths,
+      sglangLogPaths: body.sglangLogPaths,
+      ...(body.faInstanceId === undefined ? {} : { faInstanceId: body.faInstanceId }),
+      ...(body.ttsPublicOrigin === undefined ? {} : { ttsPublicOrigin: body.ttsPublicOrigin }),
+      ...(body.faAlignEnvPath === undefined ? {} : { faAlignEnvPath: body.faAlignEnvPath }),
+      ...(body.requireAllowPrivateIps === undefined
+        ? {}
+        : { requireAllowPrivateIps: body.requireAllowPrivateIps }),
+    })
+  })
 
   app.post('/v1/runs', async (request, reply) => {
     const body = parseJsonBody(request, CreateRunBodySchema)
@@ -386,6 +488,9 @@ export function registerRestRoutes(app: FastifyInstance, api: RestApi): void {
         ? {}
         : { systemDiskSizeGb: body.systemDiskSizeGb }),
       ...(body.machineCudaV === undefined ? {} : { machineCudaV: body.machineCudaV }),
+      ...(body.preferredGpuModels === undefined
+        ? {}
+        : { preferredGpuModels: body.preferredGpuModels }),
     })
     return reply.code(201).send(result)
   })

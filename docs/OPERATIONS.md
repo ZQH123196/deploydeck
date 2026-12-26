@@ -339,7 +339,7 @@ curl -sS http://127.0.0.1:8787/v1/login/<loginId>
 | `DEPLOYDECK_PTY_SESSION_TIMEOUT_MS` | `7200000` | Web PTY 单会话最长存活时间（毫秒） |
 | `DEPLOYDECK_MCP` | 未设置（关闭） | 置 `1` 启用 `/mcp` Streamable HTTP |
 | `DEPLOYDECK_TRACE` | `1`（默认开启） | 录制 Playwright trace；置 `0` 关闭（单测或特殊排查用） |
-| `DEPLOYDECK_DEPLOY_DIR` | 未设置 | 部署目录；设置后 trace 归档到 `<部署目录>/traces/`（`index.jsonl` 与 `raw/*.zip`），未设置时落状态目录证据目录兜底布局 |
+| `DEPLOYDECK_DEPLOY_DIR` | 未设置 | 部署目录与本轮本机证据目录；设置后 trace 归档到 `<部署目录>/traces/`（`index.jsonl` 与 `raw/*.zip`），teardown 前归档门禁在 `<部署目录>` 校验 sglang Decode 日志与采样 JSONL；未设置时 trace 落状态目录证据目录兜底布局（teardown 归档门禁因无法核验而默认阻断） |
 | `DEPLOYDECK_TRACE_STORAGE_WARN_BYTES` | `1073741824`（1 GiB） | trace 目录占用告警阈值，字节。超过只提示清理，不自动删除 |
 | `DEPLOYDECK_CONSOLE_INSTANCE_LIST_URL` | AutoDL 控制台实例列表默认地址 | 可选覆盖控制台实例列表页（Pro/容器实例两产品线不同） |
 
@@ -481,6 +481,8 @@ curl -sS http://127.0.0.1:8787/v1/status
 ### 5.4 收工
 
 ```bash
+# 前提：本轮 sglang Decode 原始日志与采样 JSONL 已归档到 DEPLOYDECK_DEPLOY_DIR。
+# 缺归档时显式确认：加 -H 'content-type: application/json' -d '{"confirmReleaseWithoutArchive":true}'
 curl -sS -X POST http://127.0.0.1:8787/v1/plans/<planId>/teardown
 ```
 
@@ -492,6 +494,13 @@ curl -sS -X POST http://127.0.0.1:8787/v1/plans/<planId>/teardown
 2. 未确认消失时计划转 `ESCALATED` 并返回 409 `INSTANCE_NOT_GONE`，不自动重试；此时钱可能还在烧，必须人工去控制台确认。
 3. 同一实例生命周期只写一行账本。重复 teardown 不重复记账，已关闭计划返回 409 `PLAN_INVALID`。
 4. run 失败收尾并确认实例已停机时也会写一行账本，此时再做 teardown 不新增行（输出 `settledBeforeThisRun: true` 与 `accountedStoppedAt`）。
+5. **释放前归档门禁默认 Fail Fast**：本机证据目录（`DEPLOYDECK_DEPLOY_DIR`）里必须已归档本轮 `sglang` Decode 原始日志与采样 JSONL。缺失时在任何控制台动作前返回 409 `EVIDENCE_MISSING`，拒绝直接释放。确需带缺口释放时，请求体显式传 `{"confirmReleaseWithoutArchive":true}`；也可传 `archive` 明确列出相对路径：
+
+```bash
+curl -sS -X POST http://127.0.0.1:8787/v1/plans/<planId>/teardown \
+  -H 'content-type: application/json' \
+  -d '{"archive":{"sglangDecodeLogPaths":["logs/sglang-decode.log"],"samplerJsonlPaths":["usage/tts.jsonl","usage/fa.jsonl"]}}'
+```
 
 ### 5.5 计划层守护
 
@@ -521,6 +530,7 @@ curl -sS -X POST http://127.0.0.1:8787/v1/guards/idle-guard/run
 2. 控制台访问硬停不降级：按 `retryAt` 退避；给不出时刻时 1 小时后重查。
 3. plan-guard 只处理计划。它不扫描实例列表，也不关机任何不在计划里的实例。
 4. 默认不启用。首次启用先调用 `POST /v1/guards/plan-guard/run` 确认它读到的计划、实例与余额与人工看到的一致。
+5. `plan-guard` 的过期/超预算自动销毁是财务止损兜底，刻意不经过 teardown 归档门禁；该守护默认关闭。启用前请在计划到期前完成本轮 `sglang` Decode 日志与采样 JSONL 归档，避免自动销毁后缺少证据。
 
 不做第三层兜底：plan-guard 不扫描「运行中但没有生效计划」的实例。这类实例会一直计费，必须人工处理（`POST /v1/instances/<instanceId>/power` 带 `{ "action": "off" }`）。判据与后果见 [计划、预算与关机](plan-and-budget.md) 第 5.2 节。
 
@@ -555,6 +565,19 @@ curl -sS http://127.0.0.1:8787/v1/instances/<instanceId>/addresses
 2. 端口取自变量名：`AutoDLService<端口>URL` 的端口就是变量名里的数字；通用 `AutoDLServiceURL` 按 6006 记。
 3. 读不到地址返回 502 `ADDRESSES_UNAVAILABLE`，不返回空列表；面板 token 等其它变量不进输出。
 4. 证据目录 `<状态目录>/addresses/<instanceId>/`；`services` 按端口升序。
+
+### 5.11 部署门禁（开 GPU / 派发 / 释放前）
+
+三个可复用门禁都走 REST，默认 Fail Fast；不满足条件直接返回错误，不降级、不静默放行。字段与响应见 [REST / HTTP API](api.md) §7.7。
+
+1. **零云费前置门禁（开 GPU 前）**：`POST /v1/gates/local-health`，传本机 `trans_app` 地址 `baseUrl`（仅允许 `127.0.0.1` / `localhost` / `::1`，禁止 userinfo）与可选 `preset`（非空、不能是 `.`/`..`、不含 `/` 或 `\`）；参数非法返回 400 `CONFIG_INVALID`。`/health` 或指定 preset 非 200（含 3xx，不跟随重定向）返回 409 `HEALTH_CHECK_FAILED`。
+2. **公网双 200 探活门禁（派发前）**：先 `GET /v1/instances/:id/addresses`，把实时 `services` 传给 `POST /v1/gates/public-openapi`。从本机逐一探测 TTS `6006/openapi.json` 与 FA `6008/openapi.json`，任一非 200 返回 409 `HEALTH_CHECK_FAILED`，不得派发。
+3. **5s 采样器与 sglang 日志门禁（派发前，实例内）**：`POST /v1/gates/dispatch-evidence`，传 `instanceId`、`samplerJsonlPaths`（如 `/root/autodl-tmp/deploy-usage/tts.jsonl`）与 `sglangLogPaths`（如 `/root/.pm2/logs/sglang-omni-out.log`）。经既有 SSH 数据面只读检查文件存在、可读且非空；缺失返回 409 `EVIDENCE_MISSING`，不得派发。
+   - 可选 FA→TTS 跨机门禁：同时传 `faInstanceId` 与 `ttsPublicOrigin`（实时 TTS 公网 origin，只写 `scheme://host[:port]`，如 `https://tts.example:8443`），需要时加 `requireAllowPrivateIps: true`。任 FA 字段传入即触发检查；缺 `faInstanceId` 或 `ttsPublicOrigin`、非法 origin、相对 `faAlignEnvPath` 等返回 400 `CONFIG_INVALID`。四个 FA 字段均不传时行为不变。
+   - FA 机只读核对 alignServer 的 `.env`（默认 `/root/projects/alignServer/.env`，可用 `faAlignEnvPath` 覆盖绝对路径）：`AUDIO_URL_ALLOWED_ORIGINS` 按逗号切分归一化后必须精确包含 `ttsPublicOrigin`，`requireAllowPrivateIps: true` 时 `AUDIO_URL_ALLOW_PRIVATE_IPS` 必须为 `1`/`true`/`yes`/`on`（大小写不敏感、去空白）；缺失、为空、不匹配或值不合要求返回 409 `EVIDENCE_MISSING`。
+   - FA 机内部只读探测 `<ttsPublicOrigin>/openapi.json`：超时 10 秒且不跟随重定向，非 HTTP 200、超时、连接失败或 curl 非零退出返回 409 `HEALTH_CHECK_FAILED`，消息带探测 URL 与观测状态；`.env` 核对失败时不探测。
+   - 脱敏：`.env` 只在 FA 机内解析并输出状态标记，远端命令、错误消息与证据日志（`<状态目录>/gates/<faInstanceId>/dispatch-evidence-fa.log`）不出现 `.env` 明文或密钥。成功响应附带 `faCheck`（字段见 [REST / HTTP API](api.md) §7.7）。
+4. **归档门禁（释放前）**：见 §5.4。`DEPLOYDECK_DEPLOY_DIR` 指向本轮证据目录；未显式给路径时按内容识别其中的 sglang Decode 原始日志（`*.log`/`*.txt`）与采样 JSONL（`*.jsonl`，首行需含 `role` 与 `gpu_util`，依据 trans_app `deploy-usage-sampler.sh` 固定输出字段），跳过 `traces/`。
 
 ## 6. 进容器
 
@@ -625,7 +648,10 @@ curl -sS -X POST http://127.0.0.1:8787/v1/instances/<instanceId>/credentials \
 | `GET` | `/v1/profiles` | 列出全部部署配置 | 否 |
 | `POST` | `/v1/plans` | 创建计划（授权窗口） | 否 |
 | `GET` | `/v1/plans` / `/v1/plans/:id` | 查看计划；`balance=true` 显式读余额 | 带 balance 时需要 |
-| `POST` | `/v1/plans/:id/teardown` | 销毁实例、记账、关闭计划 | 是 |
+| `POST` | `/v1/plans/:id/teardown` | 释放前校验归档门禁，销毁实例、记账、关闭计划 | 是 |
+| `POST` | `/v1/gates/local-health` | 零云费前置门禁：本机 trans_app `/health` 与可选 preset 必须 200 | 否 |
+| `POST` | `/v1/gates/public-openapi` | 公网双 200 探活：实时 addresses 的 TTS 6006 与 FA 6008 | 否（本机探测公网） |
+| `POST` | `/v1/gates/dispatch-evidence` | 派发前检查实例上采样器 JSONL 已落盘且 sglang 日志可读；可选 FA→TTS 跨机 alignServer 白名单核对与内部探活 | 是 |
 | `POST/GET` | `/v1/runs`、`/v1/runs/:id`、`/v1/runs/:id/cancel` | 异步执行/查询/取消 | 是 |
 | `GET` | `/v1/status` | 查看计划、实例、花费、账本摘要 | 有生效计划时需要 |
 | `GET` | `/v1/account/balance` | 显式读取账户余额 | 是 |
@@ -731,7 +757,7 @@ curl -fsS -X POST "$BASE/v1/instances/$instance_id/exec" \
   -H 'content-type: application/json' \
   -d '{"command":"cd /root/my-project && npm ci","timeoutSeconds":600}'
 
-# 6. 收工
+# 6. 收工（先归档本轮证据；缺归档时显式传 confirmReleaseWithoutArchive: true）
 curl -fsS -X POST "$BASE/v1/plans/$plan_id/teardown"
 ```
 
@@ -758,6 +784,7 @@ curl -fsS -X POST "$BASE/v1/plans/$plan_id/teardown"
 ├── shell/<instanceId>/command.log   exec 的完整输出
 ├── probe/<instanceId>/              探测证据目录
 ├── addresses/<instanceId>/addresses.log  读入口地址命令的完整输出
+├── gates/<instanceId>/dispatch-evidence.log  派发前门禁远端检查输出
 ├── creds/<instanceId>/              取凭据时的控制台截图与动作日志
 ├── power/<instanceId>/              开关机截图与动作日志
 ├── image/<instanceId>/              镜像保存记录（save-<imageUuid>.json）
@@ -823,8 +850,10 @@ ls <状态目录>/runs/<runId>/logs/
 curl -sS -X POST http://127.0.0.1:8787/v1/instances/<instanceId>/power \
   -H 'content-type: application/json' -d '{"action":"on","mode":"no-gpu"}'
 
-# 立刻销毁，别等计划过期
-curl -sS -X POST http://127.0.0.1:8787/v1/plans/<planId>/teardown
+# 立刻销毁，别等计划过期（应急止损可显式确认跳过归档门禁）
+curl -sS -X POST http://127.0.0.1:8787/v1/plans/<planId>/teardown \
+  -H 'content-type: application/json' \
+  -d '{"confirmReleaseWithoutArchive":true}'
 ```
 
 判据：

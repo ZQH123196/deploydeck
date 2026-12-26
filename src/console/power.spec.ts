@@ -673,7 +673,7 @@ describe('powerOn：无卡模式', () => {
     }
   })
 
-  it('实例已有卡运行时不自动关机重开，抛人工错误', async () => {
+  it('实例已有卡运行时不自动关机重开，抛人工错误并引导使用 switch', async () => {
     const fake = createNoGpuFake({
       statuses: ['running'],
       menuProbe: { kind: 'located', selector: '.el-dropdown__popper li', itemText: '无卡模式开机', matchedBy: 'aria-hint' },
@@ -686,7 +686,38 @@ describe('powerOn：无卡模式', () => {
       },
     })
 
-    await expect(power.powerOn(INSTANCE_ID, 'no-gpu')).rejects.toBeInstanceOf(HumanRequiredError)
+    const error = await power.powerOn(INSTANCE_ID, 'no-gpu').then(
+      () => undefined,
+      (caught: unknown) => caught,
+    )
+    expect(error).toBeInstanceOf(HumanRequiredError)
+    expect((error as HumanRequiredError).code).toBe('HUMAN_REQUIRED')
+    expect((error as Error).message).toContain(`POST /v1/instances/${INSTANCE_ID}/switch {"mode":"no-gpu"}`)
+    expect((error as Error).message).toContain('关机→无卡开机→复验')
+    expect(fake.clicks).toEqual([])
+  })
+
+  it('无卡态运行中直接 powerOn(gpu) 保留 HUMAN_REQUIRED 保护并在文案中明确引导改用 switch', async () => {
+    const fake = createNoGpuFake({
+      statuses: ['running'],
+      menuProbe: { kind: 'located', selector: '.el-dropdown__popper li', itemText: '无卡模式开机', matchedBy: 'aria-hint' },
+    })
+
+    const power = createPowerActions({
+      ...fake.context,
+      instances: {
+        listInstances: async () => [{ ...createSnapshot('running'), noGpuMode: true }],
+      },
+    })
+
+    const error = await power.powerOn(INSTANCE_ID, 'gpu').then(
+      () => undefined,
+      (caught: unknown) => caught,
+    )
+    expect(error).toBeInstanceOf(HumanRequiredError)
+    expect((error as HumanRequiredError).code).toBe('HUMAN_REQUIRED')
+    expect((error as Error).message).toContain(`POST /v1/instances/${INSTANCE_ID}/switch {"mode":"gpu"}`)
+    expect((error as Error).message).toContain('关机→有卡开机→复验')
     expect(fake.clicks).toEqual([])
   })
 })

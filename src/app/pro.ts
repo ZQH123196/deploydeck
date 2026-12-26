@@ -18,6 +18,7 @@ export interface CreateProInstanceCommandOptions {
   readonly waitForRunning?: boolean
   readonly systemDiskSizeGb?: number
   readonly machineCudaV?: number
+  readonly preferredGpuModels?: readonly string[]
 }
 
 export interface CreateProInstanceCommandResult extends ProInstanceCreateResult {
@@ -63,6 +64,9 @@ export async function createProInstance(
           ? {}
           : { systemDiskSizeGb: options.systemDiskSizeGb }),
         ...(options.machineCudaV === undefined ? {} : { machineCudaV: options.machineCudaV }),
+        ...(options.preferredGpuModels === undefined
+          ? {}
+          : { preferredGpuModels: options.preferredGpuModels }),
       })
       // 先落盘创建结果：后续等待/开关机即使失败，实例 ID 仍有记录。
       await writeRecord(created)

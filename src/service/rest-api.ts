@@ -34,6 +34,17 @@ import {
   type SwitchCommandResult,
 } from '../app/instances.js'
 import { teardownPlan as teardownPlanApp, type TeardownCommandResult } from '../app/teardown.js'
+import {
+  assertDispatchEvidenceReady,
+  assertLocalTransAppHealthy,
+  assertPublicOpenApiDual200,
+  type DispatchEvidenceGateOptions,
+  type DispatchEvidenceGateResult,
+  type GateFetch,
+  type LocalHealthGateResult,
+  type PublicOpenApiGateResult,
+  type PublicServiceAddressInput,
+} from '../app/deploy-gates.js'
 import { readInstanceCredentials } from '../app/credentials.js'
 import {
   getImage as getImageApp,
@@ -59,7 +70,12 @@ import type { PlanView } from '../plan/plan-service.js'
 import { createId } from '../util/id.js'
 import { beijingIso, parseIso } from '../util/time.js'
 import { HttpError } from './http-errors.js'
-import type { PageCoordinator, PageLease } from './page-coordinator.js'
+import {
+  acquirePageLeaseWithRetry,
+  type PageCoordinator,
+  type PageLease,
+  type PageLeaseRetryOptions,
+} from './page-coordinator.js'
 
 /** REST 命令/执行层默认超时。 */
 export const REST_COMMAND_TIMEOUT_MS = 5 * 60_000
@@ -162,6 +178,31 @@ export interface RestApiOptions {
   readonly tunnelTimeoutMs?: number
   /** 测试/状态查询注入；缺省读 DEPLOYDECK_PLAN_GUARD_ENABLED。 */
   readonly planGuardEnabled?: boolean
+  /** 遇到瞬时 CONSOLE_PAGE_BUSY 时的退避重试策略；默认最多重试 3 次（2s/3s/4s）。 */
+  readonly pageBusyRetry?: PageLeaseRetryOptions
+  /** 本机证据目录（DEPLOYDECK_DEPLOY_DIR）；teardown 前归档门禁在这里核验。 */
+  readonly deployDir?: string
+  /** 部署门禁的 HTTP 探活实现；单测注入假实现，避免真实网络请求。 */
+  readonly gateFetch?: GateFetch
+}
+
+export interface TeardownPlanInput {
+  readonly confirmReleaseWithoutArchive?: boolean
+  readonly archive?: {
+    readonly sglangDecodeLogPaths: readonly string[]
+    readonly samplerJsonlPaths: readonly string[]
+  }
+}
+
+export interface LocalHealthGateInput {
+  readonly baseUrl: string
+  readonly preset?: string
+}
+
+export interface PublicOpenApiGateInput {
+  readonly services: readonly PublicServiceAddressInput[]
+  readonly ttsPort?: number
+  readonly faPort?: number
 }
 
 export interface RestApi {
@@ -191,7 +232,10 @@ export interface RestApi {
     instanceId: string,
     input: { readonly command: string; readonly timeoutSeconds?: number },
   ): Promise<ExecInstanceResult>
-  teardownPlan(planId: string): Promise<TeardownCommandResult>
+  teardownPlan(planId: string, input?: TeardownPlanInput): Promise<TeardownCommandResult>
+  checkLocalHealth(input: LocalHealthGateInput): Promise<LocalHealthGateResult>
+  checkPublicOpenApi(input: PublicOpenApiGateInput): Promise<PublicOpenApiGateResult>
+  checkDispatchEvidence(input: DispatchEvidenceGateOptions): Promise<DispatchEvidenceGateResult>
   readCredentials(instanceId: string): Promise<CredentialsResponse>
   listImages(): Promise<{ readonly images: readonly PrivateImageSnapshot[] }>
   getImage(imageUuid: string): Promise<{ readonly image: PrivateImageSnapshot }>
@@ -353,12 +397,15 @@ export function createRestApi(options: RestApiOptions): RestApi {
   }
 
 
+  const acquireLease = async (name: string, timeoutMs: number): Promise<PageLease> =>
+    await acquirePageLeaseWithRetry(coordinator, name, timeoutMs, options.pageBusyRetry)
+
   const withLease = async <Result>(
     name: string,
     timeoutMs: number,
     action: (deps: AppDependencies, lease: PageLease) => Promise<Result>,
   ): Promise<Result> => {
-    const lease = coordinator.acquire(name, timeoutMs)
+    const lease = await acquireLease(name, timeoutMs)
     try {
       const deps = options.createDeps(lease.signal)
       return await action(deps, lease)
@@ -606,7 +653,7 @@ export function createRestApi(options: RestApiOptions): RestApi {
       await withLease('status', commandTimeoutMs, async (deps) => await getStatusApp(deps)),
 
     createRun: async (input) => {
-      const lease = coordinator.acquire('run-deploy', executionTimeoutMs)
+      const lease = await acquireLease('run-deploy', executionTimeoutMs)
       let handedOff = false
       try {
         const baseDeps = options.createDeps(lease.signal)
@@ -758,10 +805,93 @@ export function createRestApi(options: RestApiOptions): RestApi {
       )
     },
 
-    teardownPlan: async (planId) =>
+    teardownPlan: async (planId, input) =>
       await withLease('teardown', commandTimeoutMs, async (deps) =>
-        await teardownPlanApp(deps, planId),
+        await teardownPlanApp(deps, planId, {
+          ...(options.deployDir === undefined ? {} : { evidenceDir: options.deployDir }),
+          ...(input?.confirmReleaseWithoutArchive === undefined
+            ? {}
+            : { confirmReleaseWithoutArchive: input.confirmReleaseWithoutArchive }),
+          ...(input?.archive === undefined ? {} : { archive: input.archive }),
+        }),
       ),
+
+    checkLocalHealth: async (input) => {
+      const deps = depsForLocal()
+      const optionsForGate = {
+        baseUrl: input.baseUrl,
+        ...(input.preset === undefined ? {} : { preset: input.preset }),
+        ...(options.gateFetch === undefined ? {} : { fetchImpl: options.gateFetch }),
+      }
+      try {
+        const result = await assertLocalTransAppHealthy(optionsForGate)
+        deps.logger.info('gates.local_health.ok', {
+          baseUrl: result.baseUrl,
+          healthStatus: result.healthStatus,
+          preset: result.preset,
+          presetStatus: result.presetStatus,
+        })
+        return result
+      } catch (error: unknown) {
+        deps.logger.error('gates.local_health.failed', {
+          baseUrl: input.baseUrl,
+          preset: input.preset ?? null,
+          code: error instanceof DeploydeckError ? error.code : 'UNEXPECTED',
+          message: error instanceof Error ? error.message : String(error),
+        })
+        throw error
+      }
+    },
+
+    checkPublicOpenApi: async (input) => {
+      const deps = depsForLocal()
+      const optionsForGate = {
+        services: input.services,
+        ...(input.ttsPort === undefined ? {} : { ttsPort: input.ttsPort }),
+        ...(input.faPort === undefined ? {} : { faPort: input.faPort }),
+        ...(options.gateFetch === undefined ? {} : { fetchImpl: options.gateFetch }),
+      }
+      try {
+        const result = await assertPublicOpenApiDual200(optionsForGate)
+        deps.logger.info('gates.public_openapi.ok', {
+          ttsPort: result.ttsPort,
+          faPort: result.faPort,
+          checks: result.checks.map((check) => ({
+            role: check.role,
+            port: check.port,
+            status: check.status,
+            probeUrl: check.probeUrl,
+          })),
+        })
+        return result
+      } catch (error: unknown) {
+        deps.logger.error('gates.public_openapi.failed', {
+          code: error instanceof DeploydeckError ? error.code : 'UNEXPECTED',
+          message: error instanceof Error ? error.message : String(error),
+        })
+        throw error
+      }
+    },
+
+    checkDispatchEvidence: async (input) =>
+      await withLease('dispatch-evidence', commandTimeoutMs, async (deps) => {
+        try {
+          const result = await assertDispatchEvidenceReady(deps, input)
+          deps.logger.info('gates.dispatch_evidence.ok', {
+            instanceId: result.instanceId,
+            checks: result.checks,
+            ...(result.faCheck === undefined ? {} : { faCheck: result.faCheck }),
+          })
+          return result
+        } catch (error: unknown) {
+          deps.logger.error('gates.dispatch_evidence.failed', {
+            instanceId: input.instanceId,
+            code: error instanceof DeploydeckError ? error.code : 'UNEXPECTED',
+            message: error instanceof Error ? error.message : String(error),
+          })
+          throw error
+        }
+      }),
 
     readCredentials: async (instanceId) =>
       await withLease('creds', commandTimeoutMs, async (deps) => {
@@ -810,7 +940,7 @@ export function createRestApi(options: RestApiOptions): RestApi {
     startLogin: async (input) => {
       const timeoutSeconds = input.timeoutSeconds ?? DEFAULT_LOGIN_TIMEOUT_SECONDS
       const leaseTimeout = Math.max(commandTimeoutMs, timeoutSeconds * 1000 + 60_000)
-      const lease = coordinator.acquire('login', leaseTimeout)
+      const lease = await acquireLease('login', leaseTimeout)
       let handedOff = false
       try {
         const deps = options.createDeps(lease.signal, { backgroundLaunch: false })
@@ -879,7 +1009,7 @@ export function createRestApi(options: RestApiOptions): RestApi {
       const localPort = assertTunnelPort(input.localPort, 'localPort')
       const remotePort = assertTunnelPort(input.remotePort, 'remotePort')
       const controller = new AbortController()
-      const lease = coordinator.acquire('tunnel', commandTimeoutMs)
+      const lease = await acquireLease('tunnel', commandTimeoutMs)
       let forwarding: ForwardedPort
       let tunnelLogger: AppDependencies['logger']
       try {

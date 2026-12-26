@@ -171,6 +171,9 @@ interface FakeApi {
   getAddresses: ReturnType<typeof vi.fn>
   execInstance: ReturnType<typeof vi.fn>
   teardownPlan: ReturnType<typeof vi.fn>
+  checkLocalHealth: ReturnType<typeof vi.fn>
+  checkPublicOpenApi: ReturnType<typeof vi.fn>
+  checkDispatchEvidence: ReturnType<typeof vi.fn>
   readCredentials: ReturnType<typeof vi.fn>
   startLogin: ReturnType<typeof vi.fn>
   getLogin: ReturnType<typeof vi.fn>
@@ -258,6 +261,26 @@ function makeApi(): FakeApi {
       spentYuan: 0,
       budgetCapYuan: 10,
       budgetExhausted: false,
+    })),
+    checkLocalHealth: vi.fn(async () => ({
+      ok: true,
+      baseUrl: 'http://127.0.0.1:3000/',
+      healthUrl: 'http://127.0.0.1:3000/health',
+      healthStatus: 200,
+      preset: null,
+      presetUrl: null,
+      presetStatus: null,
+    })),
+    checkPublicOpenApi: vi.fn(async () => ({
+      ok: true,
+      ttsPort: 6006,
+      faPort: 6008,
+      checks: [],
+    })),
+    checkDispatchEvidence: vi.fn(async () => ({
+      ok: true,
+      instanceId: 'inst-1',
+      checks: [],
     })),
     readCredentials: vi.fn(async () => sampleCredentials),
     startLogin: vi.fn(async () => sampleLoginJob),
@@ -447,6 +470,127 @@ describe('REST：资源端点成功路径', () => {
     const teardown = await jsonRequest(`${handle.url}/v1/plans/plan-1/teardown`, { method: 'POST' })
     expect(teardown.status).toBe(200)
     expect(api.teardownPlan).toHaveBeenCalledWith('plan-1')
+
+    const teardownConfirm = await jsonRequest(`${handle.url}/v1/plans/plan-1/teardown`, {
+      method: 'POST',
+      body: {
+        confirmReleaseWithoutArchive: true,
+        archive: {
+          sglangDecodeLogPaths: ['logs/sglang.log'],
+          samplerJsonlPaths: ['usage/tts.jsonl'],
+        },
+      },
+    })
+    expect(teardownConfirm.status).toBe(200)
+    expect(api.teardownPlan).toHaveBeenLastCalledWith('plan-1', {
+      confirmReleaseWithoutArchive: true,
+      archive: {
+        sglangDecodeLogPaths: ['logs/sglang.log'],
+        samplerJsonlPaths: ['usage/tts.jsonl'],
+      },
+    })
+
+    const health = await jsonRequest(`${handle.url}/v1/gates/local-health`, {
+      method: 'POST',
+      body: { baseUrl: 'http://127.0.0.1:3000', preset: 'round-1' },
+    })
+    expect(health.status).toBe(200)
+    expect(api.checkLocalHealth).toHaveBeenCalledWith({
+      baseUrl: 'http://127.0.0.1:3000',
+      preset: 'round-1',
+    })
+
+    const openapi = await jsonRequest(`${handle.url}/v1/gates/public-openapi`, {
+      method: 'POST',
+      body: {
+        services: [
+          { port: 6006, url: 'https://tts.example.test:8443', variable: 'AutoDLService6006URL' },
+          { port: 6008, url: 'https://fa.example.test:8443', variable: 'AutoDLService6008URL' },
+        ],
+      },
+    })
+    expect(openapi.status).toBe(200)
+    expect(api.checkPublicOpenApi).toHaveBeenCalledWith({
+      services: [
+        { port: 6006, url: 'https://tts.example.test:8443' },
+        { port: 6008, url: 'https://fa.example.test:8443' },
+      ],
+    })
+
+    const dispatch = await jsonRequest(`${handle.url}/v1/gates/dispatch-evidence`, {
+      method: 'POST',
+      body: {
+        instanceId: 'inst-1',
+        samplerJsonlPaths: ['/root/autodl-tmp/deploy-usage/tts.jsonl'],
+        sglangLogPaths: ['/root/.pm2/logs/sglang-omni-out.log'],
+      },
+    })
+    expect(dispatch.status).toBe(200)
+    expect(api.checkDispatchEvidence).toHaveBeenCalledWith({
+      instanceId: 'inst-1',
+      samplerJsonlPaths: ['/root/autodl-tmp/deploy-usage/tts.jsonl'],
+      sglangLogPaths: ['/root/.pm2/logs/sglang-omni-out.log'],
+    })
+  })
+
+  it('dispatch-evidence 路由透传 FA 字段，并拒绝不完整或非法的 FA 参数', async () => {
+    const api = makeApi()
+    const { handle } = await start(api)
+
+    const withFa = await jsonRequest(`${handle.url}/v1/gates/dispatch-evidence`, {
+      method: 'POST',
+      body: {
+        instanceId: 'inst-1',
+        samplerJsonlPaths: ['/root/autodl-tmp/deploy-usage/tts.jsonl'],
+        sglangLogPaths: ['/root/.pm2/logs/sglang-omni-out.log'],
+        faInstanceId: 'fa-inst-1',
+        ttsPublicOrigin: 'HTTPS://TTS.Example.COM:443/',
+        faAlignEnvPath: '/root/custom/alignServer/.env',
+        requireAllowPrivateIps: true,
+      },
+    })
+    expect(withFa.status).toBe(200)
+    expect(api.checkDispatchEvidence).toHaveBeenCalledWith({
+      instanceId: 'inst-1',
+      samplerJsonlPaths: ['/root/autodl-tmp/deploy-usage/tts.jsonl'],
+      sglangLogPaths: ['/root/.pm2/logs/sglang-omni-out.log'],
+      faInstanceId: 'fa-inst-1',
+      ttsPublicOrigin: 'HTTPS://TTS.Example.COM:443/',
+      faAlignEnvPath: '/root/custom/alignServer/.env',
+      requireAllowPrivateIps: true,
+    })
+
+    api.checkDispatchEvidence.mockClear()
+    for (const body of [
+      {
+        instanceId: 'inst-1',
+        samplerJsonlPaths: ['/root/autodl-tmp/deploy-usage/tts.jsonl'],
+        sglangLogPaths: ['/root/.pm2/logs/sglang-omni-out.log'],
+        requireAllowPrivateIps: true,
+      },
+      {
+        instanceId: 'inst-1',
+        samplerJsonlPaths: ['/root/autodl-tmp/deploy-usage/tts.jsonl'],
+        sglangLogPaths: ['/root/.pm2/logs/sglang-omni-out.log'],
+        faInstanceId: 'fa-inst-1',
+      },
+      {
+        instanceId: 'inst-1',
+        samplerJsonlPaths: ['/root/autodl-tmp/deploy-usage/tts.jsonl'],
+        sglangLogPaths: ['/root/.pm2/logs/sglang-omni-out.log'],
+        faInstanceId: 'fa-inst-1',
+        ttsPublicOrigin: 'https://tts.example.com',
+        requireAllowPrivateIps: 'true',
+      },
+    ]) {
+      const bad = await jsonRequest(`${handle.url}/v1/gates/dispatch-evidence`, {
+        method: 'POST',
+        body,
+      })
+      expect(bad.status).toBe(400)
+      expect(await bad.json()).toMatchObject({ error: { code: 'CONFIG_INVALID' } })
+    }
+    expect(api.checkDispatchEvidence).not.toHaveBeenCalled()
   })
 
   it('images 与 pro/instances 路由正确传参与返回', async () => {

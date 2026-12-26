@@ -9,7 +9,11 @@ describe('REST API：镜像与 Pro 创建', () => {
   it('images/pro 应用用例走 provider、落记录并释放页面租约', async () => {
     const fixture = await createFixture()
     const coordinator = createPageCoordinator()
-    const api = createRestApi({ createDeps: () => fixture.deps, pageCoordinator: coordinator })
+    const api = createRestApi({
+      createDeps: () => fixture.deps,
+      pageCoordinator: coordinator,
+      pageBusyRetry: { sleep: async () => undefined },
+    })
 
     await expect(api.listImages()).resolves.toEqual({ images: [] })
     await expect(api.getImage('image-missing')).rejects.toBeInstanceOf(ImageNotFoundError)
@@ -37,7 +41,11 @@ describe('REST API：镜像与 Pro 创建', () => {
   it('页面忙时镜像与 Pro 创建抛 CONSOLE_PAGE_BUSY 且不调用 provider', async () => {
     const fixture = await createFixture()
     const coordinator = createPageCoordinator()
-    const api = createRestApi({ createDeps: () => fixture.deps, pageCoordinator: coordinator })
+    const api = createRestApi({
+      createDeps: () => fixture.deps,
+      pageCoordinator: coordinator,
+      pageBusyRetry: { sleep: async () => undefined },
+    })
     const held = coordinator.acquire('other', 60_000)
     try {
       await expect(api.listImages()).rejects.toMatchObject({ code: 'CONSOLE_PAGE_BUSY' })

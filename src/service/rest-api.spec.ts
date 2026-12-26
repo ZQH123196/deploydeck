@@ -1,4 +1,5 @@
-import { access, readFile } from 'node:fs/promises'
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { createFixture, FakeProvider, makeInstance, INSTANCE_ID } from '../test-support/fixture.js'
 import type { AppDependencies } from '../app/dependencies.js'
@@ -93,12 +94,13 @@ describe('REST API：共享用例与资源', () => {
     expect(coordinator.current()).toBeNull()
   })
 
-  it('页面被占用时 REST 控制台操作抛 ConsolePageBusyError，且不触发后端调用', async () => {
+  it('页面被占用时 REST 控制台操作在退避耗尽后抛 ConsolePageBusyError，且不触发后端调用', async () => {
     const fixture = await createFixture()
     const coordinator = createPageCoordinator()
     const api = createRestApi({
       createDeps: () => fixture.deps,
       pageCoordinator: coordinator,
+      pageBusyRetry: { sleep: async () => undefined },
     })
     const plan = await api.createPlan({ profileId: 'asyncproxy-dev' })
     const held = coordinator.acquire('其它命令', 60_000)
@@ -126,6 +128,56 @@ describe('REST API：共享用例与资源', () => {
       held.release()
     }
     expect(coordinator.current()).toBeNull()
+  })
+
+  it('刚开机 exec/status 遇瞬时 idle-guard 占用时有限次退避重试成功，耗尽则 Fail Fast 且不杀守护', async () => {
+    const fixture = await createFixture()
+    fixture.provider.snapshots = [makeInstance({ status: 'running', statusRaw: '运行中' })]
+    const coordinator = createPageCoordinator()
+    const delays: number[] = []
+    let held = coordinator.acquire('idle-guard', 60_000)
+
+    const api = createRestApi({
+      createDeps: () => fixture.deps,
+      pageCoordinator: coordinator,
+      pageBusyRetry: {
+        sleep: async (ms) => {
+          delays.push(ms)
+          if (delays.length === 2) {
+            held.release()
+          }
+        },
+      },
+    })
+
+    const exec = await api.execInstance(INSTANCE_ID, { command: 'echo ok', timeoutSeconds: 30 })
+    expect(exec.exitCode).toBe(0)
+    expect(delays).toEqual([2_000, 3_000])
+    expect(held.signal.aborted).toBe(false)
+    expect(coordinator.current()).toBeNull()
+
+    // 持续占用超过最大重试次数时 Fail Fast，不杀守护。
+    const exhaustedDelays: number[] = []
+    held = coordinator.acquire('idle-guard', 60_000)
+    const strictApi = createRestApi({
+      createDeps: () => fixture.deps,
+      pageCoordinator: coordinator,
+      pageBusyRetry: {
+        sleep: async (ms) => {
+          exhaustedDelays.push(ms)
+        },
+      },
+    })
+    try {
+      await expect(strictApi.getStatus()).rejects.toMatchObject({
+        code: 'CONSOLE_PAGE_BUSY',
+        message: expect.stringMatching(/idle-guard.*已退避重试 3 次/),
+      })
+      expect(exhaustedDelays).toEqual([2_000, 3_000, 4_000])
+      expect(held.signal.aborted).toBe(false)
+    } finally {
+      held.release()
+    }
   })
 
   it('instances 动作与 exec/addresses 复用 provider/SSH 语义并释放租约', async () => {
@@ -213,7 +265,13 @@ describe('REST API：共享用例与资源', () => {
     expect(started.runId).toBe('run-rest-teardown')
     await waitForRun(api, started.runId, (run) => run.state === 'succeeded')
 
-    const result = await api.teardownPlan(created.plan.id)
+    // 默认 Fail Fast：没有本机证据目录与归档时拒绝直接释放。
+    await expect(api.teardownPlan(created.plan.id)).rejects.toMatchObject({
+      code: 'EVIDENCE_MISSING',
+    })
+    expect(fixture.provider.calls).not.toContain('destroy')
+
+    const result = await api.teardownPlan(created.plan.id, { confirmReleaseWithoutArchive: true })
     expect(result.state).toBe('closed')
     expect(result.settledBeforeThisRun).toBe(false)
     expect(result.ledgerEntry).not.toBeNull()
@@ -225,6 +283,89 @@ describe('REST API：共享用例与资源', () => {
     await expect(api.teardownPlan(created.plan.id)).rejects.toMatchObject({
       code: 'PLAN_INVALID',
     })
+  })
+
+  it('teardown 前归档门禁：证据缺失时拦截且零销毁；归档齐备时放行', async () => {
+    const fixture = await createFixture()
+    const evidenceDir = join(fixture.stateDir, 'deploy-evidence')
+    const coordinator = createPageCoordinator()
+    const api = createRestApi({
+      createDeps: () => fixture.deps,
+      pageCoordinator: coordinator,
+      runIdGenerator: () => 'run-rest-archive',
+      deployDir: evidenceDir,
+    })
+    const created = await api.createPlan({ profileId: 'asyncproxy-dev' })
+    const started = await api.createRun({ planId: created.plan.id })
+    await waitForRun(api, started.runId, (run) => run.state === 'succeeded')
+
+    // 只放 sglang 日志、缺采样 JSONL：显式列出归档路径仍被阻断，不能销毁实例。
+    await mkdir(join(evidenceDir, 'logs'), { recursive: true })
+    await writeFile(
+      join(evidenceDir, 'logs', 'tts-sglang.log'),
+      '2026-12-23 02:50:00,000 Decode batch, #running-req: 1 #queue-req: 0 token usage: 10\n',
+      'utf8',
+    )
+    await expect(
+      api.teardownPlan(created.plan.id, {
+        archive: {
+          sglangDecodeLogPaths: ['logs/tts-sglang.log'],
+          samplerJsonlPaths: ['usage/tts.jsonl'],
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: 'EVIDENCE_MISSING',
+      message: expect.stringContaining('usage/tts.jsonl'),
+    })
+    expect(fixture.provider.calls).not.toContain('destroy')
+    expect((await fixture.readPlan(created.plan.id)).state).toBe('active')
+    expect(coordinator.current()).toBeNull()
+
+    // 补上采样 JSONL 后，未显式给路径也由证据目录自动识别并放行。
+    await mkdir(join(evidenceDir, 'usage'), { recursive: true })
+    await writeFile(
+      join(evidenceDir, 'usage', 'tts.jsonl'),
+      `${JSON.stringify({ t: '2026-12-23T02:50:00+08:00', epoch: 1, role: 'tts', gpu_util: 55 })}\n`,
+      'utf8',
+    )
+    const result = await api.teardownPlan(created.plan.id)
+    expect(result.state).toBe('closed')
+    expect(fixture.provider.calls).toContain('destroy')
+    expect(coordinator.current()).toBeNull()
+  })
+
+  it('门禁端点复用共享逻辑并在非 200 时阻断；gateFetch 可注入假实现', async () => {
+    const fixture = await createFixture()
+    const requested: string[] = []
+    const api = createRestApi({
+      createDeps: () => fixture.deps,
+      pageCoordinator: createPageCoordinator(),
+      gateFetch: async (url) => {
+        requested.push(url)
+        if (url.endsWith('/health')) return { status: 503 }
+        if (url.includes('fa.example.test')) return { status: 404 }
+        return { status: 200 }
+      },
+    })
+    await expect(
+      api.checkLocalHealth({ baseUrl: 'http://127.0.0.1:3000' }),
+    ).rejects.toMatchObject({ code: 'HEALTH_CHECK_FAILED' })
+    await expect(
+      api.checkPublicOpenApi({
+        services: [
+          { port: 6006, url: 'https://tts.example.test:8443' },
+          { port: 6008, url: 'https://fa.example.test:8443' },
+        ],
+      }),
+    ).rejects.toMatchObject({
+      code: 'HEALTH_CHECK_FAILED',
+      message: expect.stringContaining('FA'),
+    })
+    expect(requested).toEqual([
+      'http://127.0.0.1:3000/health',
+      'https://tts.example.test:8443/openapi.json',
+      'https://fa.example.test:8443/openapi.json',
+    ])
   })
 })
 
@@ -559,6 +700,7 @@ describe('阶段 3 REST API：creds / login / tunnel / guards', () => {
     const busyApi = createRestApi({
       createDeps: () => fixture.deps,
       pageCoordinator: coordinator,
+      pageBusyRetry: { sleep: async () => undefined },
     })
     await expect(busyApi.startLogin({})).rejects.toMatchObject({ code: 'CONSOLE_PAGE_BUSY' })
     held.release()
@@ -761,6 +903,7 @@ describe('阶段 3 REST API：creds / login / tunnel / guards', () => {
       createDeps: () => fixture.deps,
       pageCoordinator: coordinator,
       planGuardEnabled: false,
+      pageBusyRetry: { sleep: async () => undefined },
     })
     const planGuard = await api.runPlanGuard()
     expect(planGuard.report.activePlanCount).toBe(0)
@@ -780,4 +923,74 @@ describe('阶段 3 REST API：creds / login / tunnel / guards', () => {
       held.release()
     }
   })
+
+  it.each([
+    { label: '裸 userinfo', ttsPublicOrigin: 'https://alice:secret-pass@tts.example.com' },
+    {
+      label: 'userinfo + 路径',
+      ttsPublicOrigin: 'https://alice:secret-pass@tts.example.com/openapi.json',
+    },
+    {
+      label: 'userinfo + 查询串',
+      ttsPublicOrigin: 'https://alice:secret-pass@tts.example.com?x=1',
+    },
+    {
+      label: 'userinfo + 片段',
+      ttsPublicOrigin: 'https://alice:secret-pass@tts.example.com#frag',
+    },
+    {
+      label: 'userinfo + 控制字符',
+      ttsPublicOrigin: 'https://alice:secret-pass@tts.example.com\n',
+    },
+    {
+      label: 'userinfo + 空白',
+      ttsPublicOrigin: 'https://alice:secret-pass@tts.example.com x',
+    },
+    {
+      label: 'userinfo + 反斜杠',
+      ttsPublicOrigin: 'https://alice:secret-pass@tts.example.com\\path',
+    },
+    { label: 'userinfo + 缺少主机', ttsPublicOrigin: 'https://alice:secret-pass@' },
+    {
+      label: 'userinfo + 非法 scheme',
+      ttsPublicOrigin: 'ftp://alice:secret-pass@tts.example.com',
+    },
+  ])(
+    'dispatch-evidence 拒绝含 userinfo 的 ttsPublicOrigin（$label）且响应/日志不回显凭据',
+    async ({ ttsPublicOrigin }) => {
+      const fixture = await createFixture()
+      const coordinator = createPageCoordinator()
+      const logLines: string[] = []
+      const logger = {
+        info: (event: string, fields?: Record<string, unknown>) => {
+          logLines.push(`${event} ${JSON.stringify(fields)}`)
+        },
+        warn: (event: string, fields?: Record<string, unknown>) => {
+          logLines.push(`${event} ${JSON.stringify(fields)}`)
+        },
+        error: (event: string, fields?: Record<string, unknown>) => {
+          logLines.push(`${event} ${JSON.stringify(fields)}`)
+        },
+      }
+      const api = createRestApi({
+        createDeps: () => ({ ...fixture.deps, logger }),
+        pageCoordinator: coordinator,
+      })
+      const error = await api
+        .checkDispatchEvidence({
+          instanceId: INSTANCE_ID,
+          samplerJsonlPaths: ['/root/autodl-tmp/deploy-usage/tts.jsonl'],
+          sglangLogPaths: ['/root/.pm2/logs/sglang-omni-out.log'],
+          faInstanceId: 'fa-inst-1',
+          ttsPublicOrigin,
+        })
+        .catch((caught: unknown) => caught)
+      expect(error).toMatchObject({ code: 'CONFIG_INVALID' })
+      const message = (error as Error).message
+      const serialized = `${message}\n${JSON.stringify(error)}\n${logLines.join('\n')}`
+      expect(serialized).not.toContain('alice')
+      expect(serialized).not.toContain('secret-pass')
+      expect(coordinator.current()).toBeNull()
+    },
+  )
 })

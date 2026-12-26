@@ -41,6 +41,7 @@ export const PRO_CREATE_PAGE = {
   imageItemHint: '.my-image-item > span.region',
   configFeeLabel: '配置费用',
   dailyFeeLabel: '日常费用',
+  balanceContainer: '.coupon',
   balanceLabel: '账户余额',
   baseDiskText: '基础容量 30 GB',
   notices: '.el-message, .el-alert, .el-notification',
@@ -526,4 +527,19 @@ export function resolveConsoleListUrlForInstance(
     // 非法 URL 交给上层既有校验；这里只做实例路由。
   }
   return consoleUrl ?? CONSOLE_INSTANCE_LIST_URL
+}
+
+/**
+ * 解析容器实例Pro 创建页地址（保留自定义 consoleUrl 的 origin，便于本地测试/代理验证）。
+ */
+export function resolveConsoleProCreateUrl(consoleUrl: string | undefined): string {
+  if (consoleUrl === undefined) {
+    return CONSOLE_PRO_CREATE_URL
+  }
+  try {
+    const parsed = new URL(consoleUrl)
+    return new URL('/create/pro', parsed.origin).toString()
+  } catch {
+    return CONSOLE_PRO_CREATE_URL
+  }
 }

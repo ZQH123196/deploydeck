@@ -366,11 +366,14 @@ export function createPowerActions(context: ConsoleRuntimeContext): PowerPort {
     const wantedNoGpu = mode === 'no-gpu'
     if (initial.status === 'running' && initial.noGpuMode !== null && initial.noGpuMode !== wantedNoGpu) {
       // 运行中但形态不对。切换形态要先关机再开机，会打断正在跑的服务。
+      const currentModeLabel = initial.noGpuMode ? '无卡' : '有卡'
+      const targetModeLabel = wantedNoGpu ? '无卡' : '有卡'
       throw new HumanRequiredError(
-        `实例 ${instanceId} 正在以${initial.noGpuMode ? '无卡' : '有卡'}形态运行，` +
-          `与配置要求的${wantedNoGpu ? '无卡' : '有卡'}模式不一致。` +
-          '切换形态要先关机再开机，会打断正在跑的服务，deploydeck 不会替你重开。' +
-          '请人工决定：接受当前形态，或先关机后重试。',
+        `实例 ${instanceId} 正在以${currentModeLabel}形态运行，` +
+          `与要求的${targetModeLabel}模式不一致。` +
+          '切换形态要先关机再开机，会打断正在跑的服务，power 动作不会自动重启。' +
+          `如需切换形态，请改用 POST /v1/instances/${instanceId}/switch {"mode":"${mode}"}（关机→${targetModeLabel}开机→复验），` +
+          '或先关机确认已关机后再执行开机。',
       )
     }
     // 已经在开机且形态正确：不重复点，直接等它起来。

@@ -15,16 +15,20 @@ import { buildLocateRowScript } from './power.js'
 import type { ConsoleChannel, ConsoleRuntimeContext, InstanceListPort } from './ports.js'
 import {
   CONSOLE_INSTANCE_LIST_URL,
+  CONSOLE_PRO_CREATE_URL,
   DIALOG,
   INSTANCE_LIST_COLUMN,
   TIMED_SHUTDOWN_DIALOG,
   TIMED_SHUTDOWN_DIALOG_ELEMENT,
 } from './selectors.js'
 import {
+  buildReadProCreateBalanceScript,
   buildTimedShutdownDialogReadScript,
   buildVisibleDialogCountScript,
   createPriceActions,
   detectPriceDrift,
+  parseProCreateBalanceRead,
+  type RawProCreateBalanceRead,
 } from './timed-shutdown.js'
 
 /**
@@ -128,6 +132,11 @@ class FakeConsoleChannel implements ConsoleChannel {
   /** 静态对话框夹具。设置后求值直接返回它。 */
   dialogFixture: FakeDialogRead | undefined
   blockingAlerts: { readonly kind: 'message-box' | 'message' | 'notification'; readonly title: string; readonly text: string }[] = []
+  readonly visitedUrls: string[] = []
+  /** 容器实例Pro 创建页只读余额脚本的按序返回序列（最后一项重复）。 */
+  proCreateBalanceReads: RawProCreateBalanceRead[] = []
+  private proCreateBalanceReadIndex = 0
+  private currentPageUrl: string = CONSOLE_INSTANCE_LIST_URL
   dialog: FakeDialogState | null = null
   private readonly shutdownAtByInstance = new Map<string, string>()
 
@@ -136,18 +145,28 @@ class FakeConsoleChannel implements ConsoleChannel {
   }
 
   async goto(url: string): Promise<void> {
-    if (url !== CONSOLE_INSTANCE_LIST_URL) {
-      throw new Error(`假 channel 只会停在实例列表页，被要求打开：${url}`)
+    if (url !== CONSOLE_INSTANCE_LIST_URL && url !== CONSOLE_PRO_CREATE_URL) {
+      throw new Error(`假 channel 只接受实例列表页或 Pro 创建页，被要求打开：${url}`)
     }
+    this.currentPageUrl = url
+    this.visitedUrls.push(url)
   }
 
   async currentUrl(): Promise<string> {
-    return CONSOLE_INSTANCE_LIST_URL
+    return this.currentPageUrl
   }
 
   async evaluate<Result>(script: string): Promise<Result> {
     if (script === buildVisibleBlockingAlertScript()) {
       return { pageTitle: 'AutoDL算力云', alerts: this.blockingAlerts } as unknown as Result
+    }
+    if (script === buildReadProCreateBalanceScript()) {
+      if (this.proCreateBalanceReads.length === 0) {
+        return { url: this.currentPageUrl, found: false, balanceText: null } as unknown as Result
+      }
+      const index = Math.min(this.proCreateBalanceReadIndex, this.proCreateBalanceReads.length - 1)
+      this.proCreateBalanceReadIndex += 1
+      return this.proCreateBalanceReads[index] as unknown as Result
     }
     if (script === buildVisibleDialogCountScript()) {
       return (this.dialog === null ? 0 : 1) as unknown as Result
@@ -387,12 +406,17 @@ interface Fixture {
 }
 
 function createFixture(
-  options: { readonly clockStartIso?: string; readonly logger?: Logger } = {},
+  options: {
+    readonly clockStartIso?: string
+    readonly logger?: Logger
+    readonly rows?: readonly FakeRow[]
+  } = {},
 ): Fixture {
-  const channel = new FakeConsoleChannel(ROWS)
+  const rows = options.rows ?? ROWS
+  const channel = new FakeConsoleChannel(rows)
   const clock = new FakeClock(options.clockStartIso ?? SERVER_TIME_ISO)
   const instances: InstanceListPort = {
-    listInstances: async () => ROWS.map((row) => buildSnapshot(row)),
+    listInstances: async () => rows.map((row) => buildSnapshot(row)),
   }
   const context: ConsoleRuntimeContext = {
     channel,
@@ -652,6 +676,121 @@ describe('readBalance', () => {
     expect(balance).toBe(54.57)
     expect(channel.dialog).toBeNull()
     expect(channel.confirmedShutdownAt).toBeNull()
+  })
+
+  it('无标准实例（列表为空）时走官方 Pro 创建页只读 DOM 读取账户余额，零点击零表单提交', async () => {
+    const events: Array<{ readonly event: string; readonly fields: Record<string, unknown> }> = []
+    const logger: Logger = {
+      info: (event, fields) => events.push({ event, fields: fields ?? {} }),
+      warn: (event, fields) => events.push({ event, fields: fields ?? {} }),
+      error: (event, fields) => events.push({ event, fields: fields ?? {} }),
+    }
+    const { channel, actions } = createFixture({ rows: [], logger })
+    // 首次读取页面还在渲染，第二次读到账户余额。
+    channel.proCreateBalanceReads = [
+      { url: CONSOLE_PRO_CREATE_URL, found: false, balanceText: null },
+      { url: CONSOLE_PRO_CREATE_URL, found: true, balanceText: '￥ 1,234.56' },
+    ]
+
+    const balance = await actions.readBalance()
+
+    expect(balance).toBe(1234.56)
+    expect(channel.visitedUrls).toEqual([CONSOLE_PRO_CREATE_URL])
+    expect(channel.clickedSelectors).toEqual([])
+    expect(channel.typedTexts).toEqual([])
+    expect(channel.confirmedShutdownAt).toBeNull()
+    expect(channel.screenshots.some((path) => path.endsWith('timed-shutdown-balance-pro-create.png'))).toBe(true)
+    expect(events).toContainEqual({
+      event: 'timed_shutdown.balance_read',
+      fields: { balanceYuan: 1234.56, source: 'pro-create-page' },
+    })
+  })
+
+  it('无标准实例走 Pro 创建页遇到平台维护弹窗立即抛 PLATFORM_MAINTENANCE', async () => {
+    const { channel, actions } = createFixture({ rows: [] })
+    channel.blockingAlerts = [
+      {
+        kind: 'message-box',
+        title: '服务器下架维护',
+        text: '服务器下架维护 抱歉，服务器正在检修维护，请稍后重试',
+      },
+    ]
+
+    const error = await actions.readBalance().then(
+      () => undefined,
+      (caught: unknown) => caught,
+    )
+
+    expect(error).toBeInstanceOf(PlatformMaintenanceError)
+    expect((error as PlatformMaintenanceError).code).toBe('PLATFORM_MAINTENANCE')
+    expect(channel.visitedUrls).toEqual([CONSOLE_PRO_CREATE_URL])
+    expect(channel.clickedSelectors).toEqual([])
+  })
+
+  it('无标准实例走 Pro 创建页超时读不到余额时 Fail Fast 抛 CONSOLE_PARSE_FAILED', async () => {
+    const { channel, actions } = createFixture({ rows: [] })
+    channel.proCreateBalanceReads = [
+      { url: CONSOLE_PRO_CREATE_URL, found: true, balanceText: '加载中...' },
+    ]
+
+    await expect(actions.readBalance()).rejects.toMatchObject({
+      code: 'CONSOLE_PARSE_FAILED',
+      message: expect.stringContaining('容器实例Pro 创建页'),
+    })
+    expect(channel.clickedSelectors).toEqual([])
+  })
+
+  it('Pro 创建页余额脚本纯 DOM 只读，不含任何 fetch/XHR/localStorage/内部接口', () => {
+    const script = buildReadProCreateBalanceScript()
+    expect(script).not.toContain('fetch(')
+    expect(script).not.toContain('XMLHttpRequest')
+    expect(script).not.toContain('localStorage')
+    expect(script).not.toContain('/api/')
+  })
+
+  it('parseProCreateBalanceRead 严格校验各种格式并拒绝非金额文本', () => {
+    expect(
+      parseProCreateBalanceRead({
+        url: CONSOLE_PRO_CREATE_URL,
+        found: true,
+        balanceText: '账户余额：￥ 88.42',
+      }),
+    ).toBe(88.42)
+    expect(
+      parseProCreateBalanceRead({
+        url: CONSOLE_PRO_CREATE_URL,
+        found: true,
+        balanceText: '¥1,024.50',
+      }),
+    ).toBe(1024.5)
+    expect(
+      parseProCreateBalanceRead({
+        url: CONSOLE_PRO_CREATE_URL,
+        found: true,
+        balanceText: '15.58',
+      }),
+    ).toBe(15.58)
+    expect(
+      parseProCreateBalanceRead({
+        url: CONSOLE_PRO_CREATE_URL,
+        found: true,
+        balanceText: '￥ -1.25',
+      }),
+    ).toBe(-1.25)
+    expect(() =>
+      parseProCreateBalanceRead({
+        url: CONSOLE_PRO_CREATE_URL,
+        found: false,
+        balanceText: null,
+      }),
+    ).toThrow(/找不到可见的「账户余额」/)
+    expect(() =>
+      parseProCreateBalanceRead({
+        url: CONSOLE_PRO_CREATE_URL,
+        found: true,
+        balanceText: '暂无数据',
+      }),
+    ).toThrow(/不是有效金额文本/)
   })
 })
 

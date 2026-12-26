@@ -23,7 +23,7 @@
 | 400 | `CONFIG_INVALID` | JSON/字段/查询参数/尺寸等校验失败 |
 | 403 | `FORBIDDEN_ORIGIN` | 写请求的 `Origin` 不在白名单 |
 | 404 | `INSTANCE_NOT_FOUND`、`IMAGE_NOT_FOUND`、`STATE_FILE_MISSING`、`PLAN_INVALID`（计划不存在）、`RUN_NOT_FOUND`、`LOGIN_NOT_FOUND`、`TUNNEL_NOT_FOUND` | 资源不存在 |
-| 409 | `PLAN_INVALID`（过期/关闭/状态不符）、`CONSOLE_PAGE_BUSY`、`INSTANCE_NOT_RUNNING`、`INSTANCE_FORM_MISMATCH`、`COMMAND_ABORTED`、`HOST_KEY_CHANGED`、`STATE_LOCK_TIMEOUT`、`POWER_ON_FAILED`、`POWER_OFF_FAILED`、`POWER_OFF_TIMEOUT`、`SHELL_FAILED`、`HUMAN_REQUIRED` 等业务冲突 | 当前状态不允许/业务失败；默认业务错误归 409，错误码保持原样 |
+| 409 | `PLAN_INVALID`（过期/关闭/状态不符）、`CONSOLE_PAGE_BUSY`、`INSTANCE_NOT_RUNNING`、`INSTANCE_FORM_MISMATCH`、`COMMAND_ABORTED`、`HOST_KEY_CHANGED`、`STATE_LOCK_TIMEOUT`、`POWER_ON_FAILED`、`POWER_OFF_FAILED`、`POWER_OFF_TIMEOUT`、`SHELL_FAILED`、`HUMAN_REQUIRED`、`HEALTH_CHECK_FAILED`、`EVIDENCE_MISSING` 等业务冲突 | 当前状态不允许/业务失败或部署门禁阻断；默认业务错误归 409，错误码保持原样 |
 | 409 | `RUN_NOT_CANCELLABLE` | 执行已结束，取消请求被拒绝 |
 | 415 | `UNSUPPORTED_MEDIA_TYPE` | 需要 JSON 请求体的端点收到非 `application/json` |
 | 429 | `CONSOLE_ACCESS_BLOCKED` | 控制台访问额度硬停 |
@@ -97,7 +97,23 @@
 
 ### `POST /v1/plans/:planId/teardown`
 
-**同步完成**（沿用 `teardown` 语义：等待销毁并确认实例从控制台消失，最多受命令层 5 分钟超时约束）。成功 `200`：
+**同步完成**（沿用 `teardown` 语义：等待销毁并确认实例从控制台消失，最多受命令层 5 分钟超时约束）。
+请求体可空；也接受可选 JSON 字段：
+
+```json
+{
+  "confirmReleaseWithoutArchive": true,
+  "archive": {
+    "sglangDecodeLogPaths": ["logs/sglang-decode.log"],
+    "samplerJsonlPaths": ["usage/tts.jsonl", "usage/fa.jsonl"]
+  }
+}
+```
+
+- **释放前归档门禁默认 Fail Fast**：证据目录取 `DEPLOYDECK_DEPLOY_DIR`。未配置证据目录、目录为空或归档不全时，在销毁任何实例前返回 409 `EVIDENCE_MISSING`，不做控制台动作。
+- 归档路径可选：给出 `archive` 时按列出的相对路径逐项校验（必须落在证据目录内）；省略时在证据目录里按内容识别 `*.log`/`*.txt`（含 `Decode batch,` 与 `#running-req:` 行）与 `*.jsonl`（首条记录为带 `role` 与 `gpu_util` 字段的 JSON 对象，依据 trans_app `apps/server/scripts/deploy-usage-sampler.sh` 每行固定输出 `role` 与 `gpu_util`），跳过 `traces/`。
+- `confirmReleaseWithoutArchive: true` 是显式确认标记：归档缺失时允许越过门禁直接释放，并记 warning 日志。不传时不允许静默绕过。
+- 归档缺失被拦截时拒绝直接释放。成功 `200`：
 
 ```json
 {
@@ -434,6 +450,70 @@
   页面被动作占用时返回 409 `CONSOLE_PAGE_BUSY`。服务端 `servicePageId` 持久化在
   `<状态目录>/console/service-page.json`，重启后优先认领已有控制台页而不是新建。
 - `POST /v1/kill`：中止当前占用控制台页面的动作/执行（沿原语义）。
+
+### 7.7 部署门禁（gates）
+
+三个门禁都可独立调用，默认 Fail Fast：失败直接返回统一错误体，不降级、不静默放行。
+
+- `POST /v1/gates/local-health`：零云费前置门禁。请求体：
+
+```json
+{ "baseUrl": "http://127.0.0.1:3000", "preset": "round-1" }
+```
+
+  `baseUrl` 必填，必须是本机回环地址（主机只能是 `127.0.0.1`、`localhost` 或 `::1`）且不得含 URL userinfo；`preset` 可选，必须非空、不能是 `.` 或 `..`、不得含路径分隔符 `/` 或 `\`；任一校验失败返回 400 `CONFIG_INVALID`（不发请求）。校验 `GET <baseUrl>/health` 为 HTTP 200；给了 `preset` 时再校验 `GET <baseUrl>/preset/<preset>` 为 HTTP 200。非 200（含 3xx；探活不跟随重定向）或请求失败返回 409 `HEALTH_CHECK_FAILED`，消息含目标 URL、状态码与「未开 GPU」说明。成功 `200`：
+
+```json
+{
+  "ok": true,
+  "baseUrl": "http://127.0.0.1:3000/",
+  "healthUrl": "http://127.0.0.1:3000/health",
+  "healthStatus": 200,
+  "preset": "round-1",
+  "presetUrl": "http://127.0.0.1:3000/preset/round-1",
+  "presetStatus": 200
+}
+```
+
+- `POST /v1/gates/public-openapi`：公网双 200 探活门禁。请求体：
+
+```json
+{
+  "services": [
+    { "port": 6006, "url": "https://tts.example:8443" },
+    { "port": 6008, "url": "https://fa.example:8443" }
+  ]
+}
+```
+
+  `services` 直接放 `GET /v1/instances/:id/addresses` 的实时结果；端口缺省要求 `6006`（TTS）与 `6008`（FA），可选 `ttsPort`/`faPort` 覆盖。逐一向每个地址请求 `/openapi.json`（从本机直接探测公网 URL；3xx 不跟随，按非 200 处理），任一非 HTTP 200 或请求失败（或 addresses 缺目标端口）返回 409 `HEALTH_CHECK_FAILED`，列出全部失败项。成功 `200` 返回 `{ ok, ttsPort, faPort, checks: [{ role, port, sourceUrl, probeUrl, status }] }`。
+
+- `POST /v1/gates/dispatch-evidence`：派发前 5s 采样器与 sglang 日志门禁。请求体：
+
+```json
+{
+  "instanceId": "inst-...",
+  "samplerJsonlPaths": ["/root/autodl-tmp/deploy-usage/tts.jsonl", "/root/autodl-tmp/deploy-usage/fa.jsonl"],
+  "sglangLogPaths": ["/root/.pm2/logs/sglang-omni-out.log"],
+  "faInstanceId": "fa-inst-...",
+  "ttsPublicOrigin": "https://tts.example:8443",
+  "faAlignEnvPath": "/root/projects/alignServer/.env",
+  "requireAllowPrivateIps": true
+}
+```
+
+  经既有 SSH 数据面（占用页面租约）在运行中实例上逐项只读检查：路径必须为绝对路径，目标必须存在、是普通文件、可读且字节数大于 0。任一不满足返回 409 `EVIDENCE_MISSING` 并指出具体路径与原因（不存在/不是普通文件/不可读/为空）；证据日志落 `<状态目录>/gates/<instanceId>/dispatch-evidence.log`。成功 `200` 返回 `{ ok, instanceId, checks: [{ kind, path, bytes }] }`。
+
+  可选 FA→TTS 跨机核对与探活（不传任何 FA 字段时行为与上面完全一致）：
+
+  - 触发条件：传入 `faInstanceId`、`ttsPublicOrigin`、`faAlignEnvPath`、`requireAllowPrivateIps` 中任意字段即触发 FA 检查；必须同时给出非空 `faInstanceId` 与 `ttsPublicOrigin`，否则返回 400 `CONFIG_INVALID`（不打开 SSH）。四个字段均不传时不触发 FA 检查、不打开 FA SSH、不执行 FA 探测。
+  - `ttsPublicOrigin`：实时 TTS 公网 origin，只接受 `scheme://host[:port]`（scheme 只允许 http/https）；路径只允许空或单个 `/`；拒绝 userinfo、查询串、片段、控制字符、空白与非法端口。归一化口径与 alignServer 一致：scheme/host 小写、默认端口省略（`https://x:443` 等价 `https://x`）。
+  - `faAlignEnvPath`：可选，FA 机上 alignServer 的 `.env` 路径；默认 `/root/projects/alignServer/.env`，必须是远端绝对路径，非法返回 400 `CONFIG_INVALID`。
+  - `requireAllowPrivateIps`：可选布尔，默认 `false`。仅 `true` 时要求 `AUDIO_URL_ALLOW_PRIVATE_IPS` 为允许真值（`1`/`true`/`yes`/`on`，大小写不敏感、去空白）；`false` 或缺省时不要求该项。
+  - FA 机 `.env` 只读核对：经既有 SSH 数据面在 FA 实例内只读解析 `.env`（支持 `KEY=VALUE`、`export ` 前缀、空白、引号、注释、CRLF、BOM；同名键以后出现为准），只输出脱敏状态标记，不回显 `.env` 原文或密钥。`AUDIO_URL_ALLOWED_ORIGINS` 按逗号切分归一化后必须精确包含 `ttsPublicOrigin`（不做通配或前缀匹配）；缺失、为空、不匹配或含非法条目返回 409 `EVIDENCE_MISSING`，消息含 `AUDIO_URL_ALLOWED_ORIGINS` 与实时 TTS origin。`requireAllowPrivateIps: true` 时 `AUDIO_URL_ALLOW_PRIVATE_IPS` 缺失、为空、`false`/`off` 或非法值同样返回 409 `EVIDENCE_MISSING`，消息写明期望 `true`。
+  - FA 机内部只读 HTTP 探测：在 FA 实例内用 curl GET `<ttsPublicOrigin>/openapi.json`，超时 10 秒且不跟随重定向（3xx 按非 200 处理）；HTTP 非 200、超时、连接失败或 curl 非零退出返回 409 `HEALTH_CHECK_FAILED`，消息含探测 URL 与观测状态。`.env` 核对失败时不执行探测。
+  - 证据日志：FA 检查输出落 `<状态目录>/gates/<faInstanceId>/dispatch-evidence-fa.log`，其中只含 `DEPLOYDECK_FA` 脱敏状态标记，不写 `.env` 明文或密钥。
+  - 成功 `200` 在保留既有字段的同时附带脱敏的 `faCheck`：`{ instanceId, ttsPublicOrigin, alignEnvPath, allowedOriginsMatched, allowPrivateIpsRequired, allowPrivateIps, probeUrl, probeStatus }`；`allowPrivateIps` 为 `true`/`false`，键缺失、为空或非法时为 `null`。
 
 ## 8. CLI 能力审计与替代（阶段 4 完成）
 

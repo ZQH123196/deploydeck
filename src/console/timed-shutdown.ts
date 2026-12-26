@@ -23,6 +23,8 @@ import {
   DIALOG,
   INSTANCE_BUTTON_TEXT,
   INSTANCE_LIST_COLUMN,
+  PRO_CREATE_PAGE,
+  resolveConsoleProCreateUrl,
   TIMED_SHUTDOWN_DIALOG,
   TIMED_SHUTDOWN_DIALOG_ELEMENT,
 } from './selectors.js'
@@ -187,6 +189,94 @@ const CONSOLE_DATETIME_PATTERN = /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)/
  * 行尾提示由 `readMoneyText` 单独返回，不参与数值。
  */
 const MONEY_TEXT_PATTERN = /^[￥¥]\s*([0-9][0-9,]*(?:\.[0-9]+)?)/
+
+/**
+ * 只读读取官方容器实例Pro 创建页（/create/pro）「账户余额」的脚本标记。
+ * 纯 DOM 读取，不点击按钮、不提交表单、不发任何非官方/内部请求。
+ */
+export const PRO_CREATE_BALANCE_READ_MARKER = '/* deploydeck-pro-create-balance-read */'
+
+export interface RawProCreateBalanceRead {
+  readonly url: string
+  readonly found: boolean
+  readonly balanceText: string | null
+}
+
+/**
+ * 在官方容器实例Pro 创建页读取「账户余额」只读区域文本。
+ * 页面事实见 docs/refs/autodl/pro-web.md 第 4 节（余额在可见的 `.coupon` 容器内）。
+ */
+export function buildReadProCreateBalanceScript(): string {
+  const balanceContainer = jsString(PRO_CREATE_PAGE.balanceContainer)
+  const balanceLabel = jsString(PRO_CREATE_PAGE.balanceLabel)
+  return `${PRO_CREATE_BALANCE_READ_MARKER}
+(() => {
+  const clean = (text) => (text === null || text === undefined ? '' : text.replace(/\\s+/g, ' ').trim())
+  const isVisible = (element) => {
+    if (element === null || element === undefined) return false
+    const style = window.getComputedStyle(element)
+    if (style.display === 'none' || style.visibility === 'hidden') return false
+    const rect = element.getBoundingClientRect()
+    return rect.width > 0 && rect.height > 0
+  }
+  const container = [...document.querySelectorAll(${balanceContainer})].find(
+    (element) => isVisible(element) && clean(element.innerText).includes(${balanceLabel}),
+  )
+  if (container === undefined) {
+    return { url: location.href, found: false, balanceText: null }
+  }
+  const numericSpan = [...container.querySelectorAll('span')].find((span) => /\\d/.test(span.textContent || ''))
+  const balanceText = numericSpan === undefined ? clean(container.innerText) : clean(numericSpan.textContent)
+  return { url: location.href, found: true, balanceText }
+})()`
+}
+
+const CURRENCY_BALANCE_PATTERN = /[￥¥]\s*(-?[0-9][0-9,]*(?:\.[0-9]+)?)/
+const PLAIN_NUMBER_PATTERN = /^(-?[0-9][0-9,]*(?:\.[0-9]+)?)$/
+const LABELED_BALANCE_PATTERN = /账户余额\s*[：:]?\s*(-?[0-9][0-9,]*(?:\.[0-9]+)?)/
+
+/** 校验并解析容器实例Pro 创建页只读「账户余额」读数。缺字段或无法解析即抛 ConsoleParseError。 */
+export function parseProCreateBalanceRead(raw: unknown): number {
+  if (typeof raw !== 'object' || raw === null) {
+    throw new ConsoleParseError(`容器实例Pro 创建页账户余额读取结构非法：${JSON.stringify(raw)}`)
+  }
+  const record = raw as Record<string, unknown>
+  if (
+    typeof record['url'] !== 'string' ||
+    typeof record['found'] !== 'boolean' ||
+    (record['balanceText'] !== null && typeof record['balanceText'] !== 'string')
+  ) {
+    throw new ConsoleParseError(`容器实例Pro 创建页账户余额读取结构非法：${JSON.stringify(raw)}`)
+  }
+  if (!record['found']) {
+    throw new ConsoleParseError(
+      `容器实例Pro 创建页（${record['url']}）找不到可见的「${PRO_CREATE_PAGE.balanceLabel}」区域。`,
+    )
+  }
+  const text = (record['balanceText'] ?? '').trim()
+  if (text.length === 0) {
+    throw new ConsoleParseError(
+      `容器实例Pro 创建页（${record['url']}）「${PRO_CREATE_PAGE.balanceLabel}」内容为空。`,
+    )
+  }
+  const matched =
+    CURRENCY_BALANCE_PATTERN.exec(text) ??
+    PLAIN_NUMBER_PATTERN.exec(text) ??
+    LABELED_BALANCE_PATTERN.exec(text)
+  const digits = matched?.[1]
+  if (digits === undefined) {
+    throw new ConsoleParseError(
+      `容器实例Pro 创建页「${PRO_CREATE_PAGE.balanceLabel}」不是有效金额文本：「${text}」。`,
+    )
+  }
+  const yuan = Number(digits.replaceAll(',', ''))
+  if (!Number.isFinite(yuan)) {
+    throw new ConsoleParseError(
+      `容器实例Pro 创建页「${PRO_CREATE_PAGE.balanceLabel}」金额超出有限数字范围：「${text}」。`,
+    )
+  }
+  return yuan
+}
 
 /** 一次金额读取的结果：行首金额与行尾提示文本。 */
 interface MoneyRead {
@@ -680,19 +770,59 @@ export function createPriceActions(context: ConsoleRuntimeContext): PricePort {
     return { serverTime: opened.serverTime, shutdownAt: normalizedShutdownAt }
   }
 
+  async function readBalanceFromProCreatePage(): Promise<number> {
+    const createUrl = resolveConsoleProCreateUrl(context.consoleUrl)
+    await channel.goto(createUrl)
+    await assertNoBlockingAlert(channel, '从容器实例Pro 创建页读取账户余额')
+    let lastFailure = ''
+    const outcome = await pollUntil<number>({
+      description: `等待容器实例Pro 创建页渲染「${PRO_CREATE_PAGE.balanceLabel}」`,
+      timeoutMs: context.timeoutMs,
+      intervalMs: context.pollIntervalMs,
+      now: () => clock.now(),
+      sleep: (milliseconds) => clock.sleep(milliseconds),
+      ...(context.abortSignal === undefined ? {} : { signal: context.abortSignal }),
+      probe: async () => {
+        await assertNoBlockingAlert(channel, '从容器实例Pro 创建页读取账户余额')
+        const raw = await channel.evaluate<unknown>(buildReadProCreateBalanceScript())
+        try {
+          return parseProCreateBalanceRead(raw)
+        } catch (error: unknown) {
+          lastFailure = toErrorMessage(error)
+          return undefined
+        }
+      },
+    })
+    if (outcome.status === 'timeout') {
+      throw new ConsoleParseError(
+        `容器实例Pro 创建页未在 ${String(context.timeoutMs)}ms 内渲染出可解析的「${PRO_CREATE_PAGE.balanceLabel}」。` +
+          (lastFailure.length === 0 ? '' : `最后一次读取失败：${lastFailure}`),
+      )
+    }
+    await screenshot('balance-pro-create')
+    logger.info('timed_shutdown.balance_read', {
+      balanceYuan: outcome.value,
+      source: 'pro-create-page',
+    })
+    return outcome.value
+  }
+
   async function readBalance(): Promise<number> {
-    // 余额是账户级数据，与实例无关。定时关机对话框只从列表行进入，所以用第一行。
+    // 余额是账户级数据，与实例无关。
+    // 标准实例存在时沿用定时关机对话框读取；当标准实例列表为空（仅 Pro 实例或 0 实例）时，
+    // 改走官方容器实例Pro 创建页（/create/pro）只读「账户余额」DOM 区域，不点击、不提交表单。
     const rows = await context.instances.listInstances()
     const first = rows[0]
     if (first === undefined) {
-      throw new ConsoleParseError(
-        '控制台实例列表为空，无法打开定时关机对话框读取账户余额。',
-      )
+      return await readBalanceFromProCreatePage()
     }
     const opened = await openTimedShutdownDialog(first.instanceId, 'balance')
     await closeDialog(opened, 'balance')
     const balanceYuan = parseYuanText(opened.balanceText, '账户余额')
-    logger.info('timed_shutdown.balance_read', { balanceYuan })
+    logger.info('timed_shutdown.balance_read', {
+      balanceYuan,
+      source: 'timed-shutdown-dialog',
+    })
     return balanceYuan
   }
 

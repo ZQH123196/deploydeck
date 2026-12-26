@@ -63,6 +63,89 @@ interface Holder {
   reason: 'timeout' | 'killed' | null
 }
 
+/** 瞬时页面占用（如 idle-guard 巡检）默认有限退避重试次数与间隔（毫秒）。 */
+export const DEFAULT_PAGE_BUSY_MAX_RETRIES = 3
+export const DEFAULT_PAGE_BUSY_BACKOFF_MS: readonly number[] = [2_000, 3_000, 4_000]
+
+export interface PageLeaseRetryOptions {
+  /** 遇到 CONSOLE_PAGE_BUSY 时最多额外重试次数（0 表示不重试）。默认 3。 */
+  readonly maxRetries?: number
+  /** 每次重试前的退避毫秒数序列；超出长度沿用最后一项。默认 [2000, 3000, 4000]。 */
+  readonly backoffMs?: readonly number[]
+  /** 等待实现；单测可注入无延迟假等待。默认使用 setTimeout。 */
+  readonly sleep?: (milliseconds: number) => Promise<void>
+  /** 每次即将退避重试前的观察回调（用于日志记录或单测断言）。 */
+  readonly onRetry?: (info: {
+    readonly attempt: number
+    readonly maxRetries: number
+    readonly delayMs: number
+    readonly occupant: string
+    readonly runningFor: string
+  }) => void
+}
+
+async function defaultSleep(milliseconds: number): Promise<void> {
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, milliseconds)
+    timer.unref()
+  })
+}
+
+/**
+ * 获取页面租约，并对瞬时 CONSOLE_PAGE_BUSY（如 idle-guard 短暂巡检）做有限次退避重试。
+ *
+ * 判据：
+ * - 不无限等待、不中止/不杀当前占用者（绝不调用 `coordinator.kill()`）；
+ * - 退避耗尽仍被占用时 Fail Fast，抛 `ConsolePageBusyError` 并标明已重试次数；
+ * - 非 `ConsolePageBusyError` 异常直接透传，不重试。
+ */
+export async function acquirePageLeaseWithRetry(
+  coordinator: PageCoordinator,
+  name: string,
+  timeoutMs: number,
+  options: PageLeaseRetryOptions = {},
+): Promise<PageLease> {
+  const maxRetries = options.maxRetries ?? DEFAULT_PAGE_BUSY_MAX_RETRIES
+  if (!Number.isInteger(maxRetries) || maxRetries < 0) {
+    throw new RangeError(`maxRetries 必须是非负整数，当前值：${String(maxRetries)}。`)
+  }
+  const backoffMs = options.backoffMs ?? DEFAULT_PAGE_BUSY_BACKOFF_MS
+  if (
+    maxRetries > 0 &&
+    (backoffMs.length === 0 || backoffMs.some((delay) => !Number.isFinite(delay) || delay <= 0))
+  ) {
+    throw new RangeError('backoffMs 必须是非空的正数数组。')
+  }
+  const sleep = options.sleep ?? defaultSleep
+
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return coordinator.acquire(name, timeoutMs)
+    } catch (error: unknown) {
+      if (!(error instanceof ConsolePageBusyError)) {
+        throw error
+      }
+      if (attempt >= maxRetries) {
+        if (attempt === 0) {
+          throw error
+        }
+        throw new ConsolePageBusyError(error.occupant, error.runningFor, {
+          retriesExhausted: attempt,
+        })
+      }
+      const delayMs = backoffMs[Math.min(attempt, backoffMs.length - 1)]!
+      options.onRetry?.({
+        attempt: attempt + 1,
+        maxRetries,
+        delayMs,
+        occupant: error.occupant,
+        runningFor: error.runningFor,
+      })
+      await sleep(delayMs)
+    }
+  }
+}
+
 export function createPageCoordinator(
   options: PageCoordinatorOptions = {},
 ): PageCoordinator {

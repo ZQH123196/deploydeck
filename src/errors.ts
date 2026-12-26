@@ -27,6 +27,7 @@ export type DeploydeckErrorCode =
   | 'CLONE_SOURCE_MISSING'
   | 'BALANCE_INSUFFICIENT'
   | 'HEALTH_CHECK_FAILED'
+  | 'EVIDENCE_MISSING'
   | 'SSH_AUTH_FAILED'
   | 'SSH_CONNECT_FAILED'
   | 'SSH_COMMAND_TIMEOUT'
@@ -354,13 +355,28 @@ export class AddressesUnavailableError extends DeploydeckError {
 /**
  * 健康检查未通过。
  *
- * 已无消费者：`run` 不再做健康检查，探测改用固定命令并报 `PROBE_FAILED`。
- * 错误码保留，不删：码表是稳定接口，删码会让读历史日志的人找不到对应含义。
+ * 用于部署前门禁：本机 trans_app `/health`（及可选 preset）或公网服务
+ * `/openapi.json` 未返回期望的 HTTP 200。`run` 不做健康检查，实例连通性探测
+ * 仍报 `PROBE_FAILED`。
  */
 export class HealthCheckFailedError extends DeploydeckError {
   constructor(message: string) {
     super('HEALTH_CHECK_FAILED', message, EXIT_BUSINESS_FAILURE)
     this.name = 'HealthCheckFailedError'
+  }
+}
+
+/**
+ * 部署证据缺失。
+ *
+ * 派发前采样器/日志不可读，或释放前本机证据目录没有归档本轮 sglang Decode
+ * 原始日志与采样 JSONL。默认 Fail Fast；释放可由显式确认标记越过校验。
+ * 退出码 2：需要人补齐证据或明确确认。
+ */
+export class EvidenceMissingError extends DeploydeckError {
+  constructor(message: string) {
+    super('EVIDENCE_MISSING', message, EXIT_HUMAN_REQUIRED)
+    this.name = 'EvidenceMissingError'
   }
 }
 
@@ -673,14 +689,30 @@ export class PowerOffFailedError extends DeploydeckError {
  * 退出码 2：要不要中止占用者，由人决定。
  */
 export class ConsolePageBusyError extends DeploydeckError {
-  constructor(occupant: string, runningFor: string) {
+  readonly occupant: string
+  readonly runningFor: string
+  readonly retriesExhausted: number
+
+  constructor(
+    occupant: string,
+    runningFor: string,
+    options?: { readonly retriesExhausted?: number },
+  ) {
+    const retriesExhausted = options?.retriesExhausted ?? 0
+    const retryNote =
+      retriesExhausted > 0
+        ? `已退避重试 ${String(retriesExhausted)} 次仍被占用，未中止占用者。`
+        : ''
     super(
       'CONSOLE_PAGE_BUSY',
-      `控制台页面正被 ${occupant} 占用，已运行 ${runningFor}。` +
+      `控制台页面正被 ${occupant} 占用，已运行 ${runningFor}。${retryNote}` +
         '等它结束再重试；确认它该停时调用 POST /v1/kill。',
       EXIT_HUMAN_REQUIRED,
     )
     this.name = 'ConsolePageBusyError'
+    this.occupant = occupant
+    this.runningFor = runningFor
+    this.retriesExhausted = retriesExhausted
   }
 }
 
@@ -756,4 +788,3 @@ export class ProRegionMismatchError extends DeploydeckError {
     this.name = 'ProRegionMismatchError'
   }
 }
-

@@ -19,6 +19,11 @@ import type { LedgerEntry } from '../state/ledger.js'
 import type { LedgerSnapshot } from '../state/ledger-store.js'
 import { beijingIso } from '../util/time.js'
 import { createAppStores, type AppStores } from './stores.js'
+import {
+  assertReleaseArchiveArchived,
+  type ReleaseArchivePaths,
+  type ReleaseArchiveGateResult,
+} from './deploy-gates.js'
 
 /** teardown 的结果形状。 */
 export interface TeardownCommandResult {
@@ -33,6 +38,16 @@ export interface TeardownCommandResult {
   readonly budgetExhausted: boolean
 }
 
+/** teardown 的可选门禁参数。默认 Fail Fast：未归档证据且未显式确认时拒绝释放。 */
+export interface TeardownPlanOptions {
+  /** 本机证据目录；服务层传入 DEPLOYDECK_DEPLOY_DIR。 */
+  readonly evidenceDir?: string
+  /** 显式归档路径；省略时在证据目录里按内容识别。 */
+  readonly archive?: ReleaseArchivePaths
+  /** 显式确认在归档缺失时仍允许释放。 */
+  readonly confirmReleaseWithoutArchive?: boolean
+}
+
 /**
  * 销毁计划绑定实例，确认消失后记账并关闭计划。
  *
@@ -42,6 +57,7 @@ export interface TeardownCommandResult {
 export async function teardownPlan(
   deps: AppDependencies,
   planId: string,
+  options: TeardownPlanOptions = {},
 ): Promise<TeardownCommandResult> {
   const stores = createAppStores(deps)
   const plan = await readPlanForTeardown(stores, planId)
@@ -65,6 +81,32 @@ export async function teardownPlan(
   assertLedgerNotLost(plan, ledgerSnapshot)
   const existingEntry = await findInstanceEntry(stores.ledger, planId, instanceId)
   const accounting = existingEntry === null ? requireRunAccounting(run) : null
+  // 释放前门禁：本机证据目录必须已归档本轮 sglang Decode 原始日志与采样 JSONL。
+  // 默认 Fail Fast；只有显式确认标记才允许越过。门禁在任何控制台动作之前，失败时零销毁动作。
+  const releaseArchiveGate: ReleaseArchiveGateResult = await assertReleaseArchiveArchived({
+    ...(options.evidenceDir === undefined ? {} : { evidenceDir: options.evidenceDir }),
+    ...(options.archive === undefined ? {} : { archive: options.archive }),
+    ...(options.confirmReleaseWithoutArchive === undefined
+      ? {}
+      : { confirmReleaseWithoutArchive: options.confirmReleaseWithoutArchive }),
+  })
+  if (releaseArchiveGate.mode === 'confirmed-without-archive') {
+    deps.logger.warn('teardown.release_archive.overridden', {
+      planId,
+      instanceId,
+      runId: run.id,
+      evidenceDir: releaseArchiveGate.evidenceDir,
+    })
+  } else {
+    deps.logger.info('teardown.release_archive.verified', {
+      planId,
+      instanceId,
+      runId: run.id,
+      evidenceDir: releaseArchiveGate.evidenceDir,
+      sglangDecodeLogPaths: releaseArchiveGate.sglangDecodeLogPaths,
+      samplerJsonlPaths: releaseArchiveGate.samplerJsonlPaths,
+    })
+  }
   const logDir = await stores.stateStore.resolve(`${RUNS_DIRECTORY}/${run.id}`)
   return await deps.withProvider(logDir, async (provider) => {
     const snapshots = await provider.listInstances({ refresh: true })

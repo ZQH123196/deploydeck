@@ -27,7 +27,7 @@ import { createStderrLogger } from '../logging/logger.js'
 import type { InteractiveShellSession, OpenShellOptions, ShellSessionHandlers, SshShellPort } from '../ssh/ports.js'
 import { beijingNowIso } from '../util/time.js'
 import { startDaemonLoops, type DaemonHandle } from './daemons.js'
-import { createPageCoordinator } from './page-coordinator.js'
+import { acquirePageLeaseWithRetry, createPageCoordinator } from './page-coordinator.js'
 import { recoverServicePagesOnStartup } from './page-cleanup.js'
 import { createRestApi } from './rest-api.js'
 import { HttpError } from './http-errors.js'
@@ -119,9 +119,22 @@ const serviceDepsFactory = createServiceDepsFactory({
   consolePage,
   onServicePageTarget: rememberServicePageTarget,
 })
+const pageBusyRetry = {
+  onRetry: (info: {
+    readonly attempt: number
+    readonly maxRetries: number
+    readonly delayMs: number
+    readonly occupant: string
+    readonly runningFor: string
+  }) => {
+    serviceLogger.warn('console.page_busy.retry', info)
+  },
+}
 const restApi = createRestApi({
   createDeps: serviceDepsFactory,
   pageCoordinator,
+  pageBusyRetry,
+  ...(traceDeployDir === undefined ? {} : { deployDir: traceDeployDir }),
 })
 const mcpService = createMcpHttpService({
   enabled: resolveMcpEnabled(),
@@ -167,7 +180,12 @@ const ptyProvider: SshShellPort = {
     handlers: ShellSessionHandlers,
     shellOptions: OpenShellOptions,
   ): Promise<InteractiveShellSession> {
-    const lease = pageCoordinator.acquire('shell', COMMAND_TIMEOUT_MS)
+    const lease = await acquirePageLeaseWithRetry(
+      pageCoordinator,
+      'shell',
+      COMMAND_TIMEOUT_MS,
+      pageBusyRetry,
+    )
     try {
       const deps = createRealAppDependencies({
         accessGate,
@@ -203,7 +221,12 @@ const ptyProvider: SshShellPort = {
  * 只在专用 Chrome 内、只匹配控制台域名、只关不是当前 `servicePageId` 的标签页。
  */
 async function recoverServicePages(dryRun: boolean) {
-  const lease = pageCoordinator.acquire('pages-cleanup', COMMAND_TIMEOUT_MS)
+  const lease = await acquirePageLeaseWithRetry(
+    pageCoordinator,
+    'pages-cleanup',
+    COMMAND_TIMEOUT_MS,
+    pageBusyRetry,
+  )
   try {
     const result = await recoverServicePagesOnStartup({
       consoleUrl: daemonDeps.consoleUrl,

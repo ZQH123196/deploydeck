@@ -51,6 +51,7 @@ deploydeck 把这些收敛成一条链路：
 | 执行：开机复用或克隆、等 SSH 就绪、预算与余额复核、平台定时关机、逐步日志 | `POST/GET /v1/runs`、`GET /v1/runs/:id`、`POST /v1/runs/:id/cancel` | 可用（异步） |
 | 状态：生效计划、实例状态、单价、花费、账本摘要 | `GET /v1/status` | 可用 |
 | 销毁、终态验证、账本结算、计划关闭 | `POST /v1/plans/:id/teardown` | 可用 |
+| 部署门禁：本机 `/health`、公网双 200 探活、派发前采样器/日志可读（可选 FA→TTS 白名单核对与内部探活）、释放前归档校验 | `POST /v1/gates/{local-health,public-openapi,dispatch-evidence}`、teardown 请求体 | 可用（默认 Fail Fast） |
 | 登录：打开专用 Chrome 等人登录 | `POST/GET /v1/login`、`GET /v1/login/:id` | 可用（异步 job） |
 | 交互式终端（PTY） | `GET /terminal?instance=<id>`、`GET /v1/instances/:id/pty` | 可用 |
 | 单条命令执行（走 SSH exec，不开 PTY） | `POST /v1/instances/:id/exec` | 可用 |
@@ -121,6 +122,7 @@ curl -sS http://127.0.0.1:8787/v1/health   # 在不在、pid、版本、启动�
 | `GET` | `/v1/instances/:instanceId/pty` | WebSocket 直连实例交互式 PTY（Origin 白名单校验） |
 | `GET` | `/terminal?instance=<instanceId>` | 最小 Web 终端页面（xterm.js + FitAddon） |
 | `GET/POST` | `/v1/profiles`、`/v1/plans`、`/v1/plans/:id`、`/v1/plans/:id/teardown`、`/v1/account/balance`、`/v1/status` | 配置/计划/余额/状态/销毁 |
+| `POST` | `/v1/gates/local-health`、`/v1/gates/public-openapi`、`/v1/gates/dispatch-evidence` | 部署前/释放前门禁（见 [docs/api.md](docs/api.md) §7.7） |
 | `POST/GET` | `/v1/runs`、`/v1/runs/:id`、`/v1/runs/:id/cancel` | 异步 run 创建/轮询/取消 |
 | `POST/GET` | `/v1/instances/:id/{power,switch,probe,exec,credentials}`、`/v1/instances/:id/addresses` | 实例动作、命令执行与凭据 |
 | `GET/POST` | `/v1/images`、`GET /v1/images/:id`、`POST /v1/images/:id/wait`、`POST /v1/pro/instances` | 私有镜像与容器实例Pro 创建 |
@@ -142,6 +144,8 @@ curl -sS -X POST http://127.0.0.1:8787/v1/runs \
   -d '{"planId":"<planId>"}'
 
 # 轮询 / 查看状态 / 收工
+# 收工前先把本轮 sglang Decode 日志与采样 JSONL 归档到 DEPLOYDECK_DEPLOY_DIR；
+# 确需带缺口释放时改用 -H 'content-type: application/json' -d '{"confirmReleaseWithoutArchive":true}'
 curl -sS http://127.0.0.1:8787/v1/runs/<runId>
 curl -sS http://127.0.0.1:8787/v1/status
 curl -sS -X POST http://127.0.0.1:8787/v1/plans/<planId>/teardown
@@ -171,7 +175,7 @@ curl -sS -X POST http://127.0.0.1:8787/v1/plans/<planId>/teardown
 | `DEPLOYDECK_SERVICE_ALLOWED_ORIGINS` | 按实际端口的回环 Origin | WebSocket/REST 写请求 Origin 白名单，逗号分隔精确 Origin |
 | `DEPLOYDECK_MCP` | 未设置（关闭） | 置 `1` 启用 `/mcp` Streamable HTTP |
 | `DEPLOYDECK_TRACE` | `1`（默认开启） | 录制 Playwright trace；置 `0` 关闭。落点/部署目录归档见 `docs/refs/playwright/README.md`；查看方式见该文件 |
-| `DEPLOYDECK_DEPLOY_DIR` | 未设置 | 部署目录；设置后 trace 归档到 `<部署目录>/traces/`（`index.jsonl` 可提交，`raw/*.zip` 进 .gitignore） |
+| `DEPLOYDECK_DEPLOY_DIR` | 未设置 | 部署目录与本轮本机证据目录；设置后 trace 归档到 `<部署目录>/traces/`（`index.jsonl` 可提交，`raw/*.zip` 进 .gitignore），teardown 前归档门禁也在该目录校验 sglang Decode 日志与采样 JSONL |
 | `DEPLOYDECK_TRACE_STORAGE_WARN_BYTES` | `1073741824`（1 GiB） | trace 目录占用告警阈值（字节）；超过只打 warning 并经 `/v1/health` 返回 `traceStorageWarning`，不自动删除 |
 | `DEPLOYDECK_CONSOLE_INSTANCE_LIST_URL` | AutoDL 控制台实例列表默认地址 | 可选覆盖控制台实例列表页（Pro/容器实例两产品线不同） |
 
@@ -219,7 +223,7 @@ curl -sS http://127.0.0.1:8787/v1/runs/<runId>
 # 5. 查看状态
 curl -sS http://127.0.0.1:8787/v1/status
 
-# 6. 收工
+# 6. 收工（先归档本轮证据；缺归档时显式传 confirmReleaseWithoutArchive: true）
 curl -sS -X POST http://127.0.0.1:8787/v1/plans/<planId>/teardown
 ```
 
